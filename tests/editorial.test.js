@@ -256,3 +256,14 @@ test('eight reserved image slots block any extra paid call in the same Tehran da
  for(let i=0;i<8;i++)f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'reserved',?)").run('old-'+i,'2026-12-25',100+i,t-10000);
  await f.worker.scheduled({scheduledTime:t},f.env);assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,0);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
 });
+test('registered public source opens immediately using official Telegram web preview and native link',async()=>{
+ const f=fixture();await f.send('https://t.me/friendchannel');
+ const p=f.calls.at(-1).payload;
+ assert.deepEqual(p.reply_markup.inline_keyboard[0].map(b=>b.url),['https://t.me/s/friendchannel','https://t.me/friendchannel']);
+ assert.equal(f.calls.filter(c=>c.url.includes('freemodel.in')).length,0);
+ await f.send('📚 سەرچاوەکان');
+ assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='🌐 بینینی کەناڵەکان'));
+ await f.send('🌐 بینینی کەناڵەکان');
+ assert.equal(f.calls.at(-1).payload.reply_markup.inline_keyboard[0][0].url,'https://t.me/s/friendchannel');
+ assert.equal(f.publicCalls().length,0);
+});
