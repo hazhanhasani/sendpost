@@ -12,3 +12,4 @@ jobs:
           python-version: '3.12'
       - run: pip install aiohttp==3.12.15 Telethon==1.42.0 'qrcode[pil]==8.2'
       - run: cd panel && python -m unittest discover -p 'test_*.py' -v
+      - run: cd panel/deploy && python -m unittest -v

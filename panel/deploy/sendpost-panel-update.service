@@ -1,0 +1,11 @@
+[Unit]
+Description=SendPost panel verified update
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/sendpost-updater/update.py
+TimeoutStartSec=900
+UMask=0077
+Nice=10
