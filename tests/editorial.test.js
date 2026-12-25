@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {createWorker} from '../src/index.js';
-import {dailySlots} from '../src/schedule.js';
+import {dailySlots,slotKind} from '../src/schedule.js';
 const sql=readFileSync(new URL('../migrations/0001.sql',import.meta.url),'utf8');
 const allowed=['gpt-6.2-astra','gpt-6-luna','gpt-6.2-sol','gpt-6.1-terra','gpt-5.6-terra','claude-opus-5-5','claude-sonnet-5-5','claude-sonnet-5','claude-haiku-5.5'];
 const catalog=allowed.map(id=>({id,type:'chat'}));
@@ -12,7 +12,7 @@ const now=dailySlots(Date.UTC(2026,11,25,14))[2];
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
  const at=opts.now??now;
- const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake'};
  const calls=[]; let index=1;
@@ -233,40 +233,34 @@ test('scheduled auto mode never sends user-provided music and duplicate updates 
  assert.equal(f.db.prepare("SELECT state FROM posts WHERE category='audio'").get().state,'draft');
 });
 
-const albumTime=dailySlots(Date.UTC(2026,11,26,16))[2];
-test('two matching profile images are sent as exactly one album with one signed caption',async()=>{
- const t=albumTime,f=fixture({now:t});
- f.db.prepare('UPDATE settings SET auto_publish=1').run();await f.send('🟢 وێنە چالاک');
- await Promise.all([f.worker.scheduled({scheduledTime:t},f.env),f.worker.scheduled({scheduledTime:t},f.env)]);
- const images=f.calls.filter(c=>c.url.endsWith('/images/generations'));assert.equal(images.length,2);
- assert.ok(images[0].payload.prompt.includes('adult woman'));assert.ok(images[1].payload.prompt.includes('adult man'));
- assert.equal(f.publicCalls().length,1);const post=f.publicCalls()[0];assert.ok(post.url.endsWith('/sendMediaGroup'));
- assert.equal(post.payload.media.length,2);assert.equal(post.payload.media[0].caption,signed(body));assert.equal(post.payload.media[0].caption_entities[0].type,'blockquote');assert.equal(post.payload.media[1].caption,undefined);
- assert.notEqual(post.payload.media[0].media,post.payload.media[1].media);
- const r=f.db.prepare('SELECT state,cost_microusd FROM image_generation').get();assert.equal(r.state,'sent');assert.equal(r.cost_microusd,3600);
+const photoTime=dailySlots(Date.UTC(2026,11,26,16)).find(t=>slotKind(t)==='photo');
+const textTime=dailySlots(photoTime).find(t=>slotKind(t)==='text');
+const musicTime=dailySlots(photoTime).find(t=>slotKind(t)==='music');
+test('single natural image publishes with original signed caption and no album',async()=>{
+ const f=fixture({now:photoTime});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ await Promise.all([f.worker.scheduled({scheduledTime:photoTime},f.env),f.worker.scheduled({scheduledTime:photoTime},f.env)]);
+ const images=f.calls.filter(c=>c.url.endsWith('/images/generations'));assert.equal(images.length,1);assert.ok(images[0].payload.prompt.includes('Photorealistic candid'));
+ const post=f.publicCalls()[0];assert.equal(f.publicCalls().length,1);assert.ok(post.url.endsWith('/sendPhoto'));assert.equal(post.payload.caption,signed(body));
 });
-test('image off, manual publishing, other daylight slots and price increases never consume image balance',async()=>{
- for(const mode of ['off','manual','other','price']){
-  const when=mode==='other'?dailySlots(albumTime)[0]:albumTime,f=fixture({now:when,imagePrice:mode==='price'?0.002:0.0018});f.db.prepare('UPDATE settings SET auto_publish=1').run();
-  if(mode!=='off')await f.send('🟢 وێنە چالاک');
-  if(mode==='manual'){await f.send('/draft');await f.send('/approve 1');}else await f.worker.scheduled({scheduledTime:when},f.env);
-  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,0,mode);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
+test('text slots, disabled images and price increases do not spend image credit',async()=>{
+ for(const mode of ['off','other','price']){
+  const when=mode==='other'?textTime:photoTime,f=fixture({now:when,imagePrice:mode==='price'?0.002:0.0018});
+  f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=?').run(mode==='off'?0:1);await f.worker.scheduled({scheduledTime:when},f.env);
+  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,0);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
  }
 });
-test('first or second image failure never publishes a half album or retries',async()=>{
- for(const opts of [{imageFail:true},{secondImageFail:true}]){
-  const f=fixture({now:albumTime,...opts});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();await f.worker.scheduled({scheduledTime:albumTime},f.env);
-  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,opts.imageFail?1:2);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
-  assert.equal(f.db.prepare('SELECT cost_microusd FROM image_generation').get().cost_microusd,opts.imageFail?0:1800);
- }
+test('four prior image attempts cap image spend and text still publishes',async()=>{
+ const f=fixture({now:photoTime});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ for(let i=0;i<4;i++)f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'sent',?)").run('old-'+i,'2026-12-26',100+i,photoTime-10000);
+ await f.worker.scheduled({scheduledTime:photoTime},f.env);assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,0);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
 });
-test('an earlier image reservation blocks the whole daily album; one-time sample may follow one old image',async()=>{
- for(const sample of [false,true]){
-  const at=sample?Date.UTC(2026,11,25,19):albumTime,f=fixture({now:at});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
-  f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'sent',?)").run('old-image',sample?'2026-12-25':'2026-12-26',100,at-10000);
-  await f.worker.scheduled({scheduledTime:at},f.env);
-  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,sample?2:0);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith(sample?'/sendMediaGroup':'/sendMessage'));
- }
+test('only approved user-provided music is automatically posted once in a music slot',async()=>{
+ const f=fixture({now:musicTime}),audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Original title',performer:'Real artist'};
+ f.db.prepare('UPDATE settings SET auto_publish=1').run();await f.send('',{extra:{audio}});
+ await f.worker.scheduled({scheduledTime:musicTime},f.env);assert.equal(f.publicCalls().length,0);
+ await f.send('🎵 نۆرەی خۆکار #1');assert.equal(f.db.prepare('SELECT audio_scheduled FROM posts').get().audio_scheduled,1);
+ await Promise.all([f.worker.scheduled({scheduledTime:musicTime},f.env),f.worker.scheduled({scheduledTime:musicTime},f.env)]);
+ assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendAudio'));assert.ok(f.publicCalls()[0].payload.caption.includes('@AweneyJiyan'));assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,0);
 });
 test('registered public source opens immediately using official Telegram web preview and native link',async()=>{
  const f=fixture();await f.send('https://t.me/friendchannel');
@@ -361,9 +355,9 @@ test('channel signature is clickable, outside the original quote, and never stor
  assert.equal(p.text.slice(link.offset,link.offset+link.length),'@AweneyJiyan');
  assert.equal(f.db.prepare('SELECT body FROM posts').get().body,body);
 });
-test('five previous scheduled reservations prevent any more auto-generation today, including pre-upgrade reservations',async()=>{
+test('ten previous scheduled reservations prevent any more auto-generation today, including pre-upgrade reservations',async()=>{
  const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
- for(let i=0;i<5;i++){
+ for(let i=0;i<10;i++){
   const slot='cron:'+new Date(Date.UTC(2026,11,25,6,i*5)).toISOString().slice(0,16);
   f.db.prepare('INSERT INTO generation(slot,day,created) VALUES(?,?,?)').run(slot,'2026-12-25',now-1000);
  }
@@ -381,7 +375,7 @@ test('new topics are visible in Sorani and selecting love produces a love draft'
 });
 test('scheduled topic rotation covers every category in twelve consecutive slots',async()=>{
  const {scheduledTopic}=await import('../src/index.js');
- const slots=Array.from({length:3},(_,i)=>dailySlots(now+i*86400000)).flat();
+ const slots=Array.from({length:3},(_,i)=>dailySlots(now+(i+1)*86400000)).flat().filter(t=>slotKind(t)!=='music');
  assert.equal(new Set(slots.slice(0,12).map(scheduledTopic)).size,12);
 });
 
@@ -403,18 +397,3 @@ test('poetry generation uses numerical Vejin reading hints, never its original w
  assert.ok(!prompt.includes('نموونەی نهێنی'));assert.ok(!prompt.includes('نالی'));
 });
 
-test('authenticated sample action moves tonight’s slot forward once without repeating it',async()=>{
- const f=fixture({now:Date.UTC(2026,11,25,17,6)}),token='test_panel_token_12345678901234567890';
- f.env.PANEL_TOKEN_SHA256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)))].map(x=>x.toString(16).padStart(2,'0')).join('');
- f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
- f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES('old-image','2026-12-25',99,'sent',?)").run(Date.UTC(2026,11,25,16));
- f.db.prepare('INSERT INTO generation(slot,day,created) VALUES(?,?,?)').run('cron:2026-12-25T19:00','2026-12-25',Date.UTC(2026,11,25,17,5));
- const req=()=>new Request('https://worker.test/panel-api/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action:'sample_album'})});
- assert.equal((await (await f.worker.fetch(req(),f.env)).json()).ok,true);
- assert.equal((await (await f.worker.fetch(req(),f.env)).json()).ok,false);
- assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMediaGroup'));
- assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,0);
- assert.equal(f.db.prepare("SELECT COUNT(*) n FROM generation WHERE slot='cron:2026-12-25T19:00'").get().n,1);
- const stats=await f.worker.fetch(new Request('https://worker.test/panel-api/status',{headers:{Authorization:'Bearer '+token}}),f.env);
- const data=await stats.json();assert.equal(data.images.today_sent,3);assert.equal(data.images.today_attempts,3);
-});
