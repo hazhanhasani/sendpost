@@ -18,6 +18,7 @@ function fixture(opts={}) {
  const calls=[]; let index=1;
  const worker=createWorker({now:()=>at,fetcher:async(url,req)=>{
  const payload=req.body instanceof FormData?Object.fromEntries(req.body):req.body?JSON.parse(req.body):null; calls.push({url,payload});
+ if(url.startsWith('https://books.vejin.net/ck/text/'))return opts.vejin?new Response('<meta name="description" content="دیوانی نالی - نالی"><div class="text-header"><h1 class="title">ناونیشان</h1><div class="title">زمان:</div><div class="data">کوردیی ناوەندی</div><div class="title">قاڵب:</div><div class="data">غەزەل</div></div><div class="text-container"><div id="textbody"><div class="H R">نموونەی نهێنی</div><div class="H L">نموونەی نهێنی</div><div class="H R">نموونەی نهێنی</div><div class="H L">نموونەی نهێنی</div></div></div><div class="text-footer"></div>',{headers:{'Content-Type':'text/html'}}):new Response('',{status:503});
  if(url.endsWith('/v1/images/models')) return Response.json({data:[{id:'sunburst-2.5',type:'image',price_usd_per_image:{'1k':opts.imagePrice??0.0018},sizes:['1024x1024']}]});
  if(url.endsWith('/v1/images/generations')) {
    if(opts.imageFail)return Response.json({error:{code:'IMG_NO_BALANCE'}},{status:402});
@@ -373,4 +374,22 @@ test('scheduled topic rotation covers every category in twelve consecutive slots
  const {scheduledTopic}=await import('../src/index.js');
  const slots=Array.from({length:3},(_,i)=>dailySlots(now+i*86400000)).flat();
  assert.equal(new Set(slots.slice(0,12).map(scheduledTopic)).size,12);
+});
+
+test('Vejin source reader displays links and private metadata without reposting text',async()=>{
+ const f=fixture({vejin:true});
+ await f.send('📚 ڤەژینبوکس');
+ assert.ok(f.calls.at(-1).payload.reply_markup.inline_keyboard.flat().some(b=>b.url==='https://books.vejin.net/'));
+ await f.send('https://books.vejin.net/ck/text/690');
+ assert.ok(f.calls.at(-1).payload.text.includes('نالی'));
+ assert.ok(f.calls.at(-1).payload.text.includes('غەزەل'));
+ assert.ok(!f.calls.at(-1).payload.text.includes('نموونەی نهێنی'));
+ assert.equal(f.publicCalls().length,0);
+});
+test('poetry generation uses numerical Vejin reading hints, never its original words',async()=>{
+ const f=fixture({vejin:true});await f.send('/draft poetry');
+ const calls=f.calls.filter(c=>c.url.endsWith('/chat/completions'));assert.equal(calls.length,1);
+ const prompt=calls[0].payload.messages[1].content;
+ assert.ok(prompt.includes('Classical structure'));
+ assert.ok(!prompt.includes('نموونەی نهێنی'));assert.ok(!prompt.includes('نالی'));
 });
