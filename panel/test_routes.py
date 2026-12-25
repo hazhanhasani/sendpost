@@ -6,14 +6,20 @@ from pathlib import Path
 from types import SimpleNamespace
 class Response:
  status=200
- async def json(self):return {"ok":True,"editor_active":True,"editor_id":"987654","counts":{"sent":12},"settings":{}}
+ def __init__(self,data=None):self.data=data
+ async def json(self):return self.data or {"ok":True,"editor_active":True,"editor_id":"987654","counts":{"sent":12},"settings":{}}
  async def __aenter__(self):return self
  async def __aexit__(self,*args):pass
 class Worker:
+ ingested=[]
  def __init__(self,*args,**kwargs):pass
  async def __aenter__(self):return self
  async def __aexit__(self,*args):pass
- def request(self,*args,**kwargs):return Response()
+ def request(self,*args,**kwargs):
+  if args[1].endswith("/analytics/targets"):return Response({"ok":True,"channel_id":"-1001234567890","targets":[{"message_id":7}]})
+  if args[1].endswith("/analytics/ingest"):
+   Worker.ingested.append(kwargs.get("json"));return Response({"ok":True,"accepted":1})
+  return Response()
 class FakeTelegram:
  def __init__(self,*args,**kwargs):self.connected=False
  async def connect(self):self.connected=True
@@ -22,6 +28,15 @@ class FakeTelegram:
   async def wait():await asyncio.sleep(.1)
   return SimpleNamespace(url="tg://login?token=test",wait=wait)
  async def get_me(self):return SimpleNamespace(id=987654)
+ async def get_entity(self,handle):
+  from telethon.tl.types import Channel,ChatPhotoEmpty
+  from datetime import datetime,timezone
+  assert handle=="AweneyJiyan"
+  return Channel(id=1234567890,title="Test",photo=ChatPhotoEmpty(),date=datetime.now(timezone.utc),broadcast=True,username=handle)
+ async def get_messages(self,entity,ids):
+  from datetime import datetime,timezone
+  assert ids==[7]
+  return [SimpleNamespace(id=7,post=True,date=datetime.now(timezone.utc),views=10,forwards=0,reactions=None,message="DO NOT SEND",media=object())]
  async def log_out(self):self.connected=False
  async def disconnect(self):pass
  async def set_receive_updates(self,enabled):pass
@@ -32,6 +47,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
    app=panel.build()
    async with TestClient(TestServer(app)) as c:
     self.assertEqual((await c.get("/api/status")).status,401)
+    self.assertEqual((await c.post("/api/analytics/refresh",json={})).status,401)
     r=await c.post("/login",json={"token":"wrong","password":"A test password 123"});self.assertEqual(r.status,401)
     r=await c.post("/login",json={"token":"test-token","password":"A test password 123"});self.assertEqual(r.status,200)
     cookie=r.cookies[panel.COOKIE]
@@ -47,6 +63,13 @@ class Routes(unittest.IsolatedAsyncioTestCase):
     self.assertEqual((await c.get("/api/telegram/qr",headers=h)).status,200)
     await asyncio.sleep(.2)
     r=await (await c.get("/api/telegram",headers=h)).json();self.assertEqual(r["status"],"connected")
+    Worker.ingested.clear()
+    self.assertEqual((await c.post("/api/analytics/refresh",headers={"Cookie":h["Cookie"]},json={})).status,403)
+    r=await (await c.post("/api/analytics/refresh",headers=h,json={})).json();self.assertEqual(r["status"],"ok")
+    self.assertEqual(len(Worker.ingested),1)
+    self.assertEqual(Worker.ingested[0]["rows"][0]["views"],10)
+    self.assertNotIn("DO NOT SEND",str(Worker.ingested))
+
     self.assertEqual((await c.post("/api/telegram/view",headers=h,json={"link":"https://t.me/c/1/2","authorized":"on"})).status,400)
     self.assertEqual((await c.post("/api/telegram/disconnect",headers=h,json={})).status,200)
     self.assertFalse((Path(tmp)/"telegram.json").exists())

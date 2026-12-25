@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {createWorker} from '../src/index.js';
+import {createWorker,scheduledTopic} from '../src/index.js';
 import {dailySlots,slotKind} from '../src/schedule.js';
 const sql=readFileSync(new URL('../migrations/0001.sql',import.meta.url),'utf8');
 const allowed=['gpt-6.2-astra','gpt-6-luna','gpt-6.2-sol','gpt-6.1-terra','gpt-5.6-terra','claude-opus-5-5','claude-sonnet-5-5','claude-sonnet-5','claude-haiku-5.5'];
@@ -12,7 +12,7 @@ const now=dailySlots(Date.UTC(2026,11,25,14))[2];
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
  const at=opts.now??now;
- const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0008.sql',import.meta.url),'utf8'));db.prepare('INSERT INTO learning_target(id,handle) VALUES(1,?)').run('example_group');
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0008.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0009.sql',import.meta.url),'utf8'));db.prepare('INSERT INTO learning_target(id,handle) VALUES(1,?)').run('example_group');
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake'};
  const calls=[]; let index=1;
@@ -465,4 +465,47 @@ test('learning is confined to configured group, verified owner administrator and
  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM learning_sample').get().n,0);
  await send('/sample_disable@AweneyJiyanBot',109);
  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM learning_group').get().n,0);
+});
+
+test('performance analytics accepts authenticated known post metrics only and compares equal-age snapshots',async()=>{
+ const f=fixture();
+ const token='analytics-test-token_abcdefghijklmnopqrstuvwxyz';f.env.PANEL_TOKEN_SHA256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),n=>n.toString(16).padStart(2,'0')).join('');
+ const api=(path,body,auth=token)=>f.worker.fetch(new Request('https://worker.test/panel-api/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),f.env);
+ const published=now-25*3600000;
+ f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated,message_id) VALUES(?,?,?,?,?,?,?)").run(body,'one','nature','sent',published,published,99);
+ f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated,message_id) VALUES(?,?,?,?,?,?,?)").run(body,'two','love','sent',now-3600000,now-3600000,100);
+ assert.equal((await api('analytics/targets',null,'wrong')).status,403);
+ const targets=await (await api('analytics/targets')).json();
+ assert.equal(targets.channel_id,f.env.TELEGRAM_CHANNEL_ID);
+ assert.deepEqual(targets.targets.map(x=>x.message_id).sort((a,b)=>a-b),[99,100]);
+ assert.ok(!JSON.stringify(targets).includes(body));
+ const rows=[{message_id:99,posted_at:published,views:120,reactions:10,forwards:2},{message_id:100,posted_at:now-3600000,views:300,reactions:15,forwards:3},{message_id:101,posted_at:published,views:999,reactions:999,forwards:999}];
+ assert.equal((await api('analytics/ingest',{rows})).status,200);
+ const summary=(await (await api('status')).json()).analytics;
+ assert.equal(summary.comparable,1);
+ assert.equal(summary.topics[0].key,'nature');
+ assert.equal(summary.topics[0].views,120);
+ assert.equal(summary.latest.length,2);
+ assert.equal(summary.latest[0].views,300);
+ await api('analytics/ingest',{rows:[{...rows[0],views:999}]});
+ assert.equal((await (await api('status')).json()).analytics.topics[0].views,120);
+ assert.equal((await api('analytics/ingest',{rows:[{...rows[0],views:-1}]})).status,400);
+});
+
+test('one eligible scheduled topic adapts only with comparable performance, without extra publications',async()=>{
+ const slot=dailySlots(Date.UTC(2026,11,26,14)).filter(x=>slotKind(x)!=='music')[4], kind=slotKind(slot)==='photo'?'photo':'text';
+ const baseline=scheduledTopic(slot), best=baseline==='nature'?'love':'nature', other=best==='love'?'nature':'love';
+ const f=fixture({now:slot});
+ const posted=slot-25*3600000;
+ for(let i=0;i<15;i++){
+  const category=i<8?best:other;
+  const result=f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated,message_id) VALUES(?,?,?,?,?,?,?)").run(body,'history'+i,category,'sent',posted,posted,1000+i);
+  f.db.prepare("INSERT INTO post_metrics VALUES(?,?,?,?,?,?,?,?)").run(Number(result.lastInsertRowid),'24h',posted,slot-3600000,i<8?200:50,2,0,kind);
+ }
+ await f.worker.scheduled({scheduledTime:slot},f.env);
+ assert.equal(f.db.prepare("SELECT category FROM posts WHERE state='draft'").get().category,best);
+ const prompt=f.calls.find(c=>c.url.endsWith('/chat/completions')).payload.messages[1].content;
+ assert.ok(prompt.includes('Own-channel analytics: 8 comparable'));
+ assert.equal(f.publicCalls().length,0);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,1);
 });

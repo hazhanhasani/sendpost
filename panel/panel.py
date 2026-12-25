@@ -17,8 +17,22 @@ def password_ok(p,stored):
   salt,digest=stored.split(":")
   return hmac.compare_digest(hashlib.scrypt(p.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex(),digest)
  except (ValueError,TypeError): return False
+def message_metrics(messages,allowed):
+ """Extract only counts/time for known own-channel posts. Never access text or media."""
+ rows=[]
+ for m in messages:
+  ident=getattr(m,"id",None); views=getattr(m,"views",None); date=getattr(m,"date",None)
+  if ident not in allowed or getattr(m,"post",False) is not True or type(views) is not int or not 0<=views<=10**9 or not date:continue
+  forwards=getattr(m,"forwards",None)
+  if type(forwards) is not int or not 0<=forwards<=10**9:forwards=None
+  reactions_obj=getattr(m,"reactions",None)
+  counts=[getattr(x,"count",None) for x in (getattr(reactions_obj,"results",None) or [])]
+  reactions=sum(counts) if all(type(x) is int and 0<=x<=10**9 for x in counts) and sum(counts)<=10**9 else None
+  rows.append({"message_id":ident,"posted_at":int(date.timestamp()*1000),"views":views,"forwards":forwards,"reactions":reactions})
+ return rows
+
 def public_status(raw):
- return {k:raw.get(k) for k in ("ok","settings","counts","sources","examples","images","recent","editor_active","next_slot")}
+ return {k:raw.get(k) for k in ("ok","settings","counts","sources","examples","images","recent","learning","analytics","editor_active","next_slot")}
 def read(name):
  try:return json.loads((D/name).read_text())
  except FileNotFoundError:return None
@@ -32,7 +46,7 @@ def build():
  from telethon import TelegramClient
  from telethon.errors import SessionPasswordNeededError
  import qrcode
- sessions={}; failure=[]; tg={"status":"disconnected","client":None,"qr":None,"task":None}; tg_lock=asyncio.Lock()
+ sessions={}; failure=[]; tg={"status":"disconnected","client":None,"qr":None,"task":None}; tg_lock=asyncio.Lock(); analytics={"status":"waiting","last":None,"task":None,"attempt":0}
  def valid(req):
   sid=req.cookies.get(COOKIE,"")
   s=sessions.get(sid)
@@ -94,17 +108,17 @@ def build():
  async def logout(req):
   s=auth(req);csrf(req,s);sessions.pop(req.cookies.get(COOKIE),None)
   res=web.json_response({"ok":True});res.del_cookie(COOKIE,path="/");return res
- async def worker(path,action=None):
+ async def worker(path,action=None,payload=None):
   try:
    async with ClientSession(timeout=ClientTimeout(total=12),headers={"Authorization":"Bearer "+os.environ["PANEL_TOKEN"]}) as cs:
-    async with cs.request("POST" if action else "GET",WORKER+path,json={"action":action} if action else None,allow_redirects=False) as r:
+    async with cs.request("POST" if action or payload is not None else "GET",WORKER+path,json={"action":action} if action else payload,allow_redirects=False) as r:
      if r.status!=200:raise ValueError
      data=await r.json()
      if data.get("ok") is not True:raise ValueError
      return data
   except Exception:raise web.HTTPBadGateway(text="ارتباط با ورکر برقرار نیست.")
  async def status(req):
-  auth(req); return web.json_response(public_status(await worker("/status")))
+  auth(req); data=public_status(await worker("/status"));data["collector"]={"status":analytics["status"],"last":analytics["last"]};return web.json_response(data)
  async def action(req):
   s=auth(req);csrf(req,s);d=await body(req)
   if d.get("action") not in ACTIONS:raise web.HTTPBadRequest()
@@ -199,6 +213,43 @@ def build():
     return web.json_response({"text":(m.message or "")[:4000],"has_media":bool(m.media),"date":m.date.isoformat() if m.date else ""})
    except web.HTTPException:raise
    except Exception:raise web.HTTPBadGateway(text="خواندن این پست مجاز/ممکن نبود.")
+ async def collect_performance():
+  from telethon.tl.types import Channel
+  from telethon.utils import get_peer_id
+  async with tg_lock:
+   if tg["status"]!="connected":
+    analytics["status"]="disconnected";return
+   if time.monotonic()-analytics["attempt"]<600 and analytics["attempt"]>0:return
+   analytics.update(attempt=time.monotonic(),status="checking")
+   try:
+    client=tg["client"]
+    if not await identity(client):
+     analytics["status"]="identity_mismatch";return
+    target=await worker("/analytics/targets")
+    expected=target.get("channel_id")
+    if not isinstance(expected,str) or not re.fullmatch(r"-100[0-9]{7,13}",expected):raise ValueError("target")
+    ids={r["message_id"] for r in target.get("targets",[])[:60] if type(r.get("message_id")) is int and 0<r["message_id"]<=2147483647}
+    if not ids:
+     analytics.update(status="no_posts",last=int(time.time()*1000));return
+    entity=await asyncio.wait_for(client.get_entity("AweneyJiyan"),12)
+    if not isinstance(entity,Channel) or not entity.broadcast or str(get_peer_id(entity))!=expected:raise ValueError("channel")
+    messages=await asyncio.wait_for(client.get_messages(entity,ids=sorted(ids)),25)
+    rows=message_metrics(messages,ids)
+    if not rows:
+     analytics.update(status="no_metrics",last=int(time.time()*1000));return
+    # Only numbers/time for known IDs go back to D1; no views-increment method.
+    await worker("/analytics/ingest",payload={"rows":rows})
+    analytics.update(status="ok",last=int(time.time()*1000))
+   except asyncio.CancelledError:raise
+   except Exception:analytics["status"]="unavailable"
+ async def analytics_loop():
+  while True:
+   await collect_performance()
+   await asyncio.sleep(1800)
+ async def refresh_analytics(req):
+  s=auth(req);csrf(req,s)
+  await collect_performance()
+  return web.json_response({"ok":True,"status":analytics["status"],"last":analytics["last"]})
  async def startup(app):
   credentials=read("telegram.json")
   if credentials and (D/"telegram.session").exists():
@@ -209,10 +260,17 @@ def build():
     if await client.is_user_authorized() and await identity(client):tg["status"]="connected"
     else:await close_tg(True)
    except Exception:await close_tg(False);tg["status"]="unverified"
- async def cleanup(app):await close_tg(False)
+  analytics["task"]=asyncio.create_task(analytics_loop())
+ async def cleanup(app):
+  task=analytics["task"]
+  if task:
+   task.cancel()
+   try:await task
+   except asyncio.CancelledError:pass
+  await close_tg(False)
  app=web.Application(client_max_size=16384,middlewares=[headers])
  app.on_startup.append(startup);app.on_cleanup.append(cleanup)
- app.add_routes([web.get("/",index),web.get("/assets/{name}",asset),web.get("/health",health),web.get("/session",session),web.post("/login",login),web.post("/logout",logout),web.get("/api/status",status),web.post("/api/action",action),web.get("/api/telegram",telegram_state),web.post("/api/telegram/setup",setup_tg),web.get("/api/telegram/qr",qr),web.post("/api/telegram/password",password),web.post("/api/telegram/disconnect",disconnect),web.post("/api/telegram/view",view)])
+ app.add_routes([web.get("/",index),web.get("/assets/{name}",asset),web.get("/health",health),web.get("/session",session),web.post("/login",login),web.post("/logout",logout),web.get("/api/status",status),web.post("/api/action",action),web.post("/api/analytics/refresh",refresh_analytics),web.get("/api/telegram",telegram_state),web.post("/api/telegram/setup",setup_tg),web.get("/api/telegram/qr",qr),web.post("/api/telegram/password",password),web.post("/api/telegram/disconnect",disconnect),web.post("/api/telegram/view",view)])
  return app
 if __name__=="__main__":
  os.umask(0o077)
