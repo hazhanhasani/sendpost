@@ -729,3 +729,28 @@ test('scheduled exploration retains cold models in rotation while healthy writer
  await f.worker.scheduled({scheduledTime:at},f.env);
  assert.deepEqual(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).map(c=>c.payload.model),['deepseek-v4-flash','gpt-6-luna']);
 });
+
+test('editor receives native-language contrast examples derived from actual channel style feedback',async()=>{
+ const f=fixture({review:true,catalog:[{id:'gpt-6-luna',type:'chat'},{id:'claude-haiku-5.5',type:'chat'}]});
+ await f.send('/draft',{id:0});
+ const c=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions'));
+ assert.equal(c.length,2);
+ for(const request of c){
+  const system=request.payload.messages[0].content;
+  assert.match(system,/ڕستەی کورت و ڕوون/);
+  assert.match(system,/هەر کاتێک با هەڵدەکات/);
+  assert.match(system,/خۆزگە زوو بگەڕێیتەوە/);
+ }
+ assert.match(c[1].payload.messages[0].content,/rewrite from meaning/i);
+});
+
+test('an independently reviewed post with previously rejected translation-like phrasing is blocked from auto publication',async()=>{
+ const at=dailySlots(now).find(t=>slotKind(t)==='text');
+ const awkward='هەر بایەک هەڵدەکات، دڵم دەشکێت.\nخۆزگە زوو بگەڕێیتەوە.';
+ const f=fixture({now:at,review:true,catalog:[{id:'gpt-6-luna',type:'chat'},{id:'claude-haiku-5.5',type:'chat'}],
+ modelResponse:(p,n)=>Response.json({model:p.model,choices:[{message:{content:n===1?body:awkward}}]})});
+ f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ await f.worker.scheduled({scheduledTime:at},f.env);
+ assert.equal(f.publicCalls().length,0);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,0);
+});
