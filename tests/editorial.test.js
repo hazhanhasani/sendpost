@@ -12,7 +12,7 @@ const now=dailySlots(Date.UTC(2026,11,25,14))[2];
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
  const at=opts.now??now;
- const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0008.sql',import.meta.url),'utf8'));db.prepare('INSERT INTO learning_target(id,handle) VALUES(1,?)').run('example_group');
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake'};
  const calls=[]; let index=1;
@@ -31,12 +31,13 @@ function fixture(opts={}) {
  }
  if(url.endsWith('/getFile')) return Response.json({ok:true,result:{file_path:'music/test.mp3',file_size:5}});
  if(url.includes('/file/bot'))return new Response(Uint8Array.of(73,68,51,0,0));
+ if(url.endsWith('/getChatMember'))return Response.json({ok:true,result:{status:opts.groupAdmin===false?'member':'administrator',user:{id:payload.user_id}}});
  if(url.endsWith('/getChat')) return Response.json({ok:true,result:{id:-1001234567890,type:'channel'}});
  if(payload.chat_id===env.TELEGRAM_CHANNEL_ID&&opts.fail) throw Error('secret should never leak');
  if(url.endsWith('/sendMediaGroup'))return Response.json({ok:true,result:[{message_id:123,media_group_id:'album'},{message_id:124,media_group_id:'album'}]});
  return Response.json({ok:true,result:{message_id:123}});
  }});
- const send=(text,{id=index++,owner=42,chat=42,username=undefined,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=at/1000,extra={}}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner,username},chat:{id:chat,type},...extra}})}),env);
+ const send=(text,{id=index++,owner=42,chat=42,username=undefined,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=at/1000,extra={}}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner,username},chat:{id:chat,type,username:type==='supergroup'?'example_group':undefined},...extra}})}),env);
  return {db,env,calls,worker,send,publicCalls:()=>calls.filter(c=>c.payload?.chat_id===env.TELEGRAM_CHANNEL_ID&&(c.url.endsWith('/sendMessage')||c.url.endsWith('/sendPhoto')||c.url.endsWith('/sendAudio')||c.url.endsWith('/sendMediaGroup')))};
 }
 test('unauthorized, secret mismatch, stale and nonprivate requests do nothing',async()=>{
@@ -397,3 +398,71 @@ test('poetry generation uses numerical Vejin reading hints, never its original w
  assert.ok(!prompt.includes('نموونەی نهێنی'));assert.ok(!prompt.includes('نالی'));
 });
 
+
+test('group learning requires owner admin and explicit contributor consent; group content never sent to AI',async()=>{
+ const f=fixture();
+ const group=-1002222222222;
+ let nextMessage=100;
+ const send=(text,owner=42,extra={})=>f.send(text,{owner,chat:group,type:'supergroup',extra:{message_id:nextMessage++,...extra}});
+ await send('/sample_group@AweneyJiyanBot',99); 
+ assert.equal(f.db.prepare('SELECT count(*) n FROM learning_group').get().n,0);
+ await send('/sample_group@AweneyJiyanBot');
+ assert.equal(f.db.prepare('SELECT count(*) n FROM learning_group').get().n,1);
+ const sample='ئەمە نموونەی نهێنیی تایبەتە.\nدڵم بەهێمنی دەژی 🌿';
+ await send(sample,77);
+ await send('✅ ڕەزامەندم بە نموونەگیری',77);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM learning_sample').get().n,0);
+ await send('/sample_consent@AweneyJiyanBot',77);
+ await send('✅ ڕەزامەندم بە نموونەگیری',77);
+ const before=f.calls.length;
+ await send(sample,77,{message_id:999});
+ await send(sample,77,{message_id:999});
+ await send(sample,77,{forward_origin:{type:'channel'},message_id:1000});
+ await send(sample,77,{sender_chat:{id:group},message_id:1001});
+ await send(sample,77,{reply_to_message:{message_id:12},message_id:1002});
+ await send(sample,78,{message_id:1003});
+ assert.equal(f.calls.length,before);
+ const entries=f.db.prepare('SELECT * FROM learning_sample').all();
+ assert.equal(entries.length,1);
+ assert.equal(entries[0].lines,2);
+ assert.equal(entries[0].photo,0);
+ assert.ok(!JSON.stringify(entries).includes('نهێنی'));
+ await f.send('/draft');
+ const prompt=f.calls.find(c=>c.url.endsWith('/chat/completions')).payload.messages[1].content;
+ assert.ok(prompt.includes('Consenting group structure'));
+ assert.ok(!prompt.includes(sample));
+ assert.ok(!prompt.includes(String(group)));
+ await send('/sample_revoke@AweneyJiyanBot',77);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM learning_sample').get().n,0);
+ await send(sample,77,{message_id:9999});
+ assert.equal(f.db.prepare('SELECT count(*) n FROM learning_sample').get().n,0);
+});
+
+test('learning is confined to configured group, verified owner administrator and current consent',async()=>{
+ const group=-1002222222222;
+ const unauthorized=fixture({groupAdmin:false});
+ await unauthorized.send('/sample_group@AweneyJiyanBot',{chat:group,type:'supergroup',extra:{message_id:1}});
+ assert.equal(unauthorized.db.prepare('SELECT count(*) n FROM learning_group').get().n,0);
+ const f=fixture();
+ const send=(text,id,owner=42,extra={},chat=group)=>f.send(text,{id,owner,chat,type:'supergroup',extra:{message_id:id,...extra}});
+ await send('/sample_group@AweneyJiyanBot',100,42,{chat:{id:group,type:'supergroup',username:'other_group'}});
+ assert.equal(f.db.prepare('SELECT count(*) n FROM learning_group').get().n,0);
+ await send('/sample_group@AweneyJiyanBot',101);
+ await send('/sample_consent@AweneyJiyanBot',102,77);
+ await send('✅ ڕەزامەندم بە نموونەگیری',103,77);
+ await send(body,104,77,{message_id:99}); // pre-consent replay
+ await send(body,105,77,{},-1002222222223);
+ await send('',106,77,{photo:[{file_id:'should_not_be_saved'}],caption:body});
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM learning_sample').get().n,1);
+ assert.equal(f.db.prepare('SELECT photo FROM learning_sample').get().photo,1);
+ assert.ok(!JSON.stringify(f.db.prepare('SELECT * FROM learning_sample').all()).includes('should_not_be_saved'));
+ await f.send('/sample_revoke',{id:107,owner:77,chat:77});
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM learning_sample').get().n,0);
+ // Redelivered old consent messages cannot re-enable consent.
+ await send('/sample_consent@AweneyJiyanBot',102,77);
+ await send('✅ ڕەزامەندم بە نموونەگیری',103,77);
+ await send(body,108,77);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM learning_sample').get().n,0);
+ await send('/sample_disable@AweneyJiyanBot',109);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM learning_group').get().n,0);
+});
