@@ -10,7 +10,7 @@ const now=Date.UTC(2026,11,25,14);
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
  const at=opts.now??now;
- const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8'));
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake'};
  const calls=[]; let index=1;
@@ -306,4 +306,33 @@ test('direct owner photo and Kurdish caption become private approval-first draft
  await f.send('',{extra:{photo:[{file_id:'fake_photo_1234567890'}],caption}});
  assert.equal(f.publicCalls().length,0);assert.ok(f.calls.at(-1).url.endsWith('/sendPhoto'));
  await f.send('✅ بڵاوکردنەوە #1');assert.equal(f.publicCalls().length,1);assert.equal(f.publicCalls()[0].payload.caption,caption);
+});
+test('forwarded audio rebrands source-only performer and keeps original Sorani caption/title',async()=>{
+ const f=fixture(),caption='ئەمە دەقێکی کوردییە، لە دڵەوە.';
+ const audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Real singer | گۆرانی',performer:'𝗝𝗶𝘆𝗮𝗻î 𝘀𝗲𝘄𝘇'};
+ const extra={audio,caption,forward_origin:{type:'channel',chat:{type:'channel',username:'jiyanisewz',title:'Jiyanî sewz🌱'},message_id:22}};
+ await f.send('',{extra});await f.send('/approve 1');const [call]=f.publicCalls();
+ assert.equal(call.payload.performer,'ئاوێنەی ژیان');assert.equal(call.payload.title,audio.title);assert.equal(call.payload.caption,caption);
+ assert.deepEqual(new Uint8Array(await call.payload.audio.arrayBuffer()),Uint8Array.of(73,68,51,0,0));
+});
+test('resending an already published forwarded music offers a single edit and preserves its message ID',async()=>{
+ const f=fixture(),audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Real singer | گۆرانی',performer:'Jiyani sewz'};
+ await f.send('',{extra:{audio}});await f.send('/approve 1');
+ const caption='دەقی کوردیی ڕەسەن.',extra={audio,caption,forward_origin:{type:'channel',chat:{type:'channel',title:'Jiyani sewz🌱'},message_id:22}};
+ await f.send('',{extra});
+ assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='🎵 نوێکردنەوە #1'));
+ await f.send('🎵 نوێکردنەوە #1');
+ const edits=f.calls.filter(c=>c.url.endsWith('/editMessageMedia'));assert.equal(edits.length,1);
+ const media=JSON.parse(edits[0].payload.media);assert.equal(media.performer,'ئاوێنەی ژیان');assert.equal(media.caption,caption);assert.equal(media.title,audio.title);assert.equal(edits[0].payload.message_id,'123');
+ assert.equal(f.publicCalls().length,1);
+});
+test('panel bearer hash protects aggregate status and controls without bot-token disclosure',async()=>{
+ const f=fixture(),token='test_panel_token_123456789012345678901234567890';
+ f.env.PANEL_TOKEN_SHA256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+ const url='https://worker.test/panel-api/status';
+ assert.equal((await f.worker.fetch(new Request(url),f.env)).status,403);
+ const req=(path,body)=>new Request('https://worker.test/panel-api/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+ const res=await f.worker.fetch(req('status'),f.env);assert.equal(res.status,200);const j=await res.json();assert.equal(j.ok,true);assert.equal(j.counts.sent,0);assert.equal(j.images.today_sent,0);assert.ok(!JSON.stringify(j).includes(f.env.TELEGRAM_BOT_TOKEN));
+ const action=await f.worker.fetch(req('action',{action:'image_on'}),f.env);assert.equal(action.status,200);assert.equal(f.db.prepare('SELECT auto_image FROM settings').get().auto_image,1);
+ assert.equal((await f.worker.fetch(req('action',{action:'delete_all'}),f.env)).status,400);
 });
