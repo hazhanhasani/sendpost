@@ -9,23 +9,25 @@ const catalog=allowed.map(id=>({id,type:'chat'}));
 const now=Date.UTC(2026,11,25,14);
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
- const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8'));
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8'));
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake'};
  const calls=[]; let index=1;
  const worker=createWorker({now:()=>now,fetcher:async(url,req)=>{
- const payload=req.body?JSON.parse(req.body):null; calls.push({url,payload});
+ const payload=req.body instanceof FormData?Object.fromEntries(req.body):req.body?JSON.parse(req.body):null; calls.push({url,payload});
  if(url.endsWith('/v1/models')) return Response.json({data:opts.catalog??catalog});
  if(url.endsWith('/v1/chat/completions')) {
    if(opts.modelResponse)return opts.modelResponse(payload, calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length);
    return Response.json({choices:[{message:{content:opts.body??body}}]});
  }
+ if(url.endsWith('/getFile')) return Response.json({ok:true,result:{file_path:'music/test.mp3',file_size:5}});
+ if(url.includes('/file/bot'))return new Response(Uint8Array.of(73,68,51,0,0));
  if(url.endsWith('/getChat')) return Response.json({ok:true,result:{id:-1001234567890,type:'channel'}});
  if(payload.chat_id===env.TELEGRAM_CHANNEL_ID&&opts.fail) throw Error('secret should never leak');
  return Response.json({ok:true,result:{message_id:123}});
  }});
  const send=(text,{id=index++,owner=42,chat=42,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=now/1000,extra={}}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner},chat:{id:chat,type},...extra}})}),env);
- return {db,env,calls,worker,send,publicCalls:()=>calls.filter(c=>c.payload?.chat_id===env.TELEGRAM_CHANNEL_ID&&(c.url.endsWith('/sendMessage')||c.url.endsWith('/sendPhoto')))};
+ return {db,env,calls,worker,send,publicCalls:()=>calls.filter(c=>c.payload?.chat_id===env.TELEGRAM_CHANNEL_ID&&(c.url.endsWith('/sendMessage')||c.url.endsWith('/sendPhoto')||c.url.endsWith('/sendAudio')))};
 }
 test('unauthorized, secret mismatch, stale and nonprivate requests do nothing',async()=>{
  const f=fixture(); assert.equal((await f.send('/draft',{secret:'no'})).status,403);
@@ -168,4 +170,55 @@ test('long verses use native quote and alternate bold lines without changing wor
  assert.deepEqual(entities,[{type:'blockquote',offset:0,length:lines.slice(0,4).join('\n').length},
  {type:'bold',offset:lines[0].length+1,length:lines[1].length},
  {type:'bold',offset:lines.slice(0,3).join('\n').length+1,length:lines[3].length}]);
+});
+
+test('owner starts with complete Sorani keyboard and can create and publish by pressing buttons',async()=>{
+ const f=fixture(); await f.send('/start');
+ const menu=f.calls.at(-1).payload;
+ assert.ok(menu.reply_markup.keyboard.flat().some(b=>b.text==='✍️ پۆستی نوێ'));
+ assert.ok(!menu.text.includes('/draft'));
+ await f.send('✍️ پۆستی نوێ');
+ const draft=f.calls.at(-1).payload;
+ assert.ok(draft.reply_markup.keyboard.flat().some(b=>b.text==='✅ بڵاوکردنەوە #1'));
+ assert.ok(!draft.text.includes('/approve'));
+ assert.equal(f.publicCalls().length,0);
+ await f.send('✅ بڵاوکردنەوە #1');
+ assert.equal(f.publicCalls().length,1);
+ assert.equal(f.db.prepare('SELECT state FROM posts').get().state,'sent');
+});
+test('Sorani keyboard offers source examples, auto control, and status',async()=>{
+ const f=fixture(); await f.send('⏯ بڵاوکردنەوەی خۆکار');
+ const controls=f.calls.at(-1).payload.reply_markup.keyboard.flat().map(b=>b.text);
+ assert.ok(controls.includes('🟢 چالاککردن'));assert.ok(controls.includes('⚪ ناچالاککردن'));
+ await f.send('🟢 چالاککردن');assert.equal(f.db.prepare('SELECT auto_publish FROM settings').get().auto_publish,1);
+ await f.send('📊 دۆخ');assert.ok(f.calls.at(-1).payload.text.includes('خۆکار'));assert.ok(!f.calls.at(-1).payload.text.includes('Auto:'));
+ await f.send('📚 سەرچاوەکان');assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='➕ زیادکردنی سەرچاوە'));
+});
+
+test('direct user-supplied music stays private until approval, then uploads original bytes with channel thumbnail and retains artist',async()=>{
+ const f=fixture();const audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Original title',performer:'Real artist',duration:20};
+ await f.send('',{extra:{audio}});
+ assert.equal(f.publicCalls().length,0);
+ const draft=f.calls.at(-1).payload;assert.ok(draft.reply_markup.keyboard.flat().some(b=>b.text==='✅ بڵاوکردنەوە #1'));
+ await f.send('✅ بڵاوکردنەوە #1');const [call]=f.publicCalls();
+ assert.ok(call.url.endsWith('/sendAudio'));assert.equal(call.payload.performer,'Real artist');assert.ok(call.payload.title.includes('Original title'));assert.ok(call.payload.title.includes('ئاوێنەی ژیان'));
+ assert.deepEqual(new Uint8Array(await call.payload.audio.arrayBuffer()),Uint8Array.of(73,68,51,0,0));
+ assert.equal(call.payload.thumbnail.type,'image/jpeg');assert.ok(call.payload.thumbnail.size<200000);
+ assert.equal(f.db.prepare('SELECT state FROM posts').get().state,'sent');
+});
+test('large audio preview discloses existing cover and preserves music using file ID, unauthorized music does not enter queue',async()=>{
+ const f=fixture();const audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:12000000,mime_type:'audio/mpeg',title:'Original title',performer:'Real artist'};
+ await f.send('',{owner:99,extra:{audio}});assert.equal(f.publicCalls().length,0);
+ await f.send('',{extra:{audio}});assert.ok(f.calls.at(-1).payload.text.includes('بێ گۆڕینی'));
+ await f.send('✅ بڵاوکردنەوە #1');const [call]=f.publicCalls();assert.equal(call.payload.audio,audio.file_id);assert.equal(call.payload.performer,'Real artist');
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/getFile')).length,0);
+});
+test('scheduled auto mode never sends user-provided music and duplicate updates do not enqueue it twice',async()=>{
+ const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ const audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Original title'};
+ await f.send('',{extra:{audio},id:12});await f.send('',{extra:{audio},id:13});
+ assert.equal(f.db.prepare("SELECT count(*) n FROM posts WHERE category='audio'").get().n,1);
+ await f.worker.scheduled({scheduledTime:now},f.env);
+ assert.ok(f.publicCalls().every(c=>!c.url.endsWith('/sendAudio')));
+ assert.equal(f.db.prepare("SELECT state FROM posts WHERE category='audio'").get().state,'draft');
 });
