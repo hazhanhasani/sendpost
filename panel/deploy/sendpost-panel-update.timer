@@ -1,0 +1,9 @@
+[Unit]
+Description=Check SendPost panel updates every five minutes
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+RandomizedDelaySec=15
+[Install]
+WantedBy=timers.target
