@@ -1,0 +1,220 @@
+import os, re, secrets, hashlib, hmac, json, time, asyncio, io
+from pathlib import Path
+
+ACTIONS={"pause","resume","auto_on","auto_off","image_on","image_off"}
+D=Path(os.environ.get("DATA_DIR","/data"))
+WORKER="https://sendpost.hazhanhasani4268.workers.dev/panel-api"
+COOKIE="__Host-sendpost"
+def parse_link(link):
+ m=re.fullmatch(r"https://t\.me/([A-Za-z][A-Za-z0-9_]{4,31})/([1-9][0-9]{0,9})",link.strip())
+ if not m: raise ValueError("invalid link")
+ return m[1],int(m[2])
+def password_hash(p):
+ salt=secrets.token_hex(16)
+ return salt+":"+hashlib.scrypt(p.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex()
+def password_ok(p,stored):
+ try:
+  salt,digest=stored.split(":")
+  return hmac.compare_digest(hashlib.scrypt(p.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex(),digest)
+ except (ValueError,TypeError): return False
+def public_status(raw):
+ return {k:raw.get(k) for k in ("ok","settings","counts","sources","examples","images","recent","editor_active","next_slot")}
+def read(name):
+ try:return json.loads((D/name).read_text())
+ except FileNotFoundError:return None
+def write(name,value):
+ tmp=D/(name+".tmp")
+ fd=os.open(tmp,os.O_CREAT|os.O_TRUNC|os.O_WRONLY,0o600)
+ with os.fdopen(fd,"w") as f:json.dump(value,f);f.flush();os.fsync(f.fileno())
+ os.replace(tmp,D/name)
+def build():
+ from aiohttp import web, ClientSession, ClientTimeout
+ from telethon import TelegramClient
+ from telethon.errors import SessionPasswordNeededError
+ import qrcode
+ sessions={}; failure=[]; tg={"status":"disconnected","client":None,"qr":None,"task":None}; tg_lock=asyncio.Lock()
+ def valid(req):
+  sid=req.cookies.get(COOKIE,"")
+  s=sessions.get(sid)
+  if not s or s["expires"]<time.time():return None
+  return s
+ def auth(req):
+  s=valid(req)
+  if not s:raise web.HTTPUnauthorized()
+  return s
+ def csrf(req,s):
+  if not hmac.compare_digest(req.headers.get("X-CSRF-Token",""),s["csrf"]):raise web.HTTPForbidden()
+ async def body(req):
+  try:
+   d=await req.json()
+   if not isinstance(d,dict):raise ValueError
+   return d
+  except Exception:raise web.HTTPBadRequest()
+ def new_session():
+  now=time.time()
+  for k in list(sessions):
+   if sessions[k]["expires"]<now: sessions.pop(k)
+  if len(sessions)>100: sessions.pop(next(iter(sessions)))
+  sid=secrets.token_urlsafe(32); s={"csrf":secrets.token_urlsafe(32),"expires":now+86400}
+  sessions[sid]=s
+  resp=web.json_response({"ok":True})
+  resp.set_cookie(COOKIE,sid,secure=True,httponly=True,samesite="Strict",path="/",max_age=86400)
+  return resp
+ @web.middleware
+ async def headers(req,handler):
+  try: resp=await handler(req)
+  except web.HTTPException as exc:resp=web.Response(status=exc.status,text=exc.text,headers=exc.headers)
+  resp.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+  return resp
+ async def login(req):
+  d=await body(req); p=d.get("password","")
+  if not isinstance(p,str) or not 12<=len(p)<=256:raise web.HTTPBadRequest(text="حداقل ۱۲ نویسه")
+  now=time.time()
+  failure[:]=[t for t in failure if t>now-600]
+  if len(failure)>=8:raise web.HTTPTooManyRequests()
+  stored=read("owner.json")
+  if stored:
+   good=password_ok(p,stored["hash"])
+  else:
+   t=d.get("token","")
+   good=isinstance(t,str) and hmac.compare_digest(hashlib.sha256(t.encode()).hexdigest(),os.environ["BOOTSTRAP_SHA256"])
+  if not good:failure.append(now);raise web.HTTPUnauthorized()
+  if not stored:write("owner.json",{"hash":password_hash(p)})
+  failure.clear();return new_session()
+ async def health(req):return web.json_response({"ok":True})
+ async def index(req):
+  return web.FileResponse(Path(__file__).parent/"index.html")
+ async def asset(req):
+  name=req.match_info["name"]
+  if name not in {"app.js","style.css"}:raise web.HTTPNotFound()
+  return web.FileResponse(Path(__file__).parent/name)
+ async def session(req):
+  s=valid(req)
+  return web.json_response({"authenticated":bool(s),"setup":not bool(read("owner.json")),"csrf":s["csrf"] if s else None})
+ async def logout(req):
+  s=auth(req);csrf(req,s);sessions.pop(req.cookies.get(COOKIE),None)
+  res=web.json_response({"ok":True});res.del_cookie(COOKIE,path="/");return res
+ async def worker(path,action=None):
+  try:
+   async with ClientSession(timeout=ClientTimeout(total=12),headers={"Authorization":"Bearer "+os.environ["PANEL_TOKEN"]}) as cs:
+    async with cs.request("POST" if action else "GET",WORKER+path,json={"action":action} if action else None,allow_redirects=False) as r:
+     if r.status!=200:raise ValueError
+     data=await r.json()
+     if data.get("ok") is not True:raise ValueError
+     return data
+  except Exception:raise web.HTTPBadGateway(text="ارتباط با ورکر برقرار نیست.")
+ async def status(req):
+  auth(req); return web.json_response(public_status(await worker("/status")))
+ async def action(req):
+  s=auth(req);csrf(req,s);d=await body(req)
+  if d.get("action") not in ACTIONS:raise web.HTTPBadRequest()
+  await worker("/action",d["action"]);return web.json_response({"ok":True})
+ async def close_tg(logout=False):
+  t=tg["task"]
+  if t and t is not asyncio.current_task() and not t.done():t.cancel()
+  client=tg["client"]
+  if client:
+   try:
+    if logout:await client.log_out()
+    else:await client.disconnect()
+   except Exception:pass
+  tg.update(status="disconnected",client=None,qr=None,task=None)
+  if logout:
+   for filename in ("telegram.json","telegram.session","telegram.session-journal","telegram.session-wal","telegram.session-shm"):
+    (D/filename).unlink(missing_ok=True)
+ async def identity(client):
+  w=await worker("/status")
+  expected=str(w.get("editor_id") or "")
+  me=await client.get_me()
+  return bool(expected and w.get("editor_active") and me and str(me.id)==expected)
+ async def wait_qr(login):
+  try:
+   await login.wait()
+   if await identity(tg["client"]):
+    await tg["client"].set_receive_updates(False)
+    tg.update(status="connected",qr=None)
+   else:
+    await close_tg(True);tg["status"]="wrong_account"
+  except SessionPasswordNeededError:tg.update(status="password_required",qr=None)
+  except asyncio.CancelledError:raise
+  except Exception:tg.update(status="expired",qr=None)
+ async def telegram_state(req):
+  auth(req)
+  return web.json_response({"status":tg["status"],"configured":bool(read("telegram.json")),"qr":bool(tg["qr"])})
+ async def setup_tg(req):
+  s=auth(req);csrf(req,s);d=await body(req)
+  async with tg_lock:
+   api_id=d.get("api_id","");api_hash=d.get("api_hash","")
+   if not isinstance(api_id,str) or not 1<=len(api_id)<=10 or not api_id.isdigit() or not 0<int(api_id)<2147483648 or not isinstance(api_hash,str) or not re.fullmatch(r"[0-9a-fA-F]{32}",api_hash):raise web.HTTPBadRequest(text="مشخصات API نامعتبر")
+   w=await worker("/status")
+   if not w.get("editor_id") or not w.get("editor_active"):raise web.HTTPConflict(text="ابتدا مدیر دوم را در ربات فعال کنید.")
+   await close_tg(True)
+   write("telegram.json",{"id":int(api_id),"hash":api_hash})
+   try:
+    client=TelegramClient(str(D/"telegram.session"),int(api_id),api_hash,receive_updates=True)
+    tg["client"]=client
+    await asyncio.wait_for(client.connect(),15)
+    login=await client.qr_login()
+    out=io.BytesIO();qrcode.make(login.url).save(out,format="PNG")
+    tg.update(status="scan",qr=out.getvalue())
+    tg["task"]=asyncio.create_task(wait_qr(login))
+   except Exception:
+    await close_tg(True);raise web.HTTPBadGateway(text="اتصال به تلگرام ناموفق بود.")
+  return web.json_response({"ok":True})
+ async def qr(req):
+  auth(req)
+  if not tg["qr"]:raise web.HTTPNotFound()
+  return web.Response(body=tg["qr"],content_type="image/png")
+ async def password(req):
+  s=auth(req);csrf(req,s);d=await body(req)
+  if tg["status"]!="password_required" or not isinstance(d.get("password"),str):raise web.HTTPBadRequest()
+  try:
+   await tg["client"].sign_in(password=d["password"])
+   if await identity(tg["client"]):
+    await tg["client"].set_receive_updates(False)
+    tg.update(status="connected",qr=None)
+   else:await close_tg(True);tg["status"]="wrong_account"
+  except Exception:raise web.HTTPUnauthorized(text="ورود تأیید نشد.")
+  return web.json_response({"status":tg["status"]})
+ async def disconnect(req):
+  s=auth(req);csrf(req,s)
+  async with tg_lock:await close_tg(True)
+  return web.json_response({"ok":True})
+ async def view(req):
+  from telethon.tl.types import Channel
+  s=auth(req);csrf(req,s);d=await body(req)
+  if d.get("authorized")!="on":raise web.HTTPForbidden(text="تأیید مجوز مشاهده الزامی است.")
+  try:channel,num=parse_link(d.get("link",""))
+  except (ValueError,TypeError,AttributeError):raise web.HTTPBadRequest(text="فقط پیوند یک پست عمومی t.me/channel/123")
+  async with tg_lock:
+   if tg["status"]!="connected":raise web.HTTPConflict(text="اکانت دوم هنوز متصل نیست.")
+   try:
+    client=tg["client"]
+    if not await identity(client):
+     await close_tg(True);raise web.HTTPForbidden()
+    e=await asyncio.wait_for(client.get_entity(channel),10)
+    if not isinstance(e,Channel) or not e.broadcast or getattr(e,"noforwards",False) or not getattr(e,"username",None):raise web.HTTPForbidden()
+    m=await asyncio.wait_for(client.get_messages(e,ids=num),10)
+    if not m or getattr(m,"noforwards",False):raise web.HTTPNotFound()
+    return web.json_response({"text":(m.message or "")[:4000],"has_media":bool(m.media),"date":m.date.isoformat() if m.date else ""})
+   except web.HTTPException:raise
+   except Exception:raise web.HTTPBadGateway(text="خواندن این پست مجاز/ممکن نبود.")
+ async def startup(app):
+  credentials=read("telegram.json")
+  if credentials and (D/"telegram.session").exists():
+   try:
+    client=TelegramClient(str(D/"telegram.session"),credentials["id"],credentials["hash"],receive_updates=False)
+    tg["client"]=client
+    await asyncio.wait_for(client.connect(),12)
+    if await client.is_user_authorized() and await identity(client):tg["status"]="connected"
+    else:await close_tg(True)
+   except Exception:await close_tg(False);tg["status"]="unverified"
+ async def cleanup(app):await close_tg(False)
+ app=web.Application(client_max_size=16384,middlewares=[headers])
+ app.on_startup.append(startup);app.on_cleanup.append(cleanup)
+ app.add_routes([web.get("/",index),web.get("/assets/{name}",asset),web.get("/health",health),web.get("/session",session),web.post("/login",login),web.post("/logout",logout),web.get("/api/status",status),web.post("/api/action",action),web.get("/api/telegram",telegram_state),web.post("/api/telegram/setup",setup_tg),web.get("/api/telegram/qr",qr),web.post("/api/telegram/password",password),web.post("/api/telegram/disconnect",disconnect),web.post("/api/telegram/view",view)])
+ return app
+if __name__=="__main__":
+ os.umask(0o077)
+ from aiohttp import web
+ web.run_app(build(),host="0.0.0.0",port=8080,access_log=None,print=None)
