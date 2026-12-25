@@ -351,3 +351,12 @@ test('channel signature is clickable, outside the original quote, and never stor
  assert.equal(p.text.slice(link.offset,link.offset+link.length),'@AweneyJiyan');
  assert.equal(f.db.prepare('SELECT body FROM posts').get().body,body);
 });
+test('five previous scheduled reservations prevent any more auto-generation today, including pre-upgrade reservations',async()=>{
+ const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ for(let i=0;i<5;i++){
+  const slot='cron:'+new Date(Date.UTC(2026,11,25,6,i*5)).toISOString().slice(0,16);
+  f.db.prepare('INSERT INTO generation(slot,day,created) VALUES(?,?,?)').run(slot,'2026-12-25',now-1000);
+ }
+ await f.worker.scheduled({scheduledTime:now},f.env);
+ assert.equal(f.calls.length,0);assert.equal(f.publicCalls().length,0);
+});
