@@ -22,15 +22,15 @@ const commandLabels={
 };
 function normalizeCommand(value){
  if(Object.hasOwn(commandLabels,value))return commandLabels[value];
- const m=value.match(/^(✅ بڵاوکردنەوە|❌ ڕەتکردنەوە|♻️ بەکارهێنان) #([1-9]\d{0,8})$/u);
- return m?({ '✅ بڵاوکردنەوە':'/approve','❌ ڕەتکردنەوە':'/reject','♻️ بەکارهێنان':'/reuse'}[m[1]]+' '+m[2]):value;
+ const m=value.match(/^(✅ بڵاوکردنەوە|❌ ڕەتکردنەوە|♻️ بەکارهێنان|👁 پیشاندانی) #([1-9]\d{0,8})$/u);
+ return m?({ '✅ بڵاوکردنەوە':'/approve','❌ ڕەتکردنەوە':'/reject','♻️ بەکارهێنان':'/reuse','👁 پیشاندانی':'/preview'}[m[1]]+' '+m[2]):value;
 }
 const editorAllowed=message=>{
  const v=message.trim();
  if(cleanHandle(v)||[home,'ℹ️ ڕێنمایی','🎨 بابەتەکان','🎵 مۆسیقا','➕ زیادکردنی سەرچاوە','🌐 بینینی کەناڵەکان'].includes(v))return true;
- return /^\/(?:start|draft|queue|approve|reject|status|sources|source|examples|reuse)(?:\s|$)/u.test(normalizeCommand(v));
+ return /^\/(?:start|draft|queue|approve|reject|status|sources|source|examples|reuse|preview)(?:\s|$)/u.test(normalizeCommand(v));
 };
-const soraniText=text=>typeof text==='string'&&/[ەێڕۆڵڤ]/u.test(text)&&[...text.matchAll(/\p{L}/gu)].every(([letter])=>/\p{Script=Arabic}/u.test(letter));
+const soraniText=text=>typeof text==='string'&&/[ەێڕۆڵڤ]/u.test(text)&&[...text.matchAll(/\p{L}/gu)].every(([letter])=>letter==='ـ'||/\p{Script=Arabic}/u.test(letter));
 const approveRows=id=>[['✅ بڵاوکردنەوە #'+id,'❌ ڕەتکردنەوە #'+id]];
 
 // Telegram lengths are UTF-16 code units, just like String.length.
@@ -111,8 +111,8 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
  }
  async function reply(e,text,recipient=e.TELEGRAM_OWNER_ID,role='owner'){
   try {
-   let rows=role==='editor'?editorRows:menuRows, inlineRows=null;
-   if(typeof text==='object'){rows=text.rows??rows;inlineRows=text.inlineRows??null;text=text.text;}
+   let rows=role==='editor'?editorRows:menuRows, inlineRows=null, photo=null;
+   if(typeof text==='object'){rows=text.rows??rows;inlineRows=text.inlineRows??null;photo=safeAudioId(text.photo_file_id)?text.photo_file_id:null;text=text.text;}
    const draft=text.match(/^📝 ڕەشنووس #(\d+) · [^\n]*\n\n/u);
    let entities=[];
    if(draft){
@@ -123,7 +123,12 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
      rows=[...approveRows(id),[home]];
     }
    }
-   await telegram(e,'sendMessage',{chat_id:recipient,text,entities,reply_markup:inlineRows?{inline_keyboard:inlineRows}:keyboard(rows),link_preview_options:{is_disabled:true}});
+   const markup=inlineRows?{inline_keyboard:inlineRows}:keyboard(rows);
+   if(photo){
+    try{await telegram(e,'sendPhoto',{chat_id:recipient,photo,caption:text,caption_entities:entities,reply_markup:markup});return;}
+    catch{ /* Private preview only: preserve the draft if the photo is temporarily unavailable. */ }
+   }
+   await telegram(e,'sendMessage',{chat_id:recipient,text:photo?text+'\n⚠️ پیشاندانی وێنە سەرکەوتوو نەبوو.':text,entities,reply_markup:markup,link_preview_options:{is_disabled:true}});
   } catch { /* Never retry an ambiguous send; no raw error logging. */ }
  }
  async function reserve(e,slot,time){
@@ -352,7 +357,25 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12 AND (SELECT COUNT(*) FROM posts)<5000`,sample.body,fingerprint,time,time,sample.photo_file_id);
   if(!inserted)return 'دووبارەیە، ڕیز پڕە یان وەستاندراوە.';
   const p=await first(e,'SELECT id FROM posts WHERE fingerprint=?',fingerprint);
-  return `📝 ڕەشنووس #${p.id} · مۆڵەتدار${sample.photo_file_id?' 🖼':''}\n\n${sample.body||'وێنە'}\n\n/approve ${p.id}\n/reject ${p.id}`;
+  return {text:`📝 ڕەشنووس #${p.id} · مۆڵەتدار${sample.photo_file_id?' 🖼':''}\n\n${sample.body||'وێنە'}\n\n/approve ${p.id}\n/reject ${p.id}`,photo_file_id:sample.photo_file_id};
+ }
+ async function previewDraft(e,id){
+  const p=await first(e,"SELECT id,body,photo_file_id,category FROM posts WHERE id=? AND state='draft'",id);
+  if(!p)return 'ڕەشنووس بەردەست نییە.';
+  return {text:`📝 ڕەشنووس #${p.id} · پێشبینین${p.photo_file_id?' 🖼':''}\n\n${p.body||'وێنە'}\n\n/approve ${p.id}\n/reject ${p.id}`,photo_file_id:p.photo_file_id};
+ }
+ async function directPhoto(e,m,time){
+  const photo=m.photo?.at(-1)?.file_id;
+  if(!safeAudioId(photo))return 'وێنەی گونجاو بنێرە.';
+  const body=sourceBody(m.caption??'🌿 ئاوێنەی ژیان');
+  if(body===null||(body.trim()&&!soraniText(body)))return 'تەنها کپشن بە زمانی کوردیی سۆرانی.';
+  const fingerprint=hex(await sha('reuse:'+body+'\n'+photo));
+  const inserted=await run(e,`INSERT OR IGNORE INTO posts(body,fingerprint,category,state,created,updated,photo_file_id)
+   SELECT ?,?,'reuse','draft',?,?,? WHERE (SELECT paused FROM settings WHERE id=1)=0
+   AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12 AND (SELECT COUNT(*) FROM posts)<5000`,body,fingerprint,time,time,photo);
+  if(!inserted)return 'دووبارەیە، ڕیز پڕە یان وەستاندراوە.';
+  const p=await first(e,'SELECT id FROM posts WHERE fingerprint=?',fingerprint);
+  return previewDraft(e,p.id);
  }
  // Official Telegram links open in the user's existing Telegram/browser session.
  // No third-party HTML scraping, history collection, or account-session sharing.
@@ -414,6 +437,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const rows=arg?await all(e,'SELECT id,body,photo_file_id,handle FROM source_examples WHERE handle=? ORDER BY id DESC LIMIT 10',cleanHandle(arg)):await all(e,'SELECT id,body,photo_file_id,handle FROM source_examples ORDER BY id DESC LIMIT 10');
    return buttons(rows.length?rows.map(x=>`#${x.id} · @${x.handle}${x.photo_file_id?' 🖼':''}\n${x.body.slice(0,80)}`).join('\n\n')+'\n\nتەنها نموونەی مۆڵەتدار بەکاربهێنە.':'هیچ نموونەیەک نییە.',rows.map(x=>['♻️ بەکارهێنان #'+x.id]));
   }
+  if(cmd==='/preview'&&/^[1-9]\d{0,8}$/.test(arg??''))return previewDraft(e,Number(arg));
   if(cmd==='/reuse'&&/^[1-9]\d{0,8}$/.test(arg??''))return reuse(e,Number(arg),time);
   if(cmd==='/auto'&&['on','off'].includes(arg)){await run(e,'UPDATE settings SET auto_publish=? WHERE id=1',arg==='on'?1:0);return arg==='on'?'بڵاوکردنەوەی خۆکار بۆ دەقی نوێ چالاکە.':'بڵاوکردنەوەی خۆکار وەستا.';}
   if(cmd==='/draft'&&(!arg||categories.includes(arg)))return generate(e,'manual:'+updateId,arg??categories[updateId%4],time);
@@ -422,7 +446,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(!arg&&(cmd==='/pause'||cmd==='/resume')){await run(e,'UPDATE settings SET paused=? WHERE id=1',cmd==='/pause'?1:0);return cmd==='/pause'?'وەستاندرا. ناردنی دەستپێکراو ناکرێت بگەڕێندرێتەوە.':'دەستپێکردەوە.';}
   if(!arg&&cmd==='/queue'){
    const posts=await all(e,"SELECT id,body,state FROM posts WHERE state IN ('draft','uncertain','sending') ORDER BY id DESC LIMIT 5");
-   return buttons(posts.length?posts.map(p=>`#${p.id} · ${states[p.state]??p.state}\n${p.body}\n${p.state==='draft'?'':'⚠️ کەناڵەکە بپشکنە'}`).join('\n\n'):'هیچ ڕەشنووسێک نییە.',posts.filter(p=>p.state==='draft').flatMap(p=>approveRows(p.id)));
+   return buttons(posts.length?posts.map(p=>`#${p.id} · ${states[p.state]??p.state}\n${p.body}\n${p.state==='draft'?'':'⚠️ کەناڵەکە بپشکنە'}`).join('\n\n'):'هیچ ڕەشنووسێک نییە.',posts.filter(p=>p.state==='draft').flatMap(p=>[['👁 پیشاندانی #'+p.id],...approveRows(p.id)]));
   }
   if(!arg&&cmd==='/status'){
    const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
@@ -441,7 +465,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const time=now(); let update;
    try {update=await readJson(request,16384);}catch{return new Response('Bad request',{status:400});}
    const m=update?.message;
-   if(!Number.isSafeInteger(update?.update_id)||update.update_id<0||m?.chat?.type!=='private'||!Number.isSafeInteger(m.chat.id)||m.chat.id<=0||m.chat.id!==m.from?.id||m.from?.is_bot===true||(!m.audio&&!m.forward_origin&&(typeof m.text!=='string'||m.text.length>100))||!Number.isFinite(m.date)||Math.abs(time-m.date*1000)>600000)return ok();
+   if(!Number.isSafeInteger(update?.update_id)||update.update_id<0||m?.chat?.type!=='private'||!Number.isSafeInteger(m.chat.id)||m.chat.id<=0||m.chat.id!==m.from?.id||m.from?.is_bot===true||(!m.audio&&!m.photo&&!m.forward_origin&&(typeof m.text!=='string'||m.text.length>100))||!Number.isFinite(m.date)||Math.abs(time-m.date*1000)>600000)return ok();
    const sender=String(m.from.id);
    try{
     let role='owner';
@@ -450,7 +474,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
      if(a?.active_id===sender)role='editor';
      else{
       const handle=typeof m.from.username==='string'?cleanHandle('@'+m.from.username):null;
-      if(!a?.handle||a.handle!==handle||a.active_id||a.pending_id||m.audio||m.forward_origin)return ok();
+      if(!a?.handle||a.handle!==handle||a.active_id||a.pending_id||m.audio||m.photo||m.forward_origin)return ok();
       const changed=await run(e,'UPDATE editor_access SET pending_id=? WHERE id=1 AND handle=? AND pending_id IS NULL AND active_id IS NULL',sender,handle);
       if(changed){
        await reply(e,buttons('👤 داواکاری بەڕێوەبەری دووەم · @'+handle,[['✅ بەڕێوەبەر #'+sender],['❌ لابردنی بەڕێوەبەر']]));
@@ -460,8 +484,8 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
      }
     }
     if(!await run(e,'INSERT OR IGNORE INTO updates(id,created) SELECT ?,? WHERE (SELECT COUNT(*) FROM updates WHERE created>=?)<100',update.update_id,time,time-3600000))return ok();
-    if(role==='editor'&&!m.audio&&!m.forward_origin&&!editorAllowed(m.text)){await reply(e,'ئەم کردارە تەنها بۆ خاوەنە.',sender,role);return ok();}
-    await reply(e,m.audio?await saveAudio(e,m.audio,time):m.forward_origin?await saveForward(e,m,time):await command(e,m.text,update.update_id,time),sender,role);
+    if(role==='editor'&&!m.audio&&!m.photo&&!m.forward_origin&&!editorAllowed(m.text)){await reply(e,'ئەم کردارە تەنها بۆ خاوەنە.',sender,role);return ok();}
+    await reply(e,m.audio?await saveAudio(e,m.audio,time):m.forward_origin?await saveForward(e,m,time):m.photo?await directPhoto(e,m,time):await command(e,m.text,update.update_id,time),sender,role);
    }catch { /* Fail closed: no replay on possible side effects. */ return new Response('Unavailable',{status:503});}
    return ok();
   },
