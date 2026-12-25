@@ -447,15 +447,33 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   return [...found.values()].slice(0,128);
  }
  async function modelStats(e){return all(e,'SELECT model_id,attempts,valid,failed,last_attempt,last_latency_ms,last_state,cooldown_until FROM model_stats ORDER BY last_attempt DESC LIMIT 256');}
+ const editorIds=['claude-haiku-5.5','glm-5.3-flash','grok-4.7','deepseek-v4.1-flash-1017','gpt-6-luna','gpt-6.2-astra'];
+ const proven=m=>m.history?.last_state==='valid'&&m.history.valid>0;
+ const fast=m=>proven(m)&&m.history.last_latency_ms<=25000;
+ const routeRank=m=>fast(m)?0:proven(m)?1:!m.history?2:3;
  async function modelOrder(e,models,slot,time){
   if(!models.length)return [];
   const stats=new Map((await modelStats(e)).map(s=>[s.model_id,s]));
   const ordinal=slot.startsWith('manual:')?Number(slot.slice(7)):Math.floor(time/1800000);
   const offset=ordinal%models.length;
-  const rotated=models.slice(offset).concat(models.slice(0,offset));
-  return rotated.filter(m=>(stats.get(m.id)?.cooldown_until??0)<=time).sort((a,b)=>
-   (stats.get(a.id)?.last_attempt??0)-(stats.get(b.id)?.last_attempt??0) ||
-   (stats.get(a.id)?.attempts??0)-(stats.get(b.id)?.attempts??0));
+  const rotated=models.slice(offset).concat(models.slice(0,offset)).map(m=>({...m,history:stats.get(m.id)}));
+  const rotate=(a,b)=>(a.history?.last_attempt??0)-(b.history?.last_attempt??0)||(a.history?.attempts??0)-(b.history?.attempts??0);
+  const available=rotated.filter(m=>(m.history?.cooldown_until??0)<=time&&!(m.history?.last_state==='pending'&&time-m.history.last_attempt<120000));
+  if(e.EDITORIAL_REVIEW_ENABLED==='0')return available.sort(rotate);
+  // A proven fast writer with a different proven free-plan editor is preferable to cold routing.
+  const hasEditor=m=>available.some(n=>n.id!==m.id&&fast(n)&&editorIds.includes(n.id));
+  const ranked=available.sort((a,b)=>routeRank(a)-routeRank(b)||Number(hasEditor(b))-Number(hasEditor(a))||
+   (a.history?.last_latency_ms??0)-(b.history?.last_latency_ms??0)||rotate(a,b));
+  // Preserve model diversity in two of the ten daily scheduled slots, not in every interactive request.
+  if(slot.startsWith('cron:')){
+   const scheduled=Date.parse(slot.slice(5)+'Z');
+   const index=dailySlots(scheduled).filter(t=>slotKind(t)!=='music').indexOf(scheduled);
+   if((index===4||index===9)&&ranked.filter(fast).length>=2){
+    const candidate=ranked.filter(m=>!proven(m)).sort(rotate)[0];
+    if(candidate)return [candidate,...ranked.filter(m=>m.id!==candidate.id)];
+   }
+  }
+  return ranked;
  }
  async function callModel(e,model,messages,time,temperature=0.65){
   const id=model.id,start=Date.now();
@@ -473,13 +491,19 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     redirect:'error',signal:AbortSignal.timeout(model.reasoning?60000:30000)
    });
    if(!res.ok){
-    const body=await readJson(res,16384),code=body?.error?.code;
+    // Discard raw provider messages. Record only a known code/status and never retry account-wide or ambiguous failures.
+    let code;try{code=(await readJson(res,16384))?.error?.code;}catch{}
+    const retryAfter=Number(res.headers.get('Retry-After')||0);
     const retry=(res.status===404&&['model_not_found','model_not_available'].includes(code))||
-                (res.status===503&&['model_temporarily_unavailable','model_under_maintenance'].includes(code));
+                (res.status===503&&['model_temporarily_unavailable','model_under_maintenance','no_upstream_capacity','upstream_node_overloaded','engine_capacity_exceeded'].includes(code))||
+                (res.status===502&&code==='upstream_malformed');
     const freeOnly=res.status===403&&code==='upgrade_required';
-    // Model-specific explicit outage only: temporary backoff; never retry account, quota or ambiguous failures.
-    await finish(retry?'unavailable':freeOnly?'plan_required':'failed',retry?time+1800000:freeOnly?time+3600000:0);
-    return {retry,freeOnly,failure:retry?'unavailable':freeOnly?'plan_required':'provider'};
+    const quota=res.status===402&&['tokens_exhausted','prompt_exceeds_quota','key_token_limit_reached','key_spend_limit_reached'].includes(code);
+    const limited=res.status===429;
+    const auth=res.status===401||(res.status===403&&!freeOnly);
+    const state=retry?'unavailable':freeOnly?'plan_required':quota?'quota:'+code:limited?'rate_limited':auth?'auth_'+res.status:'http_'+res.status;
+    await finish(state,retry?time+Math.max(600000,Math.min(3600000,Number.isFinite(retryAfter)?retryAfter*1000:0)):freeOnly?time+3600000:limited?time+60000:0);
+    return {retry:retry&&!(retryAfter>0),freeOnly,failure:retry?'unavailable':freeOnly?'plan_required':quota?'quota':limited?'rate_limit':auth?'auth':'provider'};
    }
    const data=await readJson(res,65536);
    if(data?.model!==undefined&&data.model!==id){await finish('identity_mismatch',time+1800000);return {candidate:null,failure:'provider'};}
@@ -624,15 +648,17 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    let candidate=result.candidate;
    if(!candidate){
     if(result.failure==='uncertain')return '⚠️ وەڵامی مۆدێل لە کاتی دیاریکراودا نەهات یان پەیوەندی پچڕا؛ هیچ پۆستێک بڵاونەکرایەوە.';
+    if(result.failure==='quota')return '⚠️ سنووری تۆکن یان کلیلەکە پڕە؛ هیچ پۆستێک بڵاونەکرایەوە.';
+    if(result.failure==='rate_limit')return '⚠️ داواکارییەکان زۆرن؛ تکایە دوای ماوەیەکی کورت هەوڵ بدەوە.';
+    if(result.failure==='auth')return '⚠️ کلیل یان مۆڵەتی مۆدێل پێویستی بە پشکنین هەیە.';
     if(result.failure!=='invalid')return '⚠️ سێرڤەری مۆدێل وەڵامی سەرکەوتووی نەدا؛ هیچ پۆستێک بڵاونەکرایەوە.';
     return 'دەقی دروست نەهات؛ بڵاونەکرایەوە.';
    }
    const requireReview=e.EDITORIAL_REVIEW_ENABLED!=='0';
    if(requireReview&&!secondUsed){
     // At most the existing second draft call. Choose a distinct model in the documented free-plan set.
-    const editors=['claude-haiku-5.5','glm-5.3-flash','grok-4.7','deepseek-v4.1-flash-1017','gpt-6-luna','gpt-6.2-astra'];
-    const reviewers=order.filter(m=>m.id!==used.id&&editors.includes(m.id))
-     .sort((a,b)=>Number(a.reasoning)-Number(b.reasoning)||editors.indexOf(a.id)-editors.indexOf(b.id));
+    const reviewers=order.filter(m=>m.id!==used.id&&editorIds.includes(m.id))
+     .sort((a,b)=>routeRank(a)-routeRank(b)||Number(a.reasoning)-Number(b.reasoning)||editorIds.indexOf(a.id)-editorIds.indexOf(b.id));
     const editor=reviewers[0];
     if(editor&&await reserve(e,'fallback:'+slot,time)){
      const review=await callModel(e,editor,[
@@ -870,7 +896,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    try{
     const c=await modelCatalogueStatus(e,time);
     const ranked=rankPerformance(await performanceRows(e,time),r=>r.model_id??null).filter(r=>r.n>=3);
-    const summary=c.map(m=>m.id+' · '+m.valid+'/'+m.attempts+(m.cooling?' ⏳':'')+(m.last_state==='new'?' · نوێ':'')).join('\n').slice(0,3000);
+    const summary=c.map(m=>m.id+' · '+m.valid+'/'+m.attempts+(m.cooling?' ⏳':'')+(m.last_state==='new'?' · نوێ':m.last_state==='valid'?' · ✅':' · '+m.last_state)+(m.last_latency_ms?' · '+Math.round(m.last_latency_ms/1000)+' چرکە':'')).join('\n').slice(0,3000);
     return '🤖 مۆدێلە بەردەستەکان: '+c.length+'\nدەقی گونجاو / هەوڵ\n\n'+summary+(ranked.length?'\n\nئاماری ٢٤ کاتژمێری: '+ranked.slice(0,3).map(x=>x.key+' '+x.views+' بینین ('+x.n+')').join('، '):'\n\nهێشتا ئاماری بەراوردکردنی مۆدێلەکان تەواو نییە.');
    }catch{return 'لیستی مۆدێلەکان بەردەست نییە.';}
   }
