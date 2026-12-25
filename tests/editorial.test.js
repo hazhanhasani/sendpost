@@ -9,12 +9,18 @@ const catalog=allowed.map(id=>({id,type:'chat'}));
 const now=Date.UTC(2026,11,25,14);
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
- const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8'));
+ const at=opts.now??now;
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8'));
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake'};
  const calls=[]; let index=1;
- const worker=createWorker({now:()=>now,fetcher:async(url,req)=>{
+ const worker=createWorker({now:()=>at,fetcher:async(url,req)=>{
  const payload=req.body instanceof FormData?Object.fromEntries(req.body):req.body?JSON.parse(req.body):null; calls.push({url,payload});
+ if(url.endsWith('/v1/images/models')) return Response.json({data:[{id:'sunburst-2.5',type:'image',price_usd_per_image:{'1k':opts.imagePrice??0.0018},sizes:['1024x1024']}]});
+ if(url.endsWith('/v1/images/generations')) {
+   if(opts.imageFail)return Response.json({error:{code:'IMG_NO_BALANCE'}},{status:402});
+   return Response.json({model:'sunburst-2.5',data:[{url:'https://freemodel.in/images/test?sig=ephemeral'}],usage:{images:1,requested:1,cost_usd:0.0018}});
+ }
  if(url.endsWith('/v1/models')) return Response.json({data:opts.catalog??catalog});
  if(url.endsWith('/v1/chat/completions')) {
    if(opts.modelResponse)return opts.modelResponse(payload, calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length);
@@ -26,7 +32,7 @@ function fixture(opts={}) {
  if(payload.chat_id===env.TELEGRAM_CHANNEL_ID&&opts.fail) throw Error('secret should never leak');
  return Response.json({ok:true,result:{message_id:123}});
  }});
- const send=(text,{id=index++,owner=42,chat=42,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=now/1000,extra={}}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner},chat:{id:chat,type},...extra}})}),env);
+ const send=(text,{id=index++,owner=42,chat=42,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=at/1000,extra={}}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner},chat:{id:chat,type},...extra}})}),env);
  return {db,env,calls,worker,send,publicCalls:()=>calls.filter(c=>c.payload?.chat_id===env.TELEGRAM_CHANNEL_ID&&(c.url.endsWith('/sendMessage')||c.url.endsWith('/sendPhoto')||c.url.endsWith('/sendAudio')))};
 }
 test('unauthorized, secret mismatch, stale and nonprivate requests do nothing',async()=>{
@@ -221,4 +227,32 @@ test('scheduled auto mode never sends user-provided music and duplicate updates 
  await f.worker.scheduled({scheduledTime:now},f.env);
  assert.ok(f.publicCalls().every(c=>!c.url.endsWith('/sendAudio')));
  assert.equal(f.db.prepare("SELECT state FROM posts WHERE category='audio'").get().state,'draft');
+});
+
+test('approved image schedule creates one Sunburst image at Tehran 19:30 and publishes it with original quote',async()=>{
+ const t=Date.UTC(2026,11,25,16),f=fixture({now:t});
+ f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ await f.send('🟢 وێنە چالاک');
+ await Promise.all([f.worker.scheduled({scheduledTime:t},f.env),f.worker.scheduled({scheduledTime:t},f.env)]);
+ const images=f.calls.filter(c=>c.url.endsWith('/images/generations'));assert.equal(images.length,1);assert.equal(images[0].payload.model,'sunburst-2.5');assert.equal(images[0].payload.n,1);
+ assert.equal(f.publicCalls().length,1);const post=f.publicCalls()[0];assert.ok(post.url.endsWith('/sendPhoto'));assert.equal(post.payload.caption,body);assert.equal(post.payload.caption_entities[0].type,'blockquote');
+ assert.ok(post.payload.photo.startsWith('https://freemodel.in/'));assert.equal(f.db.prepare('SELECT state FROM image_generation').get().state,'sent');
+});
+test('image off, manual publishing, non-image slots and price increases never consume image balance',async()=>{
+ const t=Date.UTC(2026,11,25,16);
+ for(const mode of ['off','manual','other','price']){
+  const when=mode==='other'?t+1800000:t,f=fixture({now:when,imagePrice:mode==='price'?0.002:0.0018});f.db.prepare('UPDATE settings SET auto_publish=1').run();
+  if(mode!=='off')await f.send('🟢 وێنە چالاک');
+  if(mode==='manual'){await f.send('/draft');await f.send('/approve 1');}else await f.worker.scheduled({scheduledTime:when},f.env);
+  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,0,mode);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
+ }
+});
+test('an image balance error does not retry and text still posts',async()=>{
+ const t=Date.UTC(2026,11,25,16),f=fixture({now:t,imageFail:true});f.db.prepare('UPDATE settings SET auto_publish=1').run();await f.send('🟢 وێنە چالاک');await f.worker.scheduled({scheduledTime:t},f.env);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
+});
+test('eight reserved image slots block any extra paid call in the same Tehran day',async()=>{
+ const t=Date.UTC(2026,11,25,16),f=fixture({now:t});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ for(let i=0;i<8;i++)f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'reserved',?)").run('old-'+i,'2026-12-25',100+i,t-10000);
+ await f.worker.scheduled({scheduledTime:t},f.env);assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,0);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
 });
