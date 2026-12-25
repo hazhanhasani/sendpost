@@ -10,12 +10,26 @@ class Response:
  async def json(self):return self.data or {"ok":True,"editor_active":True,"editor_id":"987654","counts":{"sent":12},"settings":{}}
  async def __aenter__(self):return self
  async def __aexit__(self,*args):pass
+class SnapshotResponse:
+ status=200
+ def __init__(self):
+  import sqlite3,json,time
+  db=sqlite3.connect(":memory:");db.row_factory=sqlite3.Row;db.executescript(panel.REPLICA_SCHEMA)
+  db.execute("INSERT INTO settings(id,paused,auto_publish,auto_image) VALUES(1,0,1,1)")
+  tables={t:{"columns":[r[1] for r in db.execute('PRAGMA table_info("'+t+'")')],"rows":[dict(r) for r in db.execute('SELECT * FROM "'+t+'"')]} for t in panel.REPLICA_TABLES}
+  self.raw=json.dumps({"ok":True,"schema_rev":"0011","snapshot_at":int(time.time()*1000),"row_count":1,"sequences":[],"tables":tables}).encode();db.close()
+  self.headers={"X-SendPost-Snapshot-SHA256":hashlib.sha256(self.raw).hexdigest()}
+  self.content=self
+ async def iter_chunked(self,n):yield self.raw
+ async def __aenter__(self):return self
+ async def __aexit__(self,*args):pass
 class Worker:
  ingested=[]
  def __init__(self,*args,**kwargs):pass
  async def __aenter__(self):return self
  async def __aexit__(self,*args):pass
  def request(self,*args,**kwargs):
+  if args[1].endswith("/db-snapshot"):return SnapshotResponse()
   if args[1].endswith("/analytics/targets"):return Response({"ok":True,"channel_id":"-1001234567890","targets":[{"message_id":7}]})
   if args[1].endswith("/analytics/ingest"):
    Worker.ingested.append(kwargs.get("json"));return Response({"ok":True,"accepted":1})
@@ -47,6 +61,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
    app=panel.build()
    async with TestClient(TestServer(app)) as c:
     self.assertEqual((await c.get("/api/status")).status,401)
+    self.assertEqual((await c.post("/api/replica/refresh",json={})).status,401)
     self.assertEqual((await c.post("/internal/brand",data=b"")).status,403)
     import time,io
     from PIL import Image
@@ -66,7 +81,10 @@ class Routes(unittest.IsolatedAsyncioTestCase):
     ses=await (await c.get("/session",headers=h)).json();self.assertTrue(ses["authenticated"]);self.assertFalse(ses["setup"])
     result=await (await c.get("/api/status",headers=h)).json();self.assertEqual(result["counts"]["sent"],12);self.assertNotIn("editor_id",result)
     r=await c.post("/api/action",headers=h,json={"action":"pause"});self.assertEqual(r.status,403)
+    self.assertEqual((await c.post("/api/replica/refresh",headers=h,json={})).status,403)
     h["X-CSRF-Token"]=ses["csrf"]
+    await asyncio.sleep(.1)
+    rep=await (await c.post("/api/replica/refresh",headers=h,json={})).json();self.assertEqual(rep["replica"]["status"],"ready");self.assertTrue((Path(tmp)/"replica.sqlite3").exists())
     self.assertEqual((await c.post("/api/action",headers=h,json={"action":"pause"})).status,200)
     self.assertEqual((await c.post("/api/action",headers=h,json={"action":"invalid"})).status,400)
     self.assertEqual((await c.post("/api/telegram/setup",headers=h,json={"api_id":"12345","api_hash":"a"*32})).status,200)

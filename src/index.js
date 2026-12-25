@@ -913,6 +913,35 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   }
   return homeText;
  }
+ // Only authenticated VPS panel may request a private migration snapshot. No binding secrets.
+ const SNAPSHOT_REV='0011';
+ const SNAPSHOT_TABLES=['settings','posts','updates','generation','sources','source_examples','image_generation','editor_access','audio_repairs','learning_target','learning_control','learning_group','learning_consent','learning_sample','post_metrics','model_stats'];
+ const SNAPSHOT_ROWS=30000,SNAPSHOT_BYTES=12*1024*1024;
+ async function dbSnapshot(e,time){
+  const queries=[e.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND substr(name,1,7)<>'sqlite_' AND substr(name,1,4)<>'_cf_' ORDER BY name"),
+   e.DB.prepare("SELECT name,seq FROM sqlite_sequence WHERE name IN ('posts','source_examples') ORDER BY name")];
+  for(const table of SNAPSHOT_TABLES){
+   queries.push(e.DB.prepare('PRAGMA table_info("'+table+'")'));
+   queries.push(e.DB.prepare('SELECT * FROM "'+table+'" LIMIT '+(SNAPSHOT_ROWS+1)));
+  }
+  // D1 batch is an atomic SQLite transaction; never assemble a snapshot from separate read requests.
+  const result=await e.DB.batch(queries);
+  if(result.length!==queries.length||result.some(x=>x.success===false||!Array.isArray(x.results)))throw Error('snapshot_batch');
+  const actual=result[0].results.map(x=>x.name).sort();
+  if(JSON.stringify(actual)!==JSON.stringify([...SNAPSHOT_TABLES].sort()))throw Error('schema_changed');
+  let total=0;const tables={};
+  for(let i=0;i<SNAPSHOT_TABLES.length;i++){
+   const columns=result[2+2*i].results.map(c=>c.name),rows=result[3+2*i].results;
+   if(!columns.length||rows.length>SNAPSHOT_ROWS)throw Error('snapshot_limit');
+   total+=rows.length;if(total>SNAPSHOT_ROWS)throw Error('snapshot_limit');
+   tables[SNAPSHOT_TABLES[i]]={columns,rows};
+  }
+  const raw=JSON.stringify({ok:true,schema_rev:SNAPSHOT_REV,snapshot_at:time,row_count:total,sequences:result[1].results,tables});
+  if(encoder.encode(raw).byteLength>SNAPSHOT_BYTES)throw Error('snapshot_bytes');
+  const digest=hex(await sha(raw));
+  return new Response(raw,{headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-SendPost-Snapshot-SHA256':digest}});
+ }
+
  const panelJson=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
  async function panel(request,e,path){
   const value=request.headers.get('Authorization')??'';
@@ -920,6 +949,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   const token=value.startsWith('Bearer ')?value.slice(7):'';
   if(!/^[A-Za-z0-9_-]{32,128}$/.test(token)||!/^([a-f0-9]{64})$/.test(expected??'')||!await secretMatches(hex(await sha(token)),expected))return panelJson({ok:false},403);
   try{
+   if(path==='/panel-api/db-snapshot'&&request.method==='GET')return await dbSnapshot(e,now());
    if(path==='/panel-api/models'&&request.method==='GET')return panelJson({ok:true,models:await modelCatalogueStatus(e,now())});
    if(path==='/panel-api/branding/health'&&request.method==='GET')return panelJson({ok:true,ready:await brandReady(e)});
    if(path==='/panel-api/analytics/targets'&&request.method==='GET')return panelJson({ok:true,channel_id:e.TELEGRAM_CHANNEL_ID,targets:await metricTargets(e,now())});
