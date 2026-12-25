@@ -14,6 +14,7 @@ export default defineConfig({
       TELEGRAM_CHANNEL_ID: bindings.secret(),
       TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
       FREEMODEL_API_KEY: bindings.secret(),
+      PANEL_TOKEN_SHA256: bindings.secret(),
     },
     // Outgoing Telegram URLs contain a bot token. Do not retain traces.
     observability: { enabled: false, traces: { enabled: false } },

@@ -2,6 +2,9 @@ import {coverBase64} from './cover.js';
 const encoder = new TextEncoder();
 const COVER_LIMIT=8*1024*1024;
 const safeAudioId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{8,512}$/.test(v);
+const audioBrand='ئاوێنەی ژیان';
+const normalizedBrand=v=>typeof v==='string'?v.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu,''):'';
+const defaultAudioCaption='🎵 مۆسیقای ئاوێنەی ژیان\n🌿 گوێ بگرە و ئارام بە';
 const audioLabel=v=>typeof v==='string'?v.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim().slice(0,100):'';
 // Explicit, currently documented FreeModel GPT/Claude chat IDs only (provider labels).
 // Never infer provider identity from arbitrary catalogue IDs or accept another family.
@@ -22,13 +25,13 @@ const commandLabels={
 };
 function normalizeCommand(value){
  if(Object.hasOwn(commandLabels,value))return commandLabels[value];
- const m=value.match(/^(✅ بڵاوکردنەوە|❌ ڕەتکردنەوە|♻️ بەکارهێنان|👁 پیشاندانی) #([1-9]\d{0,8})$/u);
- return m?({ '✅ بڵاوکردنەوە':'/approve','❌ ڕەتکردنەوە':'/reject','♻️ بەکارهێنان':'/reuse','👁 پیشاندانی':'/preview'}[m[1]]+' '+m[2]):value;
+ const m=value.match(/^(✅ بڵاوکردنەوە|❌ ڕەتکردنەوە|♻️ بەکارهێنان|👁 پیشاندانی|🎵 نوێکردنەوە) #([1-9]\d{0,8})$/u);
+ return m?({ '✅ بڵاوکردنەوە':'/approve','❌ ڕەتکردنەوە':'/reject','♻️ بەکارهێنان':'/reuse','👁 پیشاندانی':'/preview','🎵 نوێکردنەوە':'/repair_audio'}[m[1]]+' '+m[2]):value;
 }
 const editorAllowed=message=>{
  const v=message.trim();
  if(cleanHandle(v)||[home,'ℹ️ ڕێنمایی','🎨 بابەتەکان','🎵 مۆسیقا','➕ زیادکردنی سەرچاوە','🌐 بینینی کەناڵەکان'].includes(v))return true;
- return /^\/(?:start|draft|queue|approve|reject|status|sources|source|examples|reuse|preview)(?:\s|$)/u.test(normalizeCommand(v));
+ return /^\/(?:start|draft|queue|approve|reject|status|sources|source|examples|reuse|preview|repair_audio)(?:\s|$)/u.test(normalizeCommand(v));
 };
 const soraniText=text=>typeof text==='string'&&/[ەێڕۆڵڤ]/u.test(text)&&[...text.matchAll(/\p{L}/gu)].every(([letter])=>letter==='ـ'||/\p{Script=Arabic}/u.test(letter));
 const approveRows=id=>[['✅ بڵاوکردنەوە #'+id,'❌ ڕەتکردنەوە #'+id]];
@@ -263,7 +266,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(!changed){if(picture)await run(e,"UPDATE image_generation SET state='unused' WHERE slot=? AND state='generated'",picture.slot);return 'ڕەشنووس بەردەست نییە یان وەستاندراوە.';}
   if(picture&&!(await first(e,'SELECT auto_image FROM settings WHERE id=1'))?.auto_image){await run(e,"UPDATE image_generation SET state='unused' WHERE slot=? AND state='generated'",picture.slot);picture=null;}
   const p=await first(e,'SELECT body,photo_file_id,audio_json FROM posts WHERE id=?',id);
-  if(p.audio_json)p.body='🎵 مۆسیقای ئاوێنەی ژیان\n🌿 گوێ بگرە و ئارام بە';
+  if(p.audio_json)p.body=soraniText(p.body)?p.body:defaultAudioCaption;
   let audioPayload=null;
   if(p.audio_json){
    try{audioPayload=await prepareAudio(e,JSON.parse(p.audio_json),p.body);}
@@ -288,21 +291,36 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    return `⚠️ #${id} ئەنجامی ناردن دڵنیانە نییە؛ کەناڵەکە بپشکنە. دووبارە نانێردرێت.`;
   }
  }
- async function saveAudio(e,a,time){
+ async function saveAudio(e,a,time,message={}){
   if(!safeAudioId(a.file_id)||!['audio/mpeg','audio/mp4','audio/x-m4a'].includes(a.mime_type)||!Number.isSafeInteger(a.file_size)||a.file_size<1||a.file_size>50*1024*1024)return 'تەنها فایلی MP3 یان M4A تا ٥٠ مێگابایت.';
   const meta={file:a.file_id,size:a.file_size,mime:a.mime_type,title:audioLabel(a.title)||'مۆسیقا',performer:audioLabel(a.performer),duration:Number.isSafeInteger(a.duration)&&a.duration>0?a.duration:null};
-  const body='🎵 مۆسیقای ئاوێنەی ژیان\n🌿 گوێ بگرە و ئارام بە';
+  const origin=message.forward_origin;
+  if(origin?.type==='channel'&&origin.chat?.title){
+   const source=normalizedBrand(origin.chat.title), performer=normalizedBrand(meta.performer);
+   if(source&&source===performer){meta.performer=audioBrand;meta.brand_replaced=true;}
+  }
+  const supplied=sourceBody(message.caption??'');
+  const body=supplied&&soraniText(supplied)?supplied:defaultAudioCaption;
   const fingerprint=hex(await sha('audio:'+(safeAudioId(a.file_unique_id)?a.file_unique_id:a.file_id)));
   const inserted=await run(e,`INSERT OR IGNORE INTO posts(body,fingerprint,category,state,created,updated,audio_json)
    SELECT ?,?,'audio','draft',?,?,? WHERE (SELECT paused FROM settings WHERE id=1)=0
    AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12 AND (SELECT COUNT(*) FROM posts)<5000`,body,fingerprint,time,time,JSON.stringify(meta));
-  if(!inserted)return 'مۆسیقاکە دووبارەیە، ڕیز پڕە یان وەستاندراوە.';
+  if(!inserted){
+   const existing=await first(e,"SELECT id,state,message_id,audio_json,body FROM posts WHERE fingerprint=?",fingerprint);
+   if(existing?.state==='sent'&&meta.size<=COVER_LIMIT&&meta.brand_replaced&&Number.isSafeInteger(existing.message_id)){
+    const added=await run(e,`INSERT INTO audio_repairs(post_id,body,audio_json,state,updated) VALUES(?,?,?,'pending',?)
+     ON CONFLICT(post_id) DO UPDATE SET body=excluded.body,audio_json=excluded.audio_json,state='pending',updated=excluded.updated
+     WHERE audio_repairs.state IN ('pending','done')`,existing.id,body,JSON.stringify(meta),time);
+    if(added)return buttons('🎵 نوێکردنەوەی پۆستی بڵاوکراوە #'+existing.id+'\n'+meta.title+' · '+meta.performer+'\n\n'+body+'\n\nکلیک بکە بۆ دەستکاریکردنی هەمان پۆست (بێ پۆستی دووبارە).',[['🎵 نوێکردنەوە #'+existing.id]]);
+   }
+   return 'مۆسیقاکە دووبارەیە، ڕیز پڕە یان وەستاندراوە.';
+  }
   const p=await first(e,'SELECT id FROM posts WHERE fingerprint=?',fingerprint);
   return buttons('🎵 ڕەشنووسی مۆسیقا #'+p.id+'\n\n'+meta.title+(meta.performer?' · '+meta.performer:'')+'\n'+body+'\n\n'+(meta.size<=COVER_LIMIT?'کاوەری تایبەتی کەناڵ لە کاتی ناردندا زیاد دەکرێت.':'فایل گەورەیە؛ بێ گۆڕینی کاوەری ئەسڵی بڵاودەکرێتەوە.')+'\nتەنها ئەگەر مافی بڵاوکردنەوەت هەیە پشتڕاستی بکەوە.',approveRows(p.id));
  }
  async function prepareAudio(e,a,caption){
   if(!safeAudioId(a.file)||!['audio/mpeg','audio/mp4','audio/x-m4a'].includes(a.mime)||!Number.isSafeInteger(a.size)||a.size<1||a.size>50*1024*1024)throw Error('invalid_audio');
-  const payload={chat_id:e.TELEGRAM_CHANNEL_ID,audio:a.file,caption,caption_entities:editorialEntities(caption),title:(a.title+' | ئاوێنەی ژیان').slice(0,128)};
+  const payload={chat_id:e.TELEGRAM_CHANNEL_ID,audio:a.file,caption,caption_entities:editorialEntities(caption),title:(a.brand_replaced?a.title:a.title+' | ئاوێنەی ژیان').slice(0,128)};
   if(a.performer)payload.performer=a.performer;
   if(a.duration)payload.duration=a.duration;
   if(a.size>COVER_LIMIT)return payload;
@@ -327,6 +345,32 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(!res.ok)throw Error('audio_send');
   const data=await readJson(res,32768);if(data?.ok!==true)throw Error('audio_send');
   return data.result;
+ }
+ async function repairAudio(e,id,time){
+  const r=await first(e,"SELECT r.body,r.audio_json,p.message_id FROM audio_repairs r JOIN posts p ON p.id=r.post_id WHERE r.post_id=? AND r.state='pending' AND p.state='sent' AND p.category='audio'",id);
+  if(!r||!Number.isSafeInteger(r.message_id))return 'نوێکردنەوە بەردەست نییە.';
+  const changed=await run(e,"UPDATE audio_repairs SET state='sending',updated=? WHERE post_id=? AND state='pending'",time,id);
+  if(!changed)return 'نوێکردنەوە پێشتر دەستی پێکردووە.';
+  let prepared;
+  try{
+   const chat=await telegram(e,'getChat',{chat_id:e.TELEGRAM_CHANNEL_ID});
+   if(chat?.type!=='channel'||String(chat.id)!==e.TELEGRAM_CHANNEL_ID)throw Error('channel');
+   const meta=JSON.parse(r.audio_json);if(!meta.brand_replaced||!soraniText(r.body))throw Error('metadata');
+   prepared=await prepareAudio(e,meta,r.body);
+   if(!(prepared instanceof FormData))throw Error('file_limit');
+  }catch{await run(e,"UPDATE audio_repairs SET state='pending',updated=? WHERE post_id=? AND state='sending'",now(),id);return 'ئامادەکردن سەرکەوتوو نەبوو؛ هیچ پۆستێک نەگۆڕدرا.';}
+  try{
+   const form=new FormData();const media={type:'audio',media:'attach://audio',thumbnail:'attach://thumbnail',caption:prepared.get('caption'),caption_entities:JSON.parse(prepared.get('caption_entities')),title:prepared.get('title'),performer:prepared.get('performer')};
+   if(prepared.get('duration'))media.duration=Number(prepared.get('duration'));
+   form.append('chat_id',e.TELEGRAM_CHANNEL_ID);form.append('message_id',String(r.message_id));form.append('media',JSON.stringify(media));
+   form.append('audio',prepared.get('audio'));form.append('thumbnail',prepared.get('thumbnail'));
+   const res=await fetcher('https://api.telegram.org/bot'+e.TELEGRAM_BOT_TOKEN+'/editMessageMedia',{method:'POST',body:form,redirect:'error',signal:AbortSignal.timeout(60000)});
+   if(!res.ok)throw Error('edit');
+   const result=await readJson(res,32768);if(result?.ok!==true||result.result?.message_id!==r.message_id)throw Error('edit');
+   await run(e,"UPDATE posts SET body=?,audio_json=?,updated=? WHERE id=? AND state='sent'",r.body,r.audio_json,now(),id);
+   await run(e,"UPDATE audio_repairs SET state='done',updated=? WHERE post_id=? AND state='sending'",now(),id);
+   return '✅ هەمان پۆست نوێکرایەوە؛ هیچ پۆستی دووبارە نەنێردرا.';
+  }catch{await run(e,"UPDATE audio_repairs SET state='uncertain',updated=? WHERE post_id=? AND state='sending'",now(),id).catch(()=>{});return '⚠️ ئەنجامی نوێکردنەوە ناڕوونە؛ پۆستەکە بپشکنە. دووبارە ناکرێتەوە.';}
  }
  async function addSource(e,handle,time){
   const existing=await first(e,'SELECT handle FROM sources WHERE handle=?',handle);
@@ -437,6 +481,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const rows=arg?await all(e,'SELECT id,body,photo_file_id,handle FROM source_examples WHERE handle=? ORDER BY id DESC LIMIT 10',cleanHandle(arg)):await all(e,'SELECT id,body,photo_file_id,handle FROM source_examples ORDER BY id DESC LIMIT 10');
    return buttons(rows.length?rows.map(x=>`#${x.id} · @${x.handle}${x.photo_file_id?' 🖼':''}\n${x.body.slice(0,80)}`).join('\n\n')+'\n\nتەنها نموونەی مۆڵەتدار بەکاربهێنە.':'هیچ نموونەیەک نییە.',rows.map(x=>['♻️ بەکارهێنان #'+x.id]));
   }
+  if(cmd==='/repair_audio'&&/^[1-9]\d{0,8}$/.test(arg??''))return repairAudio(e,Number(arg),time);
   if(cmd==='/preview'&&/^[1-9]\d{0,8}$/.test(arg??''))return previewDraft(e,Number(arg));
   if(cmd==='/reuse'&&/^[1-9]\d{0,8}$/.test(arg??''))return reuse(e,Number(arg),time);
   if(cmd==='/auto'&&['on','off'].includes(arg)){await run(e,'UPDATE settings SET auto_publish=? WHERE id=1',arg==='on'?1:0);return arg==='on'?'بڵاوکردنەوەی خۆکار بۆ دەقی نوێ چالاکە.':'بڵاوکردنەوەی خۆکار وەستا.';}
@@ -456,9 +501,41 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   }
   return homeText;
  }
+ const panelJson=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
+ async function panel(request,e,path){
+  const value=request.headers.get('Authorization')??'';
+  const expected=e.PANEL_TOKEN_SHA256;
+  const token=value.startsWith('Bearer ')?value.slice(7):'';
+  if(!/^[A-Za-z0-9_-]{32,128}$/.test(token)||!/^([a-f0-9]{64})$/.test(expected??'')||!await secretMatches(hex(await sha(token)),expected))return panelJson({ok:false},403);
+  try{
+   if(path==='/panel-api/action'&&request.method==='POST'){
+    const payload=await readJson(request,1024);
+    const actions={pause:['paused',1],resume:['paused',0],auto_on:['auto_publish',1],auto_off:['auto_publish',0],image_on:['auto_image',1],image_off:['auto_image',0]};
+    if(!Object.hasOwn(actions,payload?.action))return panelJson({ok:false},400);
+    const [column,v]=actions[payload.action];await run(e,'UPDATE settings SET '+column+'=? WHERE id=1',v);
+    return panelJson({ok:true});
+   }
+   if(path!=='/panel-api/status'||request.method!=='GET')return panelJson({ok:false},404);
+   const settings=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
+   const counts={draft:0,sent:0,rejected:0,uncertain:0,sending:0};
+   for(const row of await all(e,'SELECT state,COUNT(*) AS n FROM posts GROUP BY state'))if(Object.hasOwn(counts,row.state))counts[row.state]=row.n;
+   const sources=(await first(e,'SELECT COUNT(*) AS n FROM sources')).n;
+   const examples=(await first(e,'SELECT COUNT(*) AS n FROM source_examples')).n;
+   const today=day(now()+12600000);
+   const images=await first(e,`SELECT COUNT(CASE WHEN local_day=? THEN 1 END) AS today_attempts,
+      COUNT(CASE WHEN local_day=? AND state='sent' THEN 1 END) AS today_sent,
+      COALESCE(SUM(CASE WHEN local_day=? THEN COALESCE(cost_microusd,0) ELSE 0 END),0) AS today_cost_microusd,
+      COUNT(CASE WHEN state='sent' THEN 1 END) AS total_sent,COALESCE(SUM(cost_microusd),0) AS total_cost_microusd FROM image_generation`,today,today,today);
+   const recent=await all(e,'SELECT id,category,state,message_id,created FROM posts ORDER BY id DESC LIMIT 20');
+   const editor=await first(e,'SELECT active_id FROM editor_access WHERE id=1');
+   return panelJson({ok:true,settings,counts,sources,examples,images,recent,editor_active:!!editor?.active_id,editor_id:editor?.active_id??null,next_slot:Math.floor(now()/1800000)*1800000+1800000});
+  }catch{return panelJson({ok:false},503);}
+ }
  const ok=()=>new Response('OK',{status:200,headers:{'Cache-Control':'no-store'}});
  return {
   async fetch(request,e){
+   const path=new URL(request.url).pathname;
+   if(path.startsWith('/panel-api/'))return panel(request,e,path);
    if(new URL(request.url).pathname!=='/telegram'||request.method!=='POST')return new Response('Not found',{status:404});
    if(!configOk(e))return new Response('Unavailable',{status:503});
    if(!await secretMatches(request.headers.get('X-Telegram-Bot-Api-Secret-Token'),e.TELEGRAM_WEBHOOK_SECRET))return new Response('Forbidden',{status:403});
@@ -485,7 +562,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     }
     if(!await run(e,'INSERT OR IGNORE INTO updates(id,created) SELECT ?,? WHERE (SELECT COUNT(*) FROM updates WHERE created>=?)<100',update.update_id,time,time-3600000))return ok();
     if(role==='editor'&&!m.audio&&!m.photo&&!m.forward_origin&&!editorAllowed(m.text)){await reply(e,'ئەم کردارە تەنها بۆ خاوەنە.',sender,role);return ok();}
-    await reply(e,m.audio?await saveAudio(e,m.audio,time):m.forward_origin?await saveForward(e,m,time):m.photo?await directPhoto(e,m,time):await command(e,m.text,update.update_id,time),sender,role);
+    await reply(e,m.audio?await saveAudio(e,m.audio,time,m):m.forward_origin?await saveForward(e,m,time):m.photo?await directPhoto(e,m,time):await command(e,m.text,update.update_id,time),sender,role);
    }catch { /* Fail closed: no replay on possible side effects. */ return new Response('Unavailable',{status:503});}
    return ok();
   },
