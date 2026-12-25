@@ -36,7 +36,7 @@ test('draft and cron are private only, duplicates consumed, approve exactly once
  await f.worker.scheduled({scheduledTime:now},f.env); await f.worker.scheduled({scheduledTime:now},f.env);
  assert.equal(f.publicCalls().length,0); assert.equal(f.db.prepare('select count(*) n from posts').get().n,1);
  await Promise.all([f.send('/approve 1',{id:3}),f.send('/approve 1',{id:4})]); assert.equal(f.publicCalls().length,1);
- assert.equal(f.db.prepare('select state from posts').get().state,'sent'); assert.equal(f.publicCalls()[0].payload.parse_mode,undefined); assert.deepEqual(f.publicCalls()[0].payload.entities,[{type:'bold',offset:0,length:body.length}]);
+ assert.equal(f.db.prepare('select state from posts').get().state,'sent'); assert.equal(f.publicCalls()[0].payload.parse_mode,undefined); assert.deepEqual(f.publicCalls()[0].payload.entities,[{type:'blockquote',offset:0,length:body.length},{type:'bold',offset:0,length:body.length}]);
 });
 test('unknown delivery is permanently uncertain, cannot retry public send',async()=>{
  const f=fixture({fail:true}); await f.send('/draft'); await f.send('/approve 1'); await f.send('/approve 1');
@@ -109,10 +109,10 @@ test('a provider response reporting a different model cannot create a draft',asy
 
 test('private draft preview bolds exactly the Kurdish body',async()=>{
  const f=fixture();await f.send('/draft nature');const p=f.calls.find(c=>c.url.endsWith('/sendMessage')&&c.payload?.text?.startsWith('📝')).payload;
- const [bold]=p.entities??[];assert.equal(bold?.type,'bold');assert.equal(p.text.slice(bold.offset,bold.offset+bold.length),body);
+ const [quote,bold]=p.entities??[];assert.equal(quote?.type,'blockquote');assert.equal(p.text.slice(quote.offset,quote.offset+quote.length),body);assert.equal(bold?.type,'bold');assert.equal(p.text.slice(bold.offset,bold.offset+bold.length),body);
 });
 test('UTF-16 entity length includes surrogate pairs correctly',async()=>{
- const sample=body+' 🌿';const f=fixture({body:sample});await f.send('/draft');await f.send('/approve 1');assert.deepEqual(f.publicCalls()[0].payload.entities,[{type:'bold',offset:0,length:sample.length}]);
+ const sample=body+' 🌿';const f=fixture({body:sample});await f.send('/draft');await f.send('/approve 1');assert.deepEqual(f.publicCalls()[0].payload.entities,[{type:'blockquote',offset:0,length:sample.length},{type:'bold',offset:0,length:sample.length}]);
 });
 
 test('owner can register a public source without fetching its history',async()=>{
@@ -131,7 +131,7 @@ test('authorized reuse of photo is a separate draft; public caption is bold, no 
  const f=fixture();const extra={forward_origin:{type:'channel',chat:{type:'channel',username:'friendchannel'},message_id:18},photo:[{file_id:'fake_photo_1234567890'}],caption:body};
  await f.send('',{extra});assert.equal(f.db.prepare('select count(*) n from source_examples').get().n,1);
  await f.send('/reuse 1');assert.equal(f.publicCalls().length,0);
- await f.send('/approve 1');const calls=f.publicCalls();assert.equal(calls.length,1);assert.ok(calls[0].url.endsWith('/sendPhoto'));assert.equal(calls[0].payload.caption,body);assert.deepEqual(calls[0].payload.caption_entities,[{type:'bold',offset:0,length:body.length}]);assert.equal(calls[0].payload.photo,'fake_photo_1234567890');
+ await f.send('/approve 1');const calls=f.publicCalls();assert.equal(calls.length,1);assert.ok(calls[0].url.endsWith('/sendPhoto'));assert.equal(calls[0].payload.caption,body);assert.deepEqual(calls[0].payload.caption_entities,[{type:'blockquote',offset:0,length:body.length},{type:'bold',offset:0,length:body.length}]);assert.equal(calls[0].payload.photo,'fake_photo_1234567890');
 });
 test('unauthorized source submissions and restricted nonpublic forwards are not stored',async()=>{
  const f=fixture();await f.send('@friendchannel',{owner:99});
@@ -157,4 +157,15 @@ test('paused auto mode generates and publishes nothing; existing authorized reus
  await f.send(body,{extra});await f.send('/reuse 1');await f.send('/pause');
  await f.worker.scheduled({scheduledTime:now},f.env);assert.equal(f.publicCalls().length,0);
  assert.equal(f.db.prepare("SELECT state FROM posts WHERE category='reuse'").get().state,'draft');
+});
+
+test('long verses use native quote and alternate bold lines without changing words or UTF-16 offsets',async()=>{
+ const lines=['بەهار دێت 🌿','دڵ ئارام دەگرێت','هیوا لە ناخماندا','پشکنینی ئەم دەقەی کوردی','🌸'];
+ const sample=lines.join('\n');const f=fixture({body:sample});
+ await f.send('/draft'); await f.send('/approve 1');
+ const {text,entities}=f.publicCalls()[0].payload;
+ assert.equal(text,sample);
+ assert.deepEqual(entities,[{type:'blockquote',offset:0,length:lines.slice(0,4).join('\n').length},
+ {type:'bold',offset:lines[0].length+1,length:lines[1].length},
+ {type:'bold',offset:lines.slice(0,3).join('\n').length+1,length:lines[3].length}]);
 });
