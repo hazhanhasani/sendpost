@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {createWorker} from '../src/index.js';
+import {dailySlots} from '../src/schedule.js';
 const sql=readFileSync(new URL('../migrations/0001.sql',import.meta.url),'utf8');
 const allowed=['gpt-6.2-astra','gpt-6-luna','gpt-6.2-sol','gpt-6.1-terra','gpt-5.6-terra','claude-opus-5-5','claude-sonnet-5-5','claude-sonnet-5','claude-haiku-5.5'];
 const catalog=allowed.map(id=>({id,type:'chat'}));
-const now=Date.UTC(2026,11,25,14);
+const signed=body=>body+'\n\n🌿 ئاوێنەی ژیان | @AweneyJiyan';
+const now=dailySlots(Date.UTC(2026,11,25,14))[2];
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
  const at=opts.now??now;
@@ -44,7 +46,7 @@ test('draft and cron are private only, duplicates consumed, approve exactly once
  await f.worker.scheduled({scheduledTime:now},f.env); await f.worker.scheduled({scheduledTime:now},f.env);
  assert.equal(f.publicCalls().length,0); assert.equal(f.db.prepare('select count(*) n from posts').get().n,1);
  await Promise.all([f.send('/approve 1',{id:3}),f.send('/approve 1',{id:4})]); assert.equal(f.publicCalls().length,1);
- assert.equal(f.db.prepare('select state from posts').get().state,'sent'); assert.equal(f.publicCalls()[0].payload.parse_mode,undefined); assert.deepEqual(f.publicCalls()[0].payload.entities,[{type:'blockquote',offset:0,length:body.length},{type:'bold',offset:0,length:body.length}]);
+ assert.equal(f.db.prepare('select state from posts').get().state,'sent'); assert.equal(f.publicCalls()[0].payload.parse_mode,undefined); assert.deepEqual(f.publicCalls()[0].payload.entities.slice(0,-1),[{type:'blockquote',offset:0,length:body.length},{type:'bold',offset:0,length:body.length}]);
 });
 test('unknown delivery is permanently uncertain, cannot retry public send',async()=>{
  const f=fixture({fail:true}); await f.send('/draft'); await f.send('/approve 1'); await f.send('/approve 1');
@@ -120,7 +122,7 @@ test('private draft preview bolds exactly the Kurdish body',async()=>{
  const [quote,bold]=p.entities??[];assert.equal(quote?.type,'blockquote');assert.equal(p.text.slice(quote.offset,quote.offset+quote.length),body);assert.equal(bold?.type,'bold');assert.equal(p.text.slice(bold.offset,bold.offset+bold.length),body);
 });
 test('UTF-16 entity length includes surrogate pairs correctly',async()=>{
- const sample=body+' 🌿';const f=fixture({body:sample});await f.send('/draft');await f.send('/approve 1');assert.deepEqual(f.publicCalls()[0].payload.entities,[{type:'blockquote',offset:0,length:sample.length},{type:'bold',offset:0,length:sample.length}]);
+ const sample=body+' 🌿';const f=fixture({body:sample});await f.send('/draft');await f.send('/approve 1');assert.deepEqual(f.publicCalls()[0].payload.entities.slice(0,-1),[{type:'blockquote',offset:0,length:sample.length},{type:'bold',offset:0,length:sample.length}]);
 });
 
 test('owner can register a public source without fetching its history',async()=>{
@@ -139,7 +141,7 @@ test('authorized reuse of photo is a separate draft; public caption is bold, no 
  const f=fixture();const extra={forward_origin:{type:'channel',chat:{type:'channel',username:'friendchannel'},message_id:18},photo:[{file_id:'fake_photo_1234567890'}],caption:body};
  await f.send('',{extra});assert.equal(f.db.prepare('select count(*) n from source_examples').get().n,1);
  await f.send('/reuse 1');assert.equal(f.publicCalls().length,0);
- await f.send('/approve 1');const calls=f.publicCalls();assert.equal(calls.length,1);assert.ok(calls[0].url.endsWith('/sendPhoto'));assert.equal(calls[0].payload.caption,body);assert.deepEqual(calls[0].payload.caption_entities,[{type:'blockquote',offset:0,length:body.length},{type:'bold',offset:0,length:body.length}]);assert.equal(calls[0].payload.photo,'fake_photo_1234567890');
+ await f.send('/approve 1');const calls=f.publicCalls();assert.equal(calls.length,1);assert.ok(calls[0].url.endsWith('/sendPhoto'));assert.equal(calls[0].payload.caption,signed(body));assert.deepEqual(calls[0].payload.caption_entities.slice(0,-1),[{type:'blockquote',offset:0,length:body.length},{type:'bold',offset:0,length:body.length}]);assert.equal(calls[0].payload.photo,'fake_photo_1234567890');
 });
 test('unauthorized source submissions and restricted nonpublic forwards are not stored',async()=>{
  const f=fixture();await f.send('@friendchannel',{owner:99});
@@ -172,8 +174,8 @@ test('long verses use native quote and alternate bold lines without changing wor
  const sample=lines.join('\n');const f=fixture({body:sample});
  await f.send('/draft'); await f.send('/approve 1');
  const {text,entities}=f.publicCalls()[0].payload;
- assert.equal(text,sample);
- assert.deepEqual(entities,[{type:'blockquote',offset:0,length:lines.slice(0,4).join('\n').length},
+ assert.equal(text,signed(sample));
+ assert.deepEqual(entities.slice(0,-1),[{type:'blockquote',offset:0,length:lines.slice(0,4).join('\n').length},
  {type:'bold',offset:lines[0].length+1,length:lines[1].length},
  {type:'bold',offset:lines.slice(0,3).join('\n').length+1,length:lines[3].length}]);
 });
@@ -229,31 +231,31 @@ test('scheduled auto mode never sends user-provided music and duplicate updates 
  assert.equal(f.db.prepare("SELECT state FROM posts WHERE category='audio'").get().state,'draft');
 });
 
-test('approved image schedule creates one Sunburst image at Tehran 19:30 and publishes it with original quote',async()=>{
- const t=Date.UTC(2026,11,25,16),f=fixture({now:t});
+test('approved image schedule creates one Sunburst image at the selected Tehran slot and publishes it with original quote',async()=>{
+ const t=dailySlots(Date.UTC(2026,11,25,16))[3],f=fixture({now:t});
  f.db.prepare('UPDATE settings SET auto_publish=1').run();
  await f.send('🟢 وێنە چالاک');
  await Promise.all([f.worker.scheduled({scheduledTime:t},f.env),f.worker.scheduled({scheduledTime:t},f.env)]);
  const images=f.calls.filter(c=>c.url.endsWith('/images/generations'));assert.equal(images.length,1);assert.equal(images[0].payload.model,'sunburst-2.5');assert.equal(images[0].payload.n,1);
- assert.equal(f.publicCalls().length,1);const post=f.publicCalls()[0];assert.ok(post.url.endsWith('/sendPhoto'));assert.equal(post.payload.caption,body);assert.equal(post.payload.caption_entities[0].type,'blockquote');
+ assert.equal(f.publicCalls().length,1);const post=f.publicCalls()[0];assert.ok(post.url.endsWith('/sendPhoto'));assert.equal(post.payload.caption,signed(body));assert.equal(post.payload.caption_entities[0].type,'blockquote');
  assert.ok(post.payload.photo.startsWith('https://freemodel.in/'));assert.equal(f.db.prepare('SELECT state FROM image_generation').get().state,'sent');
 });
 test('image off, manual publishing, non-image slots and price increases never consume image balance',async()=>{
- const t=Date.UTC(2026,11,25,16);
+ const t=dailySlots(Date.UTC(2026,11,25,16))[3];
  for(const mode of ['off','manual','other','price']){
-  const when=mode==='other'?t+1800000:t,f=fixture({now:when,imagePrice:mode==='price'?0.002:0.0018});f.db.prepare('UPDATE settings SET auto_publish=1').run();
+  const when=mode==='other'?Date.UTC(2026,11,25,0):t,f=fixture({now:when,imagePrice:mode==='price'?0.002:0.0018});f.db.prepare('UPDATE settings SET auto_publish=1').run();
   if(mode!=='off')await f.send('🟢 وێنە چالاک');
   if(mode==='manual'){await f.send('/draft');await f.send('/approve 1');}else await f.worker.scheduled({scheduledTime:when},f.env);
-  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,0,mode);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
+  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,0,mode);assert.equal(f.publicCalls().length,mode==='other'?0:1);if(mode!=='other')assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
  }
 });
 test('an image balance error does not retry and text still posts',async()=>{
- const t=Date.UTC(2026,11,25,16),f=fixture({now:t,imageFail:true});f.db.prepare('UPDATE settings SET auto_publish=1').run();await f.send('🟢 وێنە چالاک');await f.worker.scheduled({scheduledTime:t},f.env);
+ const t=dailySlots(Date.UTC(2026,11,25,16))[3],f=fixture({now:t,imageFail:true});f.db.prepare('UPDATE settings SET auto_publish=1').run();await f.send('🟢 وێنە چالاک');await f.worker.scheduled({scheduledTime:t},f.env);
  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
 });
-test('eight reserved image slots block any extra paid call in the same Tehran day',async()=>{
- const t=Date.UTC(2026,11,25,16),f=fixture({now:t});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
- for(let i=0;i<8;i++)f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'reserved',?)").run('old-'+i,'2026-12-25',100+i,t-10000);
+test('five reserved image slots block any extra paid call in the same Tehran day',async()=>{
+ const t=dailySlots(Date.UTC(2026,11,25,16))[3],f=fixture({now:t});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ for(let i=0;i<5;i++)f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'reserved',?)").run('old-'+i,'2026-12-25',100+i,t-10000);
  await f.worker.scheduled({scheduledTime:t},f.env);assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,0);assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
 });
 test('registered public source opens immediately using official Telegram web preview and native link',async()=>{
@@ -299,20 +301,20 @@ test('ornamental Tatweel in legitimate Sorani caption is accepted, with photo in
  const privatePreview=f.calls.at(-1);assert.ok(privatePreview.url.endsWith('/sendPhoto'));assert.equal(privatePreview.payload.photo,'fake_photo_1234567890');assert.ok(privatePreview.payload.caption.includes(text));assert.equal(f.publicCalls().length,0);
  await f.send('📋 ڕەشنووسەکان');assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='👁 پیشاندانی #1'));
  await f.send('👁 پیشاندانی #1');assert.ok(f.calls.at(-1).url.endsWith('/sendPhoto'));
- await f.send('/approve 1');assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendPhoto'));assert.equal(f.publicCalls()[0].payload.caption,text);
+ await f.send('/approve 1');assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendPhoto'));assert.equal(f.publicCalls()[0].payload.caption,signed(text));
 });
 test('direct owner photo and Kurdish caption become private approval-first draft without forwarding requirement',async()=>{
  const f=fixture();const caption='هیوای نوێ لە گەڵ بەهار دێت.';
  await f.send('',{extra:{photo:[{file_id:'fake_photo_1234567890'}],caption}});
  assert.equal(f.publicCalls().length,0);assert.ok(f.calls.at(-1).url.endsWith('/sendPhoto'));
- await f.send('✅ بڵاوکردنەوە #1');assert.equal(f.publicCalls().length,1);assert.equal(f.publicCalls()[0].payload.caption,caption);
+ await f.send('✅ بڵاوکردنەوە #1');assert.equal(f.publicCalls().length,1);assert.equal(f.publicCalls()[0].payload.caption,signed(caption));
 });
 test('forwarded audio rebrands source-only performer and keeps original Sorani caption/title',async()=>{
  const f=fixture(),caption='ئەمە دەقێکی کوردییە، لە دڵەوە.';
  const audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Real singer | گۆرانی',performer:'𝗝𝗶𝘆𝗮𝗻î 𝘀𝗲𝘄𝘇'};
  const extra={audio,caption,forward_origin:{type:'channel',chat:{type:'channel',username:'jiyanisewz',title:'Jiyanî sewz🌱'},message_id:22}};
  await f.send('',{extra});await f.send('/approve 1');const [call]=f.publicCalls();
- assert.equal(call.payload.performer,'ئاوێنەی ژیان');assert.equal(call.payload.title,audio.title);assert.equal(call.payload.caption,caption);
+ assert.equal(call.payload.performer,'ئاوێنەی ژیان');assert.equal(call.payload.title,audio.title);assert.equal(call.payload.caption,signed(caption));
  assert.deepEqual(new Uint8Array(await call.payload.audio.arrayBuffer()),Uint8Array.of(73,68,51,0,0));
 });
 test('resending an already published forwarded music offers a single edit and preserves its message ID',async()=>{
@@ -323,7 +325,7 @@ test('resending an already published forwarded music offers a single edit and pr
  assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='🎵 نوێکردنەوە #1'));
  await f.send('🎵 نوێکردنەوە #1');
  const edits=f.calls.filter(c=>c.url.endsWith('/editMessageMedia'));assert.equal(edits.length,1);
- const media=JSON.parse(edits[0].payload.media);assert.equal(media.performer,'ئاوێنەی ژیان');assert.equal(media.caption,caption);assert.equal(media.title,audio.title);assert.equal(edits[0].payload.message_id,'123');
+ const media=JSON.parse(edits[0].payload.media);assert.equal(media.performer,'ئاوێنەی ژیان');assert.equal(media.caption,signed(caption));assert.equal(media.title,audio.title);assert.equal(edits[0].payload.message_id,'123');
  assert.equal(f.publicCalls().length,1);
 });
 test('panel bearer hash protects aggregate status and controls without bot-token disclosure',async()=>{
@@ -335,4 +337,17 @@ test('panel bearer hash protects aggregate status and controls without bot-token
  const res=await f.worker.fetch(req('status'),f.env);assert.equal(res.status,200);const j=await res.json();assert.equal(j.ok,true);assert.equal(j.counts.sent,0);assert.equal(j.images.today_sent,0);assert.ok(!JSON.stringify(j).includes(f.env.TELEGRAM_BOT_TOKEN));
  const action=await f.worker.fetch(req('action',{action:'image_on'}),f.env);assert.equal(action.status,200);assert.equal(f.db.prepare('SELECT auto_image FROM settings').get().auto_image,1);
  assert.equal((await f.worker.fetch(req('action',{action:'delete_all'}),f.env)).status,400);
+});
+
+test('channel signature is clickable, outside the original quote, and never stored in draft text',async()=>{
+ const f=fixture();await f.send('/draft');await f.send('/approve 1');
+ const p=f.publicCalls()[0].payload;
+ const footer='\n\n🌿 ئاوێنەی ژیان | @AweneyJiyan';
+ assert.equal(p.text,body+footer);
+ assert.equal(p.entities[0].length,body.length);
+ const link=p.entities.at(-1);
+ assert.equal(link.type,'text_link');
+ assert.equal(link.url,'https://t.me/AweneyJiyan');
+ assert.equal(p.text.slice(link.offset,link.offset+link.length),'@AweneyJiyan');
+ assert.equal(f.db.prepare('SELECT body FROM posts').get().body,body);
 });
