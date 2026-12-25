@@ -10,7 +10,7 @@ const now=Date.UTC(2026,11,25,14);
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
  const at=opts.now??now;
- const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8'));
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8'));
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake'};
  const calls=[]; let index=1;
@@ -32,7 +32,7 @@ function fixture(opts={}) {
  if(payload.chat_id===env.TELEGRAM_CHANNEL_ID&&opts.fail) throw Error('secret should never leak');
  return Response.json({ok:true,result:{message_id:123}});
  }});
- const send=(text,{id=index++,owner=42,chat=42,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=at/1000,extra={}}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner},chat:{id:chat,type},...extra}})}),env);
+ const send=(text,{id=index++,owner=42,chat=42,username=undefined,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=at/1000,extra={}}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner,username},chat:{id:chat,type},...extra}})}),env);
  return {db,env,calls,worker,send,publicCalls:()=>calls.filter(c=>c.payload?.chat_id===env.TELEGRAM_CHANNEL_ID&&(c.url.endsWith('/sendMessage')||c.url.endsWith('/sendPhoto')||c.url.endsWith('/sendAudio')))};
 }
 test('unauthorized, secret mismatch, stale and nonprivate requests do nothing',async()=>{
@@ -265,5 +265,30 @@ test('registered public source opens immediately using official Telegram web pre
  assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='🌐 بینینی کەناڵەکان'));
  await f.send('🌐 بینینی کەناڵەکان');
  assert.equal(f.calls.at(-1).payload.reply_markup.inline_keyboard[0][0].url,'https://t.me/s/friendchannel');
+ assert.equal(f.publicCalls().length,0);
+});
+
+test('designated second manager must send a private message and owner approves stable Telegram ID before access',async()=>{
+ const f=fixture();
+ // Table created by migration in the green implementation.
+ if(f.db.prepare("SELECT name FROM sqlite_master WHERE name='editor_access'").get())f.db.prepare("INSERT INTO editor_access(id,handle) VALUES(1,'testeditor')").run();
+ await f.send('سەرەکی',{owner:77,chat:77,username:'TESTEDITOR'});
+ assert.equal(f.publicCalls().length,0);
+ assert.ok(f.calls.some(c=>c.payload?.chat_id==='42'&&c.payload.reply_markup?.keyboard?.flat().some(b=>b.text==='✅ بەڕێوەبەر #77')));
+ await f.send('✍️ پۆستی نوێ',{owner:77,chat:77,username:'testeditor'});
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM posts').get().n,0);
+ await f.send('✅ بەڕێوەبەر #77');
+ await f.send('✍️ پۆستی نوێ',{owner:77,chat:77,username:'changedusername'});
+ const draft=f.calls.at(-1).payload;assert.equal(draft.chat_id,'77');assert.ok(draft.text.startsWith('📝'));
+ await f.send('✅ بڵاوکردنەوە #1',{owner:77,chat:77,username:'changedusername'});
+ assert.equal(f.publicCalls().length,1);
+ await f.send('🟢 وێنە چالاک',{owner:77,chat:77,username:'changedusername'});
+ assert.equal(f.db.prepare('SELECT auto_image FROM settings').get().auto_image,0);
+ await f.send('❌ لابردنی بەڕێوەبەر');
+ const before=f.calls.length;await f.send('/status',{owner:77,chat:77,username:'changedusername'});assert.equal(f.calls.length,before);
+});
+test('non-Sorani copied text refused at publish even if previously saved',async()=>{
+ const f=fixture();const extra={forward_origin:{type:'channel',chat:{type:'channel',username:'friendchannel'},message_id:99}};
+ await f.send('This is an English caption.',{extra}); await f.send('/reuse 1');await f.send('/approve 1');
  assert.equal(f.publicCalls().length,0);
 });
