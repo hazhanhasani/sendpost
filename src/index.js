@@ -10,7 +10,7 @@ const freeModels = new Set(['gpt-6.2-astra','gpt-6-luna','claude-haiku-5.5']);
 const categories = ['nature','life','reflection','culture'];
 const themes = {nature:'سروشت و وەرزەکان', life:'ژیان و هیوای ڕۆژانە', reflection:'خۆناسین و ئارامی',culture:'کەلتوور و زمانی کوردی'};
 const home='🏠 سەرەکی';
-const menuRows=[['✍️ پۆستی نوێ','🎨 بابەتەکان'],['📋 ڕەشنووسەکان','📊 دۆخ'],['📚 سەرچاوەکان','🎵 مۆسیقا'],['⏯ بڵاوکردنەوەی خۆکار','⏸ وەستاندن','▶️ دەستپێکردنەوە'],['ℹ️ ڕێنمایی']];
+const menuRows=[['✍️ پۆستی نوێ','🎨 بابەتەکان'],['📋 ڕەشنووسەکان','📊 دۆخ'],['📚 سەرچاوەکان','🎵 مۆسیقا','🖼 وێنە'],['⏯ بڵاوکردنەوەی خۆکار','⏸ وەستاندن','▶️ دەستپێکردنەوە'],['ℹ️ ڕێنمایی']];
 const keyboard=rows=>({keyboard:rows.map(row=>row.map(text=>({text}))),resize_keyboard:true,is_persistent:true});
 const homeText='🌿 بەخێربێیت بۆ ئاوێنەی ژیان\n\nبە دوگمەکان پۆست دروست بکە، ڕەشنووسەکان ببینە، سەرچاوە زیاد بکە و بڵاوکردنەوە بەڕێوە ببە.\nپۆستی نوێی خۆکار هەر ٣٠ خولەک بڵاودەکرێتەوە.';
 const buttons=(text,rows)=>({text,rows:[...rows,[home]]});
@@ -163,6 +163,46 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(data?.model!==undefined&&data.model!==model)return {candidate:null};
   return {candidate:originalCandidate(data?.choices?.[0]?.message?.content)};
  }
+ // Eight scheduled image opportunities per Tehran day; no catch-up, manual charges, or retries.
+ async function maybeIllustrate(e,slot,id,body,time){
+  const stamp=slot.startsWith('cron:')?Date.parse(slot.slice(5)+'Z'):NaN;
+  const local=stamp+12600000; // Iran UTC+03:30, no seasonal clock shift
+  if(!Number.isFinite(stamp)||local%10800000!==5400000)return null;
+  const flags=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
+  if(flags?.paused||!flags?.auto_publish||!flags?.auto_image)return null;
+  try {
+   const prices=await fetcher('https://freemodel.in/v1/images/models',{method:'GET',redirect:'error',signal:AbortSignal.timeout(12000)});
+   if(!prices.ok)return null;
+   const catalogue=await readJson(prices,131072);
+   const model=catalogue?.data?.find?.(x=>x?.id==='sunburst-2.5'&&x.type==='image');
+   const price=model?.price_usd_per_image?.['1k'];
+   if(typeof price!=='number'||!Number.isFinite(price)||price<=0||price>0.0018||!model.sizes?.includes('1024x1024'))return null;
+   const localDay=day(local);
+   const reserved=await run(e,`INSERT OR IGNORE INTO image_generation(slot,local_day,post_id,state,created)
+    SELECT ?,?,?,'reserved',? WHERE (SELECT paused=0 AND auto_publish=1 AND auto_image=1 FROM settings WHERE id=1)
+    AND (SELECT COUNT(*) FROM image_generation WHERE local_day=?)<8`,slot,localDay,id,time,localDay);
+   if(!reserved)return null;
+   const scenes=['soft winter forest in the Zagros foothills, morning mist','a solitary wildflower beside rain-washed stone','quiet mountain lake and reflections of warm light','golden late-afternoon hillside with delicate wild grasses','a peaceful Kurdish village garden with distant mountains','an intimate still life of tea, book and raindrops near a window','a starlit blue mountain valley in Kurdistan','an elegant moonlit landscape with swaying grass'];
+   const scene=scenes[Math.floor(local/10800000)%scenes.length];
+   const prompt='Original evocative editorial photograph for a Kurdish Sorani poetry channel, '+scene+'. Complement the mood of this ORIGINAL caption (not text to print): '+body+'. Cinematic natural light, gentle muted emerald and warm gold, tactile details, refined composition, culturally respectful. No visible lettering, logos, signatures, watermarks or copyrighted characters. No imitation of any named artist. Square composition.';
+   const res=await fetcher('https://freemodel.in/v1/images/generations',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+e.FREEMODEL_API_KEY},
+    body:JSON.stringify({model:'sunburst-2.5',prompt,size:'1024x1024',n:1,quality:'standard',response_format:'url'}),redirect:'error',signal:AbortSignal.timeout(180000)});
+   if(!res.ok){await run(e,"UPDATE image_generation SET state='failed' WHERE slot=?",slot);return null;}
+   const result=await readJson(res,65536);
+   const cost=result?.usage?.cost_usd;
+   const amounts=typeof cost==='number'&&Number.isFinite(cost)&&cost>=0?Math.round(cost*1000000):null;
+   let url=null;try{const u=new URL(result?.data?.[0]?.url);if(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&(u.hostname==='freemodel.in'||u.hostname.endsWith('.freemodel.in'))&&u.href.length<=2000)url=u.href;}catch{}
+   if(result?.model!=='sunburst-2.5'||result?.data?.length!==1||!url||amounts===null||amounts>1800){
+    await run(e,"UPDATE image_generation SET state='unused',cost_microusd=? WHERE slot=?",amounts,slot);
+    if(amounts!==null&&amounts>1800)await run(e,'UPDATE settings SET auto_image=0 WHERE id=1');return null;
+   }
+   await run(e,"UPDATE image_generation SET state='generated',cost_microusd=? WHERE slot=?",amounts,slot);
+   return {url,slot};
+  }catch{
+   await run(e,"UPDATE image_generation SET state='uncertain' WHERE slot=? AND state='reserved'",slot).catch(()=>{});
+   return null;
+  }
+ }
  async function generate(e,slot,category,time,automatic=false) {
   if(!await reserve(e,slot,time))return 'سنووری ڕۆژانە/ڕیز پڕە، یان وەستاندراوە.';
   try{
@@ -191,18 +231,19 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
        AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12 AND (SELECT COUNT(*) FROM posts)<5000`,candidate,fingerprint,category,time,time);
    if(!inserted)return 'دەق دووبارە بوو یان ڕیز پڕە.';
    const post=await first(e,'SELECT id FROM posts WHERE fingerprint=?',fingerprint);
-   if(automatic)return approve(e,post.id,time,true);
+   if(automatic){const picture=await maybeIllustrate(e,slot,post.id,candidate,time);return approve(e,post.id,time,true,picture);}
    return `📝 ڕەشنووس #${post.id} · ${used}\n\n${candidate}\n\n/approve ${post.id}\n/reject ${post.id}`;
   } catch {return 'دروستکردنی دەق سەرکەوتوو نەبوو؛ هەرگیز بڵاونەکرایەوە.';}
  }
- async function approve(e,id,time,automatic=false){
+ async function approve(e,id,time,automatic=false,picture=null){
   // Verify destination is a channel, never a private chat or group.
   let destination;
   try {destination=await telegram(e,'getChat',{chat_id:e.TELEGRAM_CHANNEL_ID});}
   catch {return 'کەناڵ پشتڕاست نەکرایەوە؛ هیچ پەیامێک نەنێردرا.';}
   if(destination?.type!=='channel'||String(destination.id)!==e.TELEGRAM_CHANNEL_ID)return 'ناسنامەی کەناڵ نادروستە.';
   const changed=await run(e,"UPDATE posts SET state='sending',updated=? WHERE id=? AND state='draft' AND (SELECT paused FROM settings WHERE id=1)=0 AND (?=0 OR (category NOT IN ('reuse','audio') AND (SELECT auto_publish FROM settings WHERE id=1)=1))",time,id,automatic?1:0);
-  if(!changed)return 'ڕەشنووس بەردەست نییە یان وەستاندراوە.';
+  if(!changed){if(picture)await run(e,"UPDATE image_generation SET state='unused' WHERE slot=? AND state='generated'",picture.slot);return 'ڕەشنووس بەردەست نییە یان وەستاندراوە.';}
+  if(picture&&!(await first(e,'SELECT auto_image FROM settings WHERE id=1'))?.auto_image){await run(e,"UPDATE image_generation SET state='unused' WHERE slot=? AND state='generated'",picture.slot);picture=null;}
   const p=await first(e,'SELECT body,photo_file_id,audio_json FROM posts WHERE id=?',id);
   let audioPayload=null;
   if(p.audio_json){
@@ -210,17 +251,21 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    catch{await run(e,"UPDATE posts SET state='draft',updated=? WHERE id=? AND state='sending'",now(),id);return buttons('⚠️ ئامادەکردنی کاوەر سەرکەوتوو نەبوو. هیچ مۆسیقایەک بڵاونەکرایەوە.',approveRows(id));}
   }
   try {
-   const result=audioPayload
+   const result=picture
+    ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:picture.url,caption:p.body,caption_entities:editorialEntities(p.body)})
+    :audioPayload
     ?await publishAudio(e,audioPayload)
     :p.photo_file_id
     ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:p.photo_file_id,caption:p.body,caption_entities:editorialEntities(p.body)})
     :await telegram(e,'sendMessage',{chat_id:e.TELEGRAM_CHANNEL_ID,text:p.body,entities:editorialEntities(p.body),link_preview_options:{is_disabled:true}});
    if(!Number.isSafeInteger(result?.message_id)||result.message_id<=0)throw Error('ambiguous');
    await run(e,"UPDATE posts SET state='sent',updated=?,message_id=? WHERE id=? AND state='sending'",now(),result.message_id,id);
+   if(picture)await run(e,"UPDATE image_generation SET state='sent' WHERE slot=? AND state='generated'",picture.slot).catch(()=>{});
    return `✅ #${id} بڵاوکرایەوە.`;
   } catch {
    // A lost acknowledgement can mean delivery occurred. Never automatically retry.
    await run(e,"UPDATE posts SET state='uncertain',updated=? WHERE id=? AND state='sending'",now(),id).catch(()=>{});
+   if(picture)await run(e,"UPDATE image_generation SET state='uncertain' WHERE slot=? AND state='generated'",picture.slot).catch(()=>{});
    return `⚠️ #${id} ئەنجامی ناردن دڵنیانە نییە؛ کەناڵەکە بپشکنە. دووبارە نانێردرێت.`;
   }
  }
@@ -301,6 +346,8 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(message==='🎨 بابەتەکان')return buttons('بابەتی پۆستەکەت هەڵبژێرە:',[['🌿 سروشت','🌱 ژیان'],['🌙 بیرکردنەوە','📖 کەلتوور']]);
   if(message==='⏯ بڵاوکردنەوەی خۆکار')return buttons('بڵاوکردنەوەی خۆکار هەر ٣٠ خولەک؛ دۆخەکە هەڵبژێرە:',[['🟢 چالاککردن','⚪ ناچالاککردن']]);
   if(message==='➕ زیادکردنی سەرچاوە')return 'بەستەری کەناڵی گشتی یان ناونیشانی @ بۆم بنێرە. دەتوانیت نموونەی دەق و وێنەش لە کەناڵەکەوە بنێریت.';
+  if(message==='🖼 وێنە')return buttons('Sunburst 2.5 · هەشت وێنە لە ڕۆژێکدا، ٠٫٠٠١٨ دۆلار بۆ هەر وێنە. وێنە تەنها لە پۆستی خۆکاردا زیاد دەکرێت؛ هیچ ڤیدیۆیەک دروست ناکرێت.',[['🟢 وێنە چالاک','⚪ وێنە ناچالاک']]);
+  if(message==='🟢 وێنە چالاک'||message==='⚪ وێنە ناچالاک'){const enabled=message.startsWith('🟢');await run(e,'UPDATE settings SET auto_image=? WHERE id=1',enabled?1:0);return enabled?'وێنەی خۆکار چالاک کرا؛ هەشت وێنە لە ڕۆژێکدا بە زۆرترین.':'وێنەی خۆکار ناچالاک کرا؛ دەق بەردەوامە.';}
   if(message==='🎵 مۆسیقا')return '🎵 فایلی MP3 یان M4A بۆم بنێرە یان مۆسیقای مۆڵەتدار فۆروارد بکە. ناوی هونەرمەند دەپارێزرێت؛ کاوەر و کپشنی ئاوێنەی ژیان بۆ فایلی تا ٨ مێگابایت ئامادە دەکرێت. پێش بڵاوکردنەوە دوگمەی پشتڕاستکردنەوە هەڵبژێرە.';
   message=normalizeCommand(message);
   const direct=cleanHandle(message);
@@ -329,10 +376,10 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    return buttons(posts.length?posts.map(p=>`#${p.id} · ${states[p.state]??p.state}\n${p.body}\n${p.state==='draft'?'':'⚠️ کەناڵەکە بپشکنە'}`).join('\n\n'):'هیچ ڕەشنووسێک نییە.',posts.filter(p=>p.state==='draft').flatMap(p=>approveRows(p.id)));
   }
   if(!arg&&cmd==='/status'){
-   const setting=await first(e,'SELECT paused,auto_publish FROM settings WHERE id=1');
+   const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
    const counts=await all(e,'SELECT state,COUNT(*) AS n FROM posts GROUP BY state');
    let next=null;try{if(e.SCHEDULER)next=await e.SCHEDULER.getByName('editorial-v1').ensure();}catch{}
-   return 'ئاوێنەی ژیان · '+(setting?.paused?'وەستاو':'چالاک')+'\n'+counts.map(r=>(states[r.state]??r.state)+': '+r.n).join('\n')+'\nبڵاوکردنەوەی خۆکار: '+(setting?.auto_publish?'چالاک · ٣٠ خولەک':'ناچالاک')+(Number.isFinite(next)?'\nکاتی داهاتوو (UTC): '+new Date(next).toISOString():'');
+   return 'ئاوێنەی ژیان · '+(setting?.paused?'وەستاو':'چالاک')+'\n'+counts.map(r=>(states[r.state]??r.state)+': '+r.n).join('\n')+'\nبڵاوکردنەوەی خۆکار: '+(setting?.auto_publish?'چالاک · ٣٠ خولەک':'ناچالاک')+'\nوێنەی خۆکار: '+(setting?.auto_image?'چالاک · ٨/ڕۆژ':'ناچالاک')+(Number.isFinite(next)?'\nکاتی داهاتوو (UTC): '+new Date(next).toISOString():'');
   }
   return homeText;
  }
@@ -363,7 +410,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     await run(e,"UPDATE posts SET state='uncertain',updated=? WHERE state='sending' AND updated<?",time,time-600000);
     const slot=new Date(scheduled).toISOString().slice(0,16);
     const category=categories[Math.floor(scheduled/1800000)%4];
-    const setting=await first(e,'SELECT paused,auto_publish FROM settings WHERE id=1');
+    const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
     if(setting?.paused)return;
     const result=await generate(e,'cron:'+slot,category,time,setting?.auto_publish===1);
     if(result.startsWith('📝')||result.startsWith('⚠️'))await reply(e,result);
