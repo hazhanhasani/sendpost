@@ -360,3 +360,17 @@ test('five previous scheduled reservations prevent any more auto-generation toda
  await f.worker.scheduled({scheduledTime:now},f.env);
  assert.equal(f.calls.length,0);assert.equal(f.publicCalls().length,0);
 });
+
+test('new topics are visible in Sorani and selecting love produces a love draft',async()=>{
+ const f=fixture();await f.send('🎨 بابەتەکان');
+ const buttons=f.calls.at(-1).payload.reply_markup.keyboard.flat().map(x=>x.text);
+ assert.ok(buttons.includes('❤️ خۆشەویستی'));assert.ok(buttons.includes('🫂 دۆستایەتی'));assert.equal(buttons.length,13);
+ await f.send('❤️ خۆشەویستی');
+ assert.equal(f.db.prepare('SELECT category FROM posts').get().category,'love');
+ assert.ok(f.calls.find(c=>c.url.endsWith('/chat/completions')).payload.messages[1].content.includes('خۆشەویستی'));
+});
+test('scheduled topic rotation covers every category in twelve consecutive slots',async()=>{
+ const {scheduledTopic}=await import('../src/index.js');
+ const slots=Array.from({length:3},(_,i)=>dailySlots(now+i*86400000)).flat();
+ assert.equal(new Set(slots.slice(0,12).map(scheduledTopic)).size,12);
+});
