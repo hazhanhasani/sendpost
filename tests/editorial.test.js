@@ -14,7 +14,7 @@ function fixture(opts={}) {
  const at=opts.now??now;
  const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0008.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0009.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0010.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0011.sql',import.meta.url),'utf8'));db.prepare('INSERT INTO learning_target(id,handle) VALUES(1,?)').run('example_group');
  const DB={async batch(statements){db.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.all());db.exec('COMMIT');return result;}catch(err){db.exec('ROLLBACK');throw err;}},prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
- const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake',PANEL_TOKEN_SHA256:'a'.repeat(64)};
+ const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake',EDITORIAL_REVIEW_ENABLED:opts.review?'1':'0',PANEL_TOKEN_SHA256:'a'.repeat(64)};
  const calls=[]; let index=1;
  const worker=createWorker({now:()=>at,fetcher:async(url,req)=>{
  const payload=req.body instanceof FormData?Object.fromEntries(req.body):req.body instanceof Uint8Array?{bytes:req.body.length}:req.body?JSON.parse(req.body):null; if(url.endsWith('/sendPhoto')&&typeof payload?.caption_entities==='string')payload.caption_entities=JSON.parse(payload.caption_entities); calls.push({url,payload});
@@ -636,4 +636,57 @@ test('Sorani editorial writer receives concrete morphology and syntax guidance f
  const system=calls[0].payload.messages[0].content;
  for(const fragment of ['ـەکە','ـێک','ـەکان','ـان','ـی','دەنووسم','بنووسم','ـمان','ـتان','ـیان','لەگەڵ','بۆچی'])assert.ok(system.includes(fragment),fragment);
  assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,1);
+});
+
+test('manual requests immediately acknowledge before inference and report provider failure accurately',async()=>{
+ const f=fixture({modelResponse:()=>Response.json({error:{code:'provider_internal_error'}},{status:502})});
+ await f.send('✍️ پۆستی نوێ');
+ const ai=f.calls.findIndex(c=>c.url.endsWith('/v1/chat/completions'));
+ const ack=f.calls.findIndex(c=>c.url.endsWith('/sendMessage')&&c.payload.text.startsWith('⏳'));
+ assert.ok(ack>=0&&ack<ai);
+ assert.match(f.calls.at(-1).payload.text,/سێرڤەری مۆدێل/);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,1);
+ assert.equal(f.publicCalls().length,0);
+});
+
+test('transport timeout gets a distinct message and no duplicate inference',async()=>{
+ const f=fixture({modelResponse:()=>{throw Error('network timeout');}});
+ await f.send('/draft');assert.match(f.calls.at(-1).payload.text,/وەڵامی مۆدێل/);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,1);
+ assert.equal(f.publicCalls().length,0);
+});
+
+test('optional independent Sorani editor rewrites candidate using existing second call budget',async()=>{
+ const corrected='ئەو ڕۆژە حەزم لە قسەکردن نەبوو.\nتۆ لە تەنیشتم مایتەوە و دڵم ئارام بووەوە.';
+ const f=fixture({review:true,catalog:[{id:'gpt-6-luna',type:'chat'},{id:'claude-haiku-5.5',type:'chat'}],
+ modelResponse:(p,n)=>Response.json({model:p.model,choices:[{message:{content:n===1?body:corrected}}]})});
+ await f.send('/draft',{id:0});const calls=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions'));
+ assert.equal(calls.length,2);
+ assert.notEqual(calls[0].payload.model,calls[1].payload.model);
+ assert.match(calls[1].payload.messages[0].content,/independent Sorani editor/i);
+ assert.ok(calls[1].payload.messages[1].content.includes(body.replace('\n','\\n')));
+ assert.equal(f.db.prepare('SELECT body,model_id FROM posts').get().body,corrected);
+ assert.equal(f.db.prepare('SELECT model_id FROM posts').get().model_id,'claude-haiku-5.5');
+ await f.send('/approve 1');assert.equal(f.publicCalls()[0].payload.text,signed(corrected));
+});
+
+test('when independent editorial review fails, no automatic post or image is published',async()=>{
+ const at=dailySlots(now).find(t=>slotKind(t)==='text');
+ const f=fixture({now:at,review:true,catalog:[{id:'gpt-6-luna',type:'chat'},{id:'claude-haiku-5.5',type:'chat'}],
+ modelResponse:(p,n)=>Response.json({model:p.model,choices:[{message:{content:n===1?body:'not Sorani'}}]})});
+ f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ await f.worker.scheduled({scheduledTime:at},f.env);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,2);
+ assert.equal(f.publicCalls().length,0);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,0);
+});
+
+test('default production review is enabled; fallback cannot trigger a third inference',async()=>{
+ const f=fixture({catalog:[{id:'gpt-6-luna',type:'chat'},{id:'claude-haiku-5.5',type:'chat'},{id:'grok-4.7',type:'chat'}],
+ modelResponse:(p,n)=>n===1?Response.json({error:{code:'model_under_maintenance'}},{status:503}):Response.json({model:p.model,choices:[{message:{content:body}}]})});
+ delete f.env.EDITORIAL_REVIEW_ENABLED;
+ await f.send('/draft',{id:0});
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,2);
+ assert.match(f.calls.at(-1).payload.text,/پێویستی بە پێداچوونەوە هەیە/);
+ assert.equal(f.publicCalls().length,0);
 });
