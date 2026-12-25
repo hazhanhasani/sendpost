@@ -690,3 +690,42 @@ test('default production review is enabled; fallback cannot trigger a third infe
  assert.match(f.calls.at(-1).payload.text,/پێویستی بە پێداچوونەوە هەیە/);
  assert.equal(f.publicCalls().length,0);
 });
+
+test('manual writer prefers a proven fast route with an independent proven editor over untested models',async()=>{
+ const f=fixture({review:true,catalog:[{id:'deepseek-v4-flash',type:'chat'},{id:'gpt-6-luna',type:'chat'},{id:'gemini-4-hydrogen',type:'chat'},{id:'claude-haiku-5.5',type:'chat'}]});
+ const add=f.db.prepare("INSERT INTO model_stats(model_id,attempts,valid,last_attempt,last_latency_ms,last_state) VALUES(?,?,?,?,?,'valid')");
+ add.run('gpt-6-luna',1,1,now-60000,8794);add.run('gemini-4-hydrogen',1,1,now-60000,13004);
+ await f.send('/draft',{id:0});
+ const calls=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).map(c=>c.payload.model);
+ assert.deepEqual(calls,['gemini-4-hydrogen','gpt-6-luna']);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,1);
+});
+
+test('documented model provider overload allows one different model fallback, account quota never retries',async()=>{
+ const f=fixture({modelResponse:(p,n)=>n===1?Response.json({error:{code:'upstream_node_overloaded'}},{status:503}):Response.json({choices:[{message:{content:body}}]})});
+ await f.send('/draft',{id:0});
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,2);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,1);
+ const q=fixture({modelResponse:()=>Response.json({error:{code:'tokens_exhausted'}},{status:402})});
+ await q.send('/draft',{id:0});
+ assert.equal(q.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,1);
+ assert.match(q.calls.at(-1).payload.text,/سنووری/);
+ assert.equal(q.db.prepare('SELECT last_state FROM model_stats').get().last_state,'quota:tokens_exhausted');
+});
+
+test('generic provider error records only HTTP status and no raw error text',async()=>{
+ const f=fixture({modelResponse:()=>Response.json({error:{code:'secret_untrusted_123',message:'sensitive provider details'}},{status:502})});
+ await f.send('/draft',{id:0});
+ assert.equal(f.db.prepare('SELECT last_state FROM model_stats').get().last_state,'http_502');
+ assert.ok(!f.calls.at(-1).payload.text.includes('sensitive provider details'));
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,1);
+});
+
+test('scheduled exploration retains cold models in rotation while healthy writers handle ordinary slots',async()=>{
+ const at=dailySlots(now).filter(t=>slotKind(t)!=='music')[4];
+ const f=fixture({review:true,now:at,catalog:[{id:'deepseek-v4-flash',type:'chat'},{id:'gpt-6-luna',type:'chat'},{id:'gemini-4-hydrogen',type:'chat'}]});
+ const add=f.db.prepare("INSERT INTO model_stats(model_id,attempts,valid,last_attempt,last_latency_ms,last_state) VALUES(?,?,?,?,?,'valid')");
+ add.run('gpt-6-luna',1,1,at-60000,8794);add.run('gemini-4-hydrogen',1,1,at-60000,13004);
+ await f.worker.scheduled({scheduledTime:at},f.env);
+ assert.deepEqual(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).map(c=>c.payload.model),['deepseek-v4-flash','gpt-6-luna']);
+});
