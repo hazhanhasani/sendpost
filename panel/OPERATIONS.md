@@ -1,0 +1,5 @@
+# SendPost panel
+Panel files at /opt/sendpost. .env contains private Worker bearer and bootstrap hash; never print or copy .env to shared storage. data contains password hash, API credentials and Telegram session; root-only or uid 10001 access.
+Container sendpost-panel:1 binds 127.0.0.1:18765 and is limited to 256 MB, 0.8 CPU. Caddy exposes HTTPS at obs.bluepanel.sbs, with separate volumes.
+Rollback: do not delete SendPost or StreamCore data. Stop sendpost-caddy, then `sudo docker compose --project-directory /opt/streamcore -f /opt/streamcore/compose.yaml up -d`; reenable the old updater with `sudo systemctl enable --now streamcore-release-update.timer`. Verify URL and container health. Never use down -v.
+One-time owner setup via a secret token in URL fragment; password minimum 12 characters. Account QR session is checked against editor ID on each individual authorized public post view. No history or media download.
