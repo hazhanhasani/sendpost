@@ -12,7 +12,6 @@ export default defineConfig({
       TELEGRAM_CHANNEL_ID: bindings.secret(),
       TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
       FREEMODEL_API_KEY: bindings.secret(),
-      FREEMODEL_MODEL: bindings.secret(),
     },
     triggers: [triggers.scheduled({ schedule: "0 5,12,18 * * *" })],
     // Outgoing Telegram URLs contain a bot token. Do not retain traces.
