@@ -9,7 +9,7 @@ const catalog=allowed.map(id=>({id,type:'chat'}));
 const now=Date.UTC(2026,11,25,14);
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
- const db=new DatabaseSync(':memory:'); db.exec(sql);
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8'));
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake'};
  const calls=[]; let index=1;
@@ -24,8 +24,8 @@ function fixture(opts={}) {
  if(payload.chat_id===env.TELEGRAM_CHANNEL_ID&&opts.fail) throw Error('secret should never leak');
  return Response.json({ok:true,result:{message_id:123}});
  }});
- const send=(text,{id=index++,owner=42,chat=42,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=now/1000}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner},chat:{id:chat,type}}})}),env);
- return {db,env,calls,worker,send,publicCalls:()=>calls.filter(c=>c.payload?.chat_id===env.TELEGRAM_CHANNEL_ID&&c.url.endsWith('/sendMessage'))};
+ const send=(text,{id=index++,owner=42,chat=42,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=now/1000,extra={}}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner},chat:{id:chat,type},...extra}})}),env);
+ return {db,env,calls,worker,send,publicCalls:()=>calls.filter(c=>c.payload?.chat_id===env.TELEGRAM_CHANNEL_ID&&(c.url.endsWith('/sendMessage')||c.url.endsWith('/sendPhoto')))};
 }
 test('unauthorized, secret mismatch, stale and nonprivate requests do nothing',async()=>{
  const f=fixture(); assert.equal((await f.send('/draft',{secret:'no'})).status,403);
@@ -36,7 +36,7 @@ test('draft and cron are private only, duplicates consumed, approve exactly once
  await f.worker.scheduled({scheduledTime:now},f.env); await f.worker.scheduled({scheduledTime:now},f.env);
  assert.equal(f.publicCalls().length,0); assert.equal(f.db.prepare('select count(*) n from posts').get().n,1);
  await Promise.all([f.send('/approve 1',{id:3}),f.send('/approve 1',{id:4})]); assert.equal(f.publicCalls().length,1);
- assert.equal(f.db.prepare('select state from posts').get().state,'sent'); assert.equal(f.publicCalls()[0].payload.parse_mode,undefined);
+ assert.equal(f.db.prepare('select state from posts').get().state,'sent'); assert.equal(f.publicCalls()[0].payload.parse_mode,undefined); assert.deepEqual(f.publicCalls()[0].payload.entities,[{type:'bold',offset:0,length:body.length}]);
 });
 test('unknown delivery is permanently uncertain, cannot retry public send',async()=>{
  const f=fixture({fail:true}); await f.send('/draft'); await f.send('/approve 1'); await f.send('/approve 1');
@@ -105,4 +105,56 @@ test('if the existing paid plan lapses, fallback is only an eligible free GPT or
 test('a provider response reporting a different model cannot create a draft',async()=>{
  const f=fixture({modelResponse:()=>Response.json({model:'grok-4.7',choices:[{message:{content:body}}]})});
  await f.send('/draft');assert.equal(f.db.prepare('select count(*) n from posts').get().n,0);assert.equal(f.publicCalls().length,0);
+});
+
+test('private draft preview bolds exactly the Kurdish body',async()=>{
+ const f=fixture();await f.send('/draft nature');const p=f.calls.find(c=>c.url.endsWith('/sendMessage')&&c.payload?.text?.startsWith('📝')).payload;
+ const [bold]=p.entities??[];assert.equal(bold?.type,'bold');assert.equal(p.text.slice(bold.offset,bold.offset+bold.length),body);
+});
+test('UTF-16 entity length includes surrogate pairs correctly',async()=>{
+ const sample=body+' 🌿';const f=fixture({body:sample});await f.send('/draft');await f.send('/approve 1');assert.deepEqual(f.publicCalls()[0].payload.entities,[{type:'bold',offset:0,length:sample.length}]);
+});
+
+test('owner can register a public source without fetching its history',async()=>{
+ const f=fixture();await f.send('https://t.me/friendchannel');await f.send('@friendchannel');assert.equal(f.db.prepare('select count(*) n from sources').get().n,1);assert.equal(f.calls.filter(c=>c.url.includes('freemodel.in')).length,0);
+ await f.send('https://evil.example/friendchannel');assert.equal(f.db.prepare('select count(*) n from sources').get().n,1);
+});
+test('forwarded public example stored once and only numeric style summary reaches FreeModel',async()=>{
+ const f=fixture();const supplied='ئەمە نموونەیەکی تایبەتی کوردییە؛ وشەی تایبەت.';
+ const extra={forward_origin:{type:'channel',chat:{type:'channel',username:'friendchannel'},message_id:17}};
+ await f.send(supplied,{extra});await f.send(supplied,{extra});
+ assert.equal(f.db.prepare('select count(*) n from source_examples').get().n,1);
+ await f.send('/draft');let prompt=f.calls.find(c=>c.url.endsWith('/chat/completions')).payload.messages[1].content;
+ assert.ok(prompt.includes('Reference style statistics'));assert.ok(!prompt.includes(supplied));assert.ok(!prompt.includes('friendchannel'));
+});
+test('authorized reuse of photo is a separate draft; public caption is bold, no forwarding attribution',async()=>{
+ const f=fixture();const extra={forward_origin:{type:'channel',chat:{type:'channel',username:'friendchannel'},message_id:18},photo:[{file_id:'fake_photo_1234567890'}],caption:body};
+ await f.send('',{extra});assert.equal(f.db.prepare('select count(*) n from source_examples').get().n,1);
+ await f.send('/reuse 1');assert.equal(f.publicCalls().length,0);
+ await f.send('/approve 1');const calls=f.publicCalls();assert.equal(calls.length,1);assert.ok(calls[0].url.endsWith('/sendPhoto'));assert.equal(calls[0].payload.caption,body);assert.deepEqual(calls[0].payload.caption_entities,[{type:'bold',offset:0,length:body.length}]);assert.equal(calls[0].payload.photo,'fake_photo_1234567890');
+});
+test('unauthorized source submissions and restricted nonpublic forwards are not stored',async()=>{
+ const f=fixture();await f.send('@friendchannel',{owner:99});
+ await f.send(body,{extra:{forward_origin:{type:'channel',chat:{type:'channel'},message_id:2}}});
+ assert.equal(f.db.prepare('select count(*) n from sources').get().n,0);
+});
+test('auto-enabled scheduled new post is sent exactly once without owner approval',async()=>{
+ const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ await Promise.all([f.worker.scheduled({scheduledTime:now},f.env),f.worker.scheduled({scheduledTime:now},f.env)]);
+ assert.equal(f.publicCalls().length,1);assert.equal(f.db.prepare('select state from posts').get().state,'sent');
+});
+test('manual drafts remain approval-first even if autopublish is on',async()=>{
+ const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ await f.send('/draft');assert.equal(f.publicCalls().length,0);assert.equal(f.db.prepare('select state from posts').get().state,'draft');
+});
+test('auto-enabled daily call cap is 48 including fallback',async()=>{
+ const f=fixture({modelResponse:()=>Response.json({error:{code:'model_under_maintenance'}},{status:503})});f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ for(let i=1;i<=55;i++)await f.send('/draft',{id:i});assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,48);
+});
+test('paused auto mode generates and publishes nothing; existing authorized reuse remains draft',async()=>{
+ const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ const extra={forward_origin:{type:'channel',chat:{type:'channel',username:'friendchannel'},message_id:19}};
+ await f.send(body,{extra});await f.send('/reuse 1');await f.send('/pause');
+ await f.worker.scheduled({scheduledTime:now},f.env);assert.equal(f.publicCalls().length,0);
+ assert.equal(f.db.prepare("SELECT state FROM posts WHERE category='reuse'").get().state,'draft');
 });
