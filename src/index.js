@@ -1,5 +1,5 @@
 import {coverBase64} from './cover.js';
-import {isDraftTime,nextDraftTime,localDayStart} from './schedule.js';
+import {isDraftTime,nextDraftTime,localDayStart,dailySlots} from './schedule.js';
 const encoder = new TextEncoder();
 const COVER_LIMIT=8*1024*1024;
 const safeAudioId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{8,512}$/.test(v);
@@ -11,8 +11,28 @@ const audioLabel=v=>typeof v==='string'?v.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim()
 // Never infer provider identity from arbitrary catalogue IDs or accept another family.
 const editorialModels = ['gpt-6.2-astra','gpt-6-luna','gpt-6.2-sol','gpt-6.1-terra','gpt-5.6-terra','claude-opus-5-5','claude-sonnet-5-5','claude-sonnet-5','claude-haiku-5.5'];
 const freeModels = new Set(['gpt-6.2-astra','gpt-6-luna','claude-haiku-5.5']);
-const categories = ['nature','life','reflection','culture'];
-const themes = {nature:'سروشت و وەرزەکان', life:'ژیان و هیوای ڕۆژانە', reflection:'خۆناسین و ئارامی',culture:'کەلتوور و زمانی کوردی'};
+const topics = [
+ ['nature','🌿 سروشت','سروشت و وەرزەکان','mountain streams, wildflowers or orchards of the Zagros in the current mood'],
+ ['life','🌱 ژیان','ژیان و وردەکارییە جوانەکانی ڕۆژانە','quiet daily moments in a warm home or village'],
+ ['reflection','🌙 بیرکردنەوە','خۆناسین، ئارامی و بیرکردنەوە','peaceful reflections on water or a quiet reading nook'],
+ ['culture','📖 کەلتوور','کەلتوور، زمانی کوردی و نەریتەکان','respectful Kurdish textile details, rural architecture or cultural objects'],
+ ['love','❤️ خۆشەویستی','خۆشەویستی و دڵداری','delicate flowers, two cups of tea or a tender peaceful scene'],
+ ['longing','🌧 دڵتەنگی','دڵتەنگی، دووری و چاوەڕوانی','a rain-washed window, a solitary path or misty hills'],
+ ['friendship','🫂 دۆستایەتی','دۆستایەتی و وەفاداری','two friends walking along a mountain trail or shared tea'],
+ ['family','🏡 خێزان','خێزان، دایک و باوک و گرمیی ماڵ','a welcoming home, handmade bread or a family garden'],
+ ['memories','🍂 بیرەوەری','بیرەوەری، منداڵی و ڕابردوو','a sunlit old courtyard, a wooden doorway or nostalgic still life'],
+ ['poetry','✍️ شیعر','شیعری کورت و ئەدەبیاتی ڕەسەنی کوردی','an open blank notebook with soft light and a traditional woven cloth'],
+ ['hope','☀️ هیوا','هیوا، دەستپێکی نوێ و بەرخۆدان','morning light across rolling hills, new leaves or a clear horizon'],
+ ['night','✨ شەو','شەو، خەون و ئارامیی دڵ','a starry mountain sky, warm lantern light or an intimate moonlit scene']
+];
+const categories=topics.map(([id])=>id);
+const themes=Object.fromEntries(topics.map(([id,,theme])=>[id,theme]));
+const themeScenes=Object.fromEntries(topics.map(([id,,,scene])=>[id,scene]));
+const topicRows=Array.from({length:Math.ceil(topics.length/2)},(_,i)=>topics.slice(i*2,i*2+2).map(x=>x[1]));
+export function scheduledTopic(time){
+ const ordinal=Math.floor((localDayStart(time)+12600000)/86400000)*5+dailySlots(time).indexOf(time);
+ return categories[((ordinal%categories.length)+categories.length)%categories.length];
+}
 const home='🏠 سەرەکی';
 const menuRows=[['✍️ پۆستی نوێ','🎨 بابەتەکان'],['📋 ڕەشنووسەکان','📊 دۆخ'],['📚 سەرچاوەکان','🎵 مۆسیقا','🖼 وێنە'],['⏯ بڵاوکردنەوەی خۆکار','⏸ وەستاندن','▶️ دەستپێکردنەوە'],['👤 بەڕێوەبەر','ℹ️ ڕێنمایی']];
 const editorRows=[['✍️ پۆستی نوێ','🎨 بابەتەکان'],['📋 ڕەشنووسەکان','📊 دۆخ'],['📚 سەرچاوەکان','🎵 مۆسیقا'],['ℹ️ ڕێنمایی']];
@@ -21,7 +41,7 @@ const homeText='🌿 بەخێربێیت بۆ ئاوێنەی ژیان\n\nبە د�
 const buttons=(text,rows)=>({text,rows:[...rows,[home]]});
 const states={draft:'ڕەشنووس',sent:'بڵاوکراوە',rejected:'ڕەتکراوە',sending:'لە ناردندایە',uncertain:'ناڕوون'};
 const commandLabels={
- '✍️ پۆستی نوێ':'/draft','🌿 سروشت':'/draft nature','🌱 ژیان':'/draft life','🌙 بیرکردنەوە':'/draft reflection','📖 کەلتوور':'/draft culture',
+ '✍️ پۆستی نوێ':'/draft',...Object.fromEntries(topics.map(([id,label])=>[label,'/draft '+id])),
  '📋 ڕەشنووسەکان':'/queue','📊 دۆخ':'/status','📚 سەرچاوەکان':'/sources','📝 نموونەکان':'/examples','🟢 چالاککردن':'/auto on','⚪ ناچالاککردن':'/auto off','⏸ وەستاندن':'/pause','▶️ دەستپێکردنەوە':'/resume'
 };
 function normalizeCommand(value){
@@ -188,7 +208,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   return {candidate:originalCandidate(data?.choices?.[0]?.message?.content)};
  }
  // Up to five scheduled image opportunities per Tehran day; no catch-up, manual charges, or retries.
- async function maybeIllustrate(e,slot,id,body,time){
+ async function maybeIllustrate(e,slot,id,body,time,category){
   const stamp=slot.startsWith('cron:')?Date.parse(slot.slice(5)+'Z'):NaN;
   const local=stamp+12600000; // Iran UTC+03:30, no seasonal clock shift
   if(!isDraftTime(stamp))return null;
@@ -206,9 +226,8 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     SELECT ?,?,?,'reserved',? WHERE (SELECT paused=0 AND auto_publish=1 AND auto_image=1 FROM settings WHERE id=1)
     AND (SELECT COUNT(*) FROM image_generation WHERE local_day=?)<5`,slot,localDay,id,time,localDay);
    if(!reserved)return null;
-   const scenes=['soft winter forest in the Zagros foothills, morning mist','a solitary wildflower beside rain-washed stone','quiet mountain lake and reflections of warm light','golden late-afternoon hillside with delicate wild grasses','a peaceful Kurdish village garden with distant mountains','an intimate still life of tea, book and raindrops near a window','a starlit blue mountain valley in Kurdistan','an elegant moonlit landscape with swaying grass'];
-   const scene=scenes[Math.floor(local/10800000)%scenes.length];
-   const prompt='Original evocative editorial photograph for a Kurdish Sorani poetry channel, '+scene+'. Complement the mood of this ORIGINAL caption (not text to print): '+body+'. Cinematic natural light, gentle muted emerald and warm gold, tactile details, refined composition, culturally respectful. No visible lettering, logos, signatures, watermarks or copyrighted characters. No imitation of any named artist. Square composition.';
+   const scene=themeScenes[category]??themeScenes.nature;
+   const prompt='Original evocative editorial photograph for a Kurdish Sorani poetry channel, '+scene+'. Vary viewpoint, setting and composition according to the subject. Complement the mood of this ORIGINAL caption (not text to print): '+body+'. Cinematic natural light, gentle muted emerald and warm gold, tactile details, refined composition, culturally respectful. No visible lettering, logos, signatures, watermarks or copyrighted characters. No imitation of any named artist. Square composition.';
    const res=await fetcher('https://freemodel.in/v1/images/generations',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+e.FREEMODEL_API_KEY},
     body:JSON.stringify({model:'sunburst-2.5',prompt,size:'1024x1024',n:1,quality:'standard',response_format:'url'}),redirect:'error',signal:AbortSignal.timeout(180000)});
    if(!res.ok){await run(e,"UPDATE image_generation SET state='failed' WHERE slot=?",slot);return null;}
@@ -255,7 +274,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
        AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12 AND (SELECT COUNT(*) FROM posts)<5000`,candidate,fingerprint,category,time,time);
    if(!inserted)return 'دەق دووبارە بوو یان ڕیز پڕە.';
    const post=await first(e,'SELECT id FROM posts WHERE fingerprint=?',fingerprint);
-   if(automatic){const picture=await maybeIllustrate(e,slot,post.id,candidate,time);return approve(e,post.id,time,true,picture);}
+   if(automatic){const picture=await maybeIllustrate(e,slot,post.id,candidate,time,category);return approve(e,post.id,time,true,picture);}
    return `📝 ڕەشنووس #${post.id} · ${used}\n\n${candidate}\n\n/approve ${post.id}\n/reject ${post.id}`;
   } catch {return 'دروستکردنی دەق سەرکەوتوو نەبوو؛ هەرگیز بڵاونەکرایەوە.';}
  }
@@ -465,7 +484,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   }
   if(message==='❌ لابردنی بەڕێوەبەر'){await run(e,'UPDATE editor_access SET handle=NULL,pending_id=NULL,active_id=NULL WHERE id=1');return 'بەڕێوەبەر لابرا.';}
   if(message===home||message==='/start'||message==='ℹ️ ڕێنمایی')return homeText;
-  if(message==='🎨 بابەتەکان')return buttons('بابەتی پۆستەکەت هەڵبژێرە:',[['🌿 سروشت','🌱 ژیان'],['🌙 بیرکردنەوە','📖 کەلتوور']]);
+  if(message==='🎨 بابەتەکان')return buttons('بابەتی پۆستەکەت هەڵبژێرە:',topicRows);
   if(message==='⏯ بڵاوکردنەوەی خۆکار')return buttons('بڵاوکردنەوەی خۆکار تا ٥ پۆست ڕۆژانە؛ دۆخەکە هەڵبژێرە:',[['🟢 چالاککردن','⚪ ناچالاککردن']]);
   if(message==='🌐 بینینی کەناڵەکان'){
    const sources=await all(e,'SELECT handle FROM sources ORDER BY updated DESC LIMIT 50');
@@ -496,7 +515,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(cmd==='/preview'&&/^[1-9]\d{0,8}$/.test(arg??''))return previewDraft(e,Number(arg));
   if(cmd==='/reuse'&&/^[1-9]\d{0,8}$/.test(arg??''))return reuse(e,Number(arg),time);
   if(cmd==='/auto'&&['on','off'].includes(arg)){await run(e,'UPDATE settings SET auto_publish=? WHERE id=1',arg==='on'?1:0);return arg==='on'?'بڵاوکردنەوەی خۆکار بۆ دەقی نوێ چالاکە.':'بڵاوکردنەوەی خۆکار وەستا.';}
-  if(cmd==='/draft'&&(!arg||categories.includes(arg)))return generate(e,'manual:'+updateId,arg??categories[updateId%4],time);
+  if(cmd==='/draft'&&(!arg||categories.includes(arg)))return generate(e,'manual:'+updateId,arg??categories[updateId%categories.length],time);
   if(cmd==='/approve'&&/^[1-9]\d{0,8}$/.test(arg??''))return approve(e,Number(arg),time);
   if(cmd==='/reject'&&/^[1-9]\d{0,8}$/.test(arg??''))return (await run(e,"UPDATE posts SET state='rejected',updated=? WHERE id=? AND state='draft'",time,Number(arg)))?'ڕەشنووس ڕەتکرایەوە.':'ڕەشنووس بەردەست نییە.';
   if(!arg&&(cmd==='/pause'||cmd==='/resume')){await run(e,'UPDATE settings SET paused=? WHERE id=1',cmd==='/pause'?1:0);return cmd==='/pause'?'وەستاندرا. ناردنی دەستپێکراو ناکرێت بگەڕێندرێتەوە.':'دەستپێکردەوە.';}
@@ -587,7 +606,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     // Uncertain after interrupted isolate; never return to draft automatically.
     await run(e,"UPDATE posts SET state='uncertain',updated=? WHERE state='sending' AND updated<?",time,time-600000);
     const slot=new Date(scheduled).toISOString().slice(0,16);
-    const category=categories[Math.floor(scheduled/1800000)%4];
+    const category=scheduledTopic(scheduled);
     const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
     if(setting?.paused)return;
     const result=await generate(e,'cron:'+slot,category,time,setting?.auto_publish===1);
@@ -597,4 +616,5 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
  };
 }
 export default createWorker();
+
 
