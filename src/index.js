@@ -597,7 +597,24 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     if(payload?.action==='sample_album'){
      const time=now(),flags=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
      if(localDayStart(time)!==localDayStart(sampleAlbumTime)||time>=sampleAlbumTime||flags?.paused||!flags?.auto_publish||!flags?.auto_image)return panelJson({ok:false},409);
-     const result=await generate(e,'cron:'+new Date(sampleAlbumTime).toISOString().slice(0,16),'love',time,true);
+     const slot='cron:'+new Date(sampleAlbumTime).toISOString().slice(0,16);
+     let reservation=await first(e,'SELECT created FROM generation WHERE slot=?',slot);
+     if(!reservation){
+      if(!await reserve(e,slot,time))return panelJson({ok:false},409);
+      reservation=await first(e,'SELECT created FROM generation WHERE slot=?',slot);
+     }
+     if(!reservation||await first(e,'SELECT id FROM posts WHERE created>=? LIMIT 1',reservation.created)||await first(e,'SELECT slot FROM image_generation WHERE slot=?','album:'+slot))return panelJson({ok:false},409);
+     // This one-time caption is original editorial writing, independent of the paid model.
+     const body='هەموو ڕێگاکان جوان نین،\nبەڵام ئەو ڕێگایەی بەرەو تۆم دەبات،\nهەمیشە لە دڵمدا بەهارە. 🤍';
+     const fingerprint=hex(await sha('sample-profile-album-2026-12-25'));
+     const inserted=await run(e,`INSERT OR IGNORE INTO posts(body,fingerprint,category,state,created,updated)
+       SELECT ?,?,'love','draft',?,? WHERE (SELECT paused=0 AND auto_publish=1 AND auto_image=1 FROM settings WHERE id=1)
+       AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12 AND (SELECT COUNT(*) FROM posts)<5000`,body,fingerprint,time,time);
+     if(!inserted)return panelJson({ok:false},409);
+     const post=await first(e,'SELECT id FROM posts WHERE fingerprint=?',fingerprint);
+     const picture=await maybeIllustrate(e,slot,post.id,body,time,'love');
+     if(!picture)return panelJson({ok:false,result:'ئامادەکردنی ئەلبووم سەرکەوتوو نەبوو.'},503);
+     const result=await approve(e,post.id,time,true,picture);
      return panelJson({ok:result.startsWith('✅'),result});
     }
     const actions={pause:['paused',1],resume:['paused',0],auto_on:['auto_publish',1],auto_off:['auto_publish',0],image_on:['auto_image',1],image_off:['auto_image',0]};
