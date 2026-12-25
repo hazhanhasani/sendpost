@@ -17,6 +17,37 @@ def password_ok(p,stored):
   salt,digest=stored.split(":")
   return hmac.compare_digest(hashlib.scrypt(p.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex(),digest)
  except (ValueError,TypeError): return False
+BRAND_LIMIT=8*1024*1024
+BRAND_HANDLE="@AweneyJiyan"
+def brand_image(raw):
+ from PIL import Image,ImageDraw,ImageFont,ImageOps
+ if not 0<len(raw)<=BRAND_LIMIT:raise ValueError("size")
+ with Image.open(io.BytesIO(raw)) as original:
+  if original.format not in ("JPEG","PNG","WEBP") or original.width*original.height>16000000 or min(original.size)<64:raise ValueError("image")
+  image=ImageOps.exif_transpose(original).convert("RGB")
+ image.thumbnail((2048,2048),Image.Resampling.LANCZOS)
+ w,h=image.size;unit=min(w,h)
+ font=ImageFont.load_default(size=max(9,round(unit*.019)))
+ overlay=Image.new("RGBA",image.size);draw=ImageDraw.Draw(overlay)
+ bbox=draw.textbbox((0,0),BRAND_HANDLE,font=font)
+ tw,th=bbox[2]-bbox[0],bbox[3]-bbox[1]; gap=max(3,round(unit*.004)); mark=max(8,round(unit*.013))
+ margin=max(7,round(unit*.016));pad=max(4,round(unit*.005))
+ bw=tw+mark+gap+pad*2; bh=max(th,mark)+pad*2
+ x=w-margin-bw;y=h-margin-bh
+ draw.rounded_rectangle((x,y,x+bw,y+bh),radius=max(3,pad),fill=(6,20,18,40))
+ cy=y+bh/2;mx=x+pad;stroke=max(1,round(unit*.0014))
+ draw.line((mx,cy+mark*.26,mx+mark*.42,cy-mark*.28,mx+mark*.7,cy+mark*.06,mx+mark,cy-mark*.2),fill=(237,250,241,145),width=stroke,joint="curve")
+ tx=mx+mark+gap;ty=y+(bh-th)/2-bbox[1]
+ draw.text((tx+1,ty+1),BRAND_HANDLE,font=font,fill=(0,0,0,115))
+ draw.text((tx,ty),BRAND_HANDLE,font=font,fill=(249,250,243,145))
+ out=io.BytesIO();Image.alpha_composite(image.convert("RGBA"),overlay).convert("RGB").save(out,format="JPEG",quality=92,optimize=True,subsampling=0)
+ return out.getvalue()
+def brand_signature_digest(digest,stamp,token):
+ key=hashlib.sha256(token.encode()).hexdigest().encode()
+ return hmac.new(key,("sendpost-brand-v1:"+stamp+":"+digest).encode(),hashlib.sha256).hexdigest()
+def brand_signature(raw,stamp,token):
+ return brand_signature_digest(hashlib.sha256(raw).hexdigest(),stamp,token)
+
 def message_metrics(messages,allowed):
  """Extract only counts/time for known own-channel posts. Never access text or media."""
  rows=[]
@@ -46,7 +77,7 @@ def build():
  from telethon import TelegramClient
  from telethon.errors import SessionPasswordNeededError
  import qrcode
- sessions={}; failure=[]; tg={"status":"disconnected","client":None,"qr":None,"task":None}; tg_lock=asyncio.Lock(); analytics={"status":"waiting","last":None,"task":None,"attempt":0}
+ sessions={}; failure=[]; tg={"status":"disconnected","client":None,"qr":None,"task":None}; tg_lock=asyncio.Lock(); analytics={"status":"waiting","last":None,"task":None,"attempt":0}; brand_gate=asyncio.Lock()
  def valid(req):
   sid=req.cookies.get(COOKIE,"")
   s=sessions.get(sid)
@@ -95,6 +126,29 @@ def build():
   if not good:failure.append(now);raise web.HTTPUnauthorized()
   if not stored:write("owner.json",{"hash":password_hash(p)})
   failure.clear();return new_session()
+ async def brand(req):
+  stamp=req.headers.get("X-Brand-Time","");signature=req.headers.get("X-Brand-Signature","");digest=req.headers.get("X-Brand-Digest","")
+  if not re.fullmatch(r"\d{13}",stamp) or abs(int(time.time()*1000)-int(stamp))>90000 or not re.fullmatch(r"[a-f0-9]{64}",signature) or not re.fullmatch(r"[a-f0-9]{64}",digest):raise web.HTTPForbidden()
+  expected=brand_signature_digest(digest,stamp,os.environ["PANEL_TOKEN"])
+  if not hmac.compare_digest(signature,expected):raise web.HTTPForbidden()
+  n=req.content_length
+  if n is not None and (n<0 or n>BRAND_LIMIT):raise web.HTTPRequestEntityTooLarge(max_size=BRAND_LIMIT,actual_size=n)
+  if brand_gate.locked():raise web.HTTPTooManyRequests()
+  async with brand_gate:
+   async def read_image():
+    parts=[];size=0
+    async for chunk in req.content.iter_chunked(65536):
+     size+=len(chunk)
+     if size>BRAND_LIMIT:raise web.HTTPRequestEntityTooLarge(max_size=BRAND_LIMIT,actual_size=size)
+     parts.append(chunk)
+    return b"".join(parts)
+   try:raw=await asyncio.wait_for(read_image(),12)
+   except (asyncio.IncompleteReadError,asyncio.TimeoutError):raise web.HTTPBadRequest()
+   if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(),digest):raise web.HTTPForbidden()
+   if not raw:return web.json_response({"ok":True})
+   try:result=await asyncio.to_thread(brand_image,raw)
+   except Exception:raise web.HTTPBadRequest(text="Unable to process photo")
+   return web.Response(body=result,content_type="image/jpeg",headers={"Cache-Control":"no-store"})
  async def health(req):return web.json_response({"ok":True})
  async def index(req):
   return web.FileResponse(Path(__file__).parent/"index.html")
@@ -270,7 +324,7 @@ def build():
   await close_tg(False)
  app=web.Application(client_max_size=16384,middlewares=[headers])
  app.on_startup.append(startup);app.on_cleanup.append(cleanup)
- app.add_routes([web.get("/",index),web.get("/assets/{name}",asset),web.get("/health",health),web.get("/session",session),web.post("/login",login),web.post("/logout",logout),web.get("/api/status",status),web.post("/api/action",action),web.post("/api/analytics/refresh",refresh_analytics),web.get("/api/telegram",telegram_state),web.post("/api/telegram/setup",setup_tg),web.get("/api/telegram/qr",qr),web.post("/api/telegram/password",password),web.post("/api/telegram/disconnect",disconnect),web.post("/api/telegram/view",view)])
+ app.add_routes([web.get("/",index),web.get("/assets/{name}",asset),web.get("/health",health),web.post("/internal/brand",brand),web.get("/session",session),web.post("/login",login),web.post("/logout",logout),web.get("/api/status",status),web.post("/api/action",action),web.post("/api/analytics/refresh",refresh_analytics),web.get("/api/telegram",telegram_state),web.post("/api/telegram/setup",setup_tg),web.get("/api/telegram/qr",qr),web.post("/api/telegram/password",password),web.post("/api/telegram/disconnect",disconnect),web.post("/api/telegram/view",view)])
  return app
 if __name__=="__main__":
  os.umask(0o077)

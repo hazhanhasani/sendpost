@@ -25,4 +25,21 @@ class PerformanceTests(unittest.TestCase):
   self.assertEqual(rows,[{"message_id":7,"posted_at":1798156800000,"views":120,"forwards":2,"reactions":7}])
   self.assertNotIn("PRIVATE",str(rows))
 
+
+
+class BrandTests(unittest.TestCase):
+ def test_subtle_brand_preserves_dimensions_and_changes_only_small_corner(self):
+  import io
+  from PIL import Image,ImageChops
+  from panel import brand_image
+  base=Image.new("RGB",(1024,1024),(120,140,160))
+  source=io.BytesIO();base.save(source,format="PNG")
+  result=Image.open(io.BytesIO(brand_image(source.getvalue()))).convert("RGB")
+  self.assertEqual(result.size,base.size)
+  diff=ImageChops.difference(base,result).convert("L").point(lambda p:255 if p>12 else 0)
+  rect=diff.getbbox()
+  self.assertIsNotNone(rect)
+  self.assertGreater(rect[0],780);self.assertGreater(rect[1],950)
+  self.assertLess((rect[2]-rect[0])*(rect[3]-rect[1]),1024*1024*.012)
+
 if __name__=="__main__": unittest.main()
