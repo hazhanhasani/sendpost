@@ -12,12 +12,14 @@ const now=dailySlots(Date.UTC(2026,11,25,14))[2];
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
  const at=opts.now??now;
- const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0008.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0009.sql',import.meta.url),'utf8'));db.prepare('INSERT INTO learning_target(id,handle) VALUES(1,?)').run('example_group');
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0008.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0009.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0010.sql',import.meta.url),'utf8'));db.prepare('INSERT INTO learning_target(id,handle) VALUES(1,?)').run('example_group');
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
- const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake'};
+ const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake',PANEL_TOKEN_SHA256:'a'.repeat(64)};
  const calls=[]; let index=1;
  const worker=createWorker({now:()=>at,fetcher:async(url,req)=>{
- const payload=req.body instanceof FormData?Object.fromEntries(req.body):req.body?JSON.parse(req.body):null; calls.push({url,payload});
+ const payload=req.body instanceof FormData?Object.fromEntries(req.body):req.body instanceof Uint8Array?{bytes:req.body.length}:req.body?JSON.parse(req.body):null; if(url.endsWith('/sendPhoto')&&typeof payload?.caption_entities==='string')payload.caption_entities=JSON.parse(payload.caption_entities); calls.push({url,payload});
+ if(url.includes('/internal/brand'))return req.body.length===0?Response.json({ok:true}):opts.brandFail?new Response('',{status:503}):new Response(Uint8Array.of(255,216,0,255,217),{headers:{'Content-Type':'image/jpeg'}});
+ if(url.startsWith('https://freemodel.in/images/test'))return new Response(Uint8Array.of(255,216,0,255,217));
  if(url.startsWith('https://books.vejin.net/ck/text/'))return opts.vejin?new Response('<meta name="description" content="دیوانی نالی - نالی"><div class="text-header"><h1 class="title">ناونیشان</h1><div class="title">زمان:</div><div class="data">کوردیی ناوەندی</div><div class="title">قاڵب:</div><div class="data">غەزەل</div></div><div class="text-container"><div id="textbody"><div class="H R">نموونەی نهێنی</div><div class="H L">نموونەی نهێنی</div><div class="H R">نموونەی نهێنی</div><div class="H L">نموونەی نهێنی</div></div></div><div class="text-footer"></div>',{headers:{'Content-Type':'text/html'}}):new Response('',{status:503});
  if(url.endsWith('/v1/images/models')) return Response.json({data:[{id:'sunburst-2.5',type:'image',price_usd_per_image:{'1k':opts.imagePrice??0.0018},sizes:['1024x1024']}]});
  if(url.endsWith('/v1/images/generations')) {
@@ -29,11 +31,12 @@ function fixture(opts={}) {
    if(opts.modelResponse)return opts.modelResponse(payload, calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length);
    return Response.json({choices:[{message:{content:opts.body??body}}]});
  }
- if(url.endsWith('/getFile')) return Response.json({ok:true,result:{file_path:'music/test.mp3',file_size:5}});
+ if(url.endsWith('/getFile')) return Response.json({ok:true,result:{file_path:payload.file_id.startsWith('fake_photo')?'photos/test.jpg':'music/test.mp3',file_size:5}});
  if(url.includes('/file/bot'))return new Response(Uint8Array.of(73,68,51,0,0));
  if(url.endsWith('/getChatMember'))return Response.json({ok:true,result:{status:opts.groupAdmin===false?'member':'administrator',user:{id:payload.user_id}}});
  if(url.endsWith('/getChat')) return Response.json({ok:true,result:{id:-1001234567890,type:'channel'}});
  if(payload.chat_id===env.TELEGRAM_CHANNEL_ID&&opts.fail) throw Error('secret should never leak');
+ if(url.endsWith('/sendPhoto'))return Response.json({ok:true,result:{message_id:123,photo:[{file_id:'branded_photo_test_123456'}]}});
  if(url.endsWith('/sendMediaGroup'))return Response.json({ok:true,result:[{message_id:123,media_group_id:'album'},{message_id:124,media_group_id:'album'}]});
  return Response.json({ok:true,result:{message_id:123}});
  }});
@@ -63,9 +66,9 @@ test('pause prevents generation and approval, resume allows rejection',async()=>
 test('unsafe model output rejected',async()=>{
  const f=fixture({body:'<b>کوردی</b> https://example.org'}); await f.send('/draft'); assert.equal(f.db.prepare('select count(*) n from posts').get().n,0);
 });
-test('daily generation limit and missing configuration fail closed',async()=>{
+test('manual generation has no daily cap and missing configuration fails closed',async()=>{
  const f=fixture(); await Promise.all(Array.from({length:12},(_,i)=>f.send('/draft',{id:i+100})));
- assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,8);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,12);
  delete f.env.TELEGRAM_CHANNEL_ID; const before=f.calls.length;
  assert.equal((await f.send('/approve 1')).status,503);
  await f.worker.scheduled({scheduledTime:now},f.env); assert.equal(f.calls.length,before);
@@ -102,9 +105,9 @@ test('quota, authorization, account rate-limit and ambiguous failures do not ret
  }
  const f=fixture({modelResponse:()=>{throw Error('network timeout')}});await f.send('/draft');assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,1);
 });
-test('fallback attempts count toward global daily model-call cap',async()=>{
+test('manual fallback is limited per request, not per day',async()=>{
  const f=fixture({modelResponse:()=>Response.json({error:{code:'model_under_maintenance'}},{status:503})});
- for(let i=1;i<=10;i++)await f.send('/draft',{id:i});assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,8);assert.equal(f.publicCalls().length,0);
+ for(let i=1;i<=10;i++)await f.send('/draft',{id:i});assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,20);assert.equal(f.publicCalls().length,0);
 });
 test('no permitted catalog model means no inference call and no public post',async()=>{
  const f=fixture({catalog:[{id:'grok-4.7',type:'chat'}]});await f.send('/draft');
@@ -144,7 +147,7 @@ test('authorized reuse of photo is a separate draft; public caption is bold, no 
  const f=fixture();const extra={forward_origin:{type:'channel',chat:{type:'channel',username:'friendchannel'},message_id:18},photo:[{file_id:'fake_photo_1234567890'}],caption:body};
  await f.send('',{extra});assert.equal(f.db.prepare('select count(*) n from source_examples').get().n,1);
  await f.send('/reuse 1');assert.equal(f.publicCalls().length,0);
- await f.send('/approve 1');const calls=f.publicCalls();assert.equal(calls.length,1);assert.ok(calls[0].url.endsWith('/sendPhoto'));assert.equal(calls[0].payload.caption,signed(body));assert.deepEqual(calls[0].payload.caption_entities.slice(0,-1),[{type:'blockquote',offset:0,length:body.length},{type:'bold',offset:0,length:body.length}]);assert.equal(calls[0].payload.photo,'fake_photo_1234567890');
+ await f.send('/approve 1');const calls=f.publicCalls();assert.equal(calls.length,1);assert.ok(calls[0].url.endsWith('/sendPhoto'));assert.equal(calls[0].payload.caption,signed(body));assert.deepEqual(calls[0].payload.caption_entities.slice(0,-1),[{type:'blockquote',offset:0,length:body.length},{type:'bold',offset:0,length:body.length}]);assert.ok(calls[0].payload.photo instanceof Blob);
 });
 test('unauthorized source submissions and restricted nonpublic forwards are not stored',async()=>{
  const f=fixture();await f.send('@friendchannel',{owner:99});
@@ -160,9 +163,11 @@ test('manual drafts remain approval-first even if autopublish is on',async()=>{
  const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1').run();
  await f.send('/draft');assert.equal(f.publicCalls().length,0);assert.equal(f.db.prepare('select state from posts').get().state,'draft');
 });
-test('auto-enabled daily call cap is 48 including fallback',async()=>{
+test('automatic daily model-call cap does not block explicit manual drafts',async()=>{
  const f=fixture({modelResponse:()=>Response.json({error:{code:'model_under_maintenance'}},{status:503})});f.db.prepare('UPDATE settings SET auto_publish=1').run();
- for(let i=1;i<=55;i++)await f.send('/draft',{id:i});assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,48);
+ for(let i=0;i<48;i++)f.db.prepare('INSERT INTO generation(slot,day,created) VALUES(?,?,?)').run('fallback:cron:old'+i,new Date(now).toISOString().slice(0,10),now);
+ await f.worker.scheduled({scheduledTime:now},f.env);assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,0);
+ await f.send('/draft',{id:500});assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,2);
 });
 test('paused auto mode generates and publishes nothing; existing authorized reuse remains draft',async()=>{
  const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1').run();
@@ -508,4 +513,49 @@ test('one eligible scheduled topic adapts only with comparable performance, with
  assert.ok(prompt.includes('Own-channel analytics: 8 comparable'));
  assert.equal(f.publicCalls().length,0);
  assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,1);
+});
+
+test('owner creates a manual photo draft and only approval publishes the branded preview file',async()=>{
+ const f=fixture({now:photoTime});
+ await f.send('🖼 پۆستی وێنەدار');
+ assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(x=>x.text.includes('🖼 🌿')));
+ await f.send('🖼 🌿 سروشت');
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
+ assert.equal(f.publicCalls().length,0);
+ const p=f.db.prepare("SELECT id,state,photo_file_id,manual_image,photo_branded FROM posts").get();
+ assert.equal(p.manual_image,1);assert.equal(p.photo_branded,1);assert.equal(p.state,'draft');
+ assert.equal(p.photo_file_id,'branded_photo_test_123456');
+ await f.send('/approve '+p.id);
+ assert.equal(f.publicCalls().length,1);
+ assert.equal(f.publicCalls()[0].payload.photo,p.photo_file_id);
+ assert.equal(f.db.prepare('SELECT state FROM image_generation WHERE post_id=?').get(p.id).state,'sent');
+});
+test('manual photo is independent of automatic quota and failed image never leaks a plain text post',async()=>{
+ const capped=fixture({now:photoTime});
+ for(let i=0;i<4;i++)capped.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'sent',?)").run('old-'+i,'2026-12-26',100+i,photoTime-10000);
+ await capped.send('🖼 🌿 سروشت');
+ assert.equal(capped.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
+ assert.equal(capped.calls.filter(c=>c.url.endsWith('/chat/completions')).length,1);
+ const f=fixture({now:photoTime,imageFail:true});await f.send('🖼 🌿 سروشت');await f.send('/approve 1');
+ assert.equal(f.publicCalls().length,0);
+ assert.equal(f.db.prepare('SELECT state FROM posts WHERE id=1').get().state,'rejected');
+});
+
+test('branding failure does not send any unbranded photo; automatic slot can publish original text',async()=>{
+ const f=fixture({now:photoTime,brandFail:true});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ await f.worker.scheduled({scheduledTime:photoTime},f.env);
+ assert.equal(f.publicCalls().length,1);
+ assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
+ assert.equal(f.db.prepare('SELECT state FROM image_generation').get().state,'unused');
+ const m=fixture({brandFail:true});await m.send('',{extra:{photo:[{file_id:'fake_photo_1234567890'}],caption:body}});await m.send('/approve 1');
+ assert.equal(m.publicCalls().length,0);
+ assert.equal(m.db.prepare('SELECT state FROM posts WHERE id=1').get().state,'draft');
+});
+
+test('automatic image opportunities exclude manual image attempts',async()=>{
+ const f=fixture({now:photoTime});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ for(let i=0;i<8;i++)f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'sent',?)").run('manual:'+i,'2026-12-26',100+i,photoTime-10000);
+ await f.worker.scheduled({scheduledTime:photoTime},f.env);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
+ assert.ok(f.publicCalls()[0].url.endsWith('/sendPhoto'));
 });

@@ -47,6 +47,16 @@ class Routes(unittest.IsolatedAsyncioTestCase):
    app=panel.build()
    async with TestClient(TestServer(app)) as c:
     self.assertEqual((await c.get("/api/status")).status,401)
+    self.assertEqual((await c.post("/internal/brand",data=b"")).status,403)
+    import time,io
+    from PIL import Image
+    buf=io.BytesIO();Image.new("RGB",(256,256),(100,130,140)).save(buf,format="PNG");raw=buf.getvalue()
+    stamp=str(int(time.time()*1000))
+    headers={"X-Brand-Time":stamp,"X-Brand-Digest":hashlib.sha256(raw).hexdigest(),"X-Brand-Signature":panel.brand_signature(raw,stamp,"test-secret")}
+    self.assertEqual((await c.post("/internal/brand",data=raw+b"wrong",headers=headers)).status,403)
+    branded=await c.post("/internal/brand",data=raw,headers=headers)
+    self.assertEqual(branded.status,200);self.assertEqual(branded.content_type,"image/jpeg")
+
     self.assertEqual((await c.post("/api/analytics/refresh",json={})).status,401)
     r=await c.post("/login",json={"token":"wrong","password":"A test password 123"});self.assertEqual(r.status,401)
     r=await c.post("/login",json={"token":"test-token","password":"A test password 123"});self.assertEqual(r.status,200)
