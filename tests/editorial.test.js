@@ -12,7 +12,7 @@ const now=dailySlots(Date.UTC(2026,11,25,14))[2];
 const body='لە نێوان باران و خەوندا، دڵ هێواشتر دەبێت.\nهەر ڕۆژێک دەرفەتێکی نوێیە.';
 function fixture(opts={}) {
  const at=opts.now??now;
- const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0008.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0009.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0010.sql',import.meta.url),'utf8'));db.prepare('INSERT INTO learning_target(id,handle) VALUES(1,?)').run('example_group');
+ const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0008.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0009.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0010.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0011.sql',import.meta.url),'utf8'));db.prepare('INSERT INTO learning_target(id,handle) VALUES(1,?)').run('example_group');
  const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake',PANEL_TOKEN_SHA256:'a'.repeat(64)};
  const calls=[]; let index=1;
@@ -80,11 +80,11 @@ test('interrupted sending state cannot send again and scheduled recovery marks u
  assert.equal(f.publicCalls().length,0);
 });
 
-test('uses only live catalog GPT and Claude models; does not need a model secret',async()=>{
- const f=fixture({catalog:[{id:'deepseek-v4.1-flash-1017',type:'chat'},{id:'grok-4.7',type:'chat'},{id:'claude-haiku-5.5',type:'chat'},{id:'gpt-6-luna',type:'chat'},{id:'gpt-impostor',type:'chat'}]});
- for(let i=1;i<=4;i++)await f.send('/draft',{id:i});
+test('all active chat families in live catalogue participate, non-chat and maintenance do not',async()=>{
+ const f=fixture({catalog:[{id:'deepseek-v4.1-flash-1017',type:'chat'},{id:'grok-4.7',type:'chat'},{id:'claude-haiku-5.5',type:'chat'},{id:'gpt-6-luna',type:'chat'},{id:'gemini-4-carbon',type:'chat'},{id:'qwen4-max',type:'chat'},{id:'sunburst-2.5',type:'image'},{id:'veo-3.1',type:'video'},{id:'text-embedding-3-small',type:'embedding'},{id:'glm-5.4',type:'chat',status:'maintenance'},{id:'../bad',type:'chat'}]});
+ for(let i=1;i<=6;i++)await f.send('/draft',{id:i});
  const models=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).map(c=>c.payload.model);
- assert.equal(models.length,4);assert.deepEqual(new Set(models),new Set(['claude-haiku-5.5','gpt-6-luna']));
+ assert.equal(models.length,6);assert.deepEqual(new Set(models),new Set(['deepseek-v4.1-flash-1017','grok-4.7','claude-haiku-5.5','gpt-6-luna','gemini-4-carbon','qwen4-max']));
  assert.equal(f.publicCalls().length,0);
 });
 test('all nine currently documented GPT and Claude model IDs participate in rotation',async()=>{
@@ -105,18 +105,18 @@ test('quota, authorization, account rate-limit and ambiguous failures do not ret
  }
  const f=fixture({modelResponse:()=>{throw Error('network timeout')}});await f.send('/draft');assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,1);
 });
-test('manual fallback is limited per request, not per day',async()=>{
+test('known maintenance is cooled down rather than repeatedly billed',async()=>{
  const f=fixture({modelResponse:()=>Response.json({error:{code:'model_under_maintenance'}},{status:503})});
- for(let i=1;i<=10;i++)await f.send('/draft',{id:i});assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,20);assert.equal(f.publicCalls().length,0);
+ for(let i=1;i<=10;i++)await f.send('/draft',{id:i});assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,9);assert.equal(f.publicCalls().length,0);
 });
 test('no permitted catalog model means no inference call and no public post',async()=>{
- const f=fixture({catalog:[{id:'grok-4.7',type:'chat'}]});await f.send('/draft');
+ const f=fixture({catalog:[{id:'veo-3.1',type:'video'}]});await f.send('/draft');
  assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,0);assert.equal(f.publicCalls().length,0);
 });
-test('if the existing paid plan lapses, fallback is only an eligible free GPT or Claude model',async()=>{
- const f=fixture({catalog:[{id:'gpt-6.2-sol',type:'chat'},{id:'claude-haiku-5.5',type:'chat'},{id:'deepseek-v4.1-flash-1017',type:'chat'}],modelResponse:(p,n)=>n===1?Response.json({error:{code:'upgrade_required'}},{status:403}):Response.json({model:p.model,choices:[{message:{content:body}}]})});
+test('if the existing paid plan lapses, fallback also accepts documented free non-GPT models',async()=>{
+ const f=fixture({catalog:[{id:'gpt-6.2-sol',type:'chat'},{id:'deepseek-v4.1-flash-1017',type:'chat'},{id:'qwen4-max',type:'chat'}],modelResponse:(p,n)=>n===1?Response.json({error:{code:'upgrade_required'}},{status:403}):Response.json({model:p.model,choices:[{message:{content:body}}]})});
  await f.send('/draft',{id:0});const models=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).map(c=>c.payload.model);
- assert.deepEqual(models,['gpt-6.2-sol','claude-haiku-5.5']);
+ assert.deepEqual(models,['gpt-6.2-sol','deepseek-v4.1-flash-1017']);
 });
 test('a provider response reporting a different model cannot create a draft',async()=>{
  const f=fixture({modelResponse:()=>Response.json({model:'grok-4.7',choices:[{message:{content:body}}]})});
@@ -558,4 +558,15 @@ test('automatic image opportunities exclude manual image attempts',async()=>{
  await f.worker.scheduled({scheduledTime:photoTime},f.env);
  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
  assert.ok(f.publicCalls()[0].url.endsWith('/sendPhoto'));
+});
+
+test('reasoning model budget and actual attributed model after invalid final fallback',async()=>{
+ const f=fixture({catalog:[{id:'deepseek-v4-pro',type:'chat',capabilities:['reasoning']},{id:'gemini-3.8-flash',type:'chat',capabilities:[]}],
+  modelResponse:(payload,n)=>n===1?Response.json({model:payload.model,choices:[{message:{reasoning_content:'do not output',content:''}}]}):Response.json({model:payload.model,choices:[{message:{content:body}}]})});
+ await f.send('/draft',{id:0});
+ const calls=f.calls.filter(c=>c.url.endsWith('/chat/completions'));
+ assert.equal(calls.length,2);assert.equal(calls[0].payload.max_tokens,2048);assert.equal(calls[1].payload.max_tokens,300);
+ const p=f.db.prepare('SELECT model_id,body FROM posts').get();assert.equal(p.model_id,'gemini-3.8-flash');assert.equal(p.body,body);
+ const stats=f.db.prepare('SELECT model_id,attempts,valid FROM model_stats ORDER BY model_id').all();
+ assert.deepEqual(stats.map(x=>[x.model_id,x.attempts,x.valid]),[['deepseek-v4-pro',1,0],['gemini-3.8-flash',1,1]]);
 });
