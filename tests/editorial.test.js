@@ -408,10 +408,12 @@ test('authenticated sample action moves tonight’s slot forward once without re
  f.env.PANEL_TOKEN_SHA256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)))].map(x=>x.toString(16).padStart(2,'0')).join('');
  f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
  f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES('old-image','2026-12-25',99,'sent',?)").run(Date.UTC(2026,11,25,16));
+ f.db.prepare('INSERT INTO generation(slot,day,created) VALUES(?,?,?)').run('cron:2026-12-25T19:00','2026-12-25',Date.UTC(2026,11,25,17,5));
  const req=()=>new Request('https://worker.test/panel-api/action',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action:'sample_album'})});
  assert.equal((await (await f.worker.fetch(req(),f.env)).json()).ok,true);
  assert.equal((await (await f.worker.fetch(req(),f.env)).json()).ok,false);
  assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMediaGroup'));
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,0);
  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM generation WHERE slot='cron:2026-12-25T19:00'").get().n,1);
  const stats=await f.worker.fetch(new Request('https://worker.test/panel-api/status',{headers:{Authorization:'Bearer '+token}}),f.env);
  const data=await stats.json();assert.equal(data.images.today_sent,3);assert.equal(data.images.today_attempts,3);
