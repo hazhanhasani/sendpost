@@ -592,3 +592,39 @@ test('authenticated D1 migration snapshot preserves all tables and sequence in a
  f.db.exec('CREATE TABLE future_table (id INTEGER PRIMARY KEY)');
  assert.equal((await f.worker.fetch(req(token),f.env)).status,503);
 });
+
+test('all chat models receive Sorani proofreading rules without additional model calls',async()=>{
+ const f=fixture();await f.send('/draft');
+ const calls=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions'));
+ assert.equal(calls.length,1);
+ const system=calls[0].payload.messages[0].content;
+ assert.match(system,/proofread/i);
+ assert.match(system,/ئیزافە/);
+ assert.match(system,/Persian word order/i);
+ assert.match(system,/کوردیی سۆرانی/);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,1);
+});
+
+test('generated Arabic glyph variants and punctuation normalize before fingerprint and publication',async()=>{
+ const clean='لە نزیک ماڵەکەمان، بۆنی خاکی تەڕ دێت.\nدڵم ئارام دەبێتەوە.';
+ const raw=clean.replaceAll('ک','ك').replaceAll('ی','ي').replace('،',',');
+ const f=fixture({body:raw});await f.send('/draft');await f.send('/approve 1');
+ assert.equal(f.db.prepare('SELECT body FROM posts').get().body,clean);
+ assert.equal(f.publicCalls()[0].payload.text,signed(clean));
+});
+
+test('obvious Persian mixed output cannot publish and uses only existing bounded fallback',async()=>{
+ const mixed='ئەم ڕۆژە خیلی زیبا است.\nمی‌خواهم کنار تو بمانم.';
+ const f=fixture({modelResponse:(p,n)=>Response.json({choices:[{message:{content:n===1?mixed:body}}]})});
+ await f.send('/draft');await f.send('/approve 1');
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,2);
+ assert.equal(f.publicCalls()[0].payload.text,signed(body));
+});
+
+test('model-generated title and analysis labels or repeated lines fail closed',async()=>{
+ for(const invalid of ['دەق: '+body,body+'\n'+body.split('\n')[1]]){
+  const f=fixture({body:invalid});await f.send('/draft');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,0);
+  assert.equal(f.publicCalls().length,0);
+ }
+});
