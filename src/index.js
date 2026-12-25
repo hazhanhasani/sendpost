@@ -1,4 +1,5 @@
 import {coverBase64} from './cover.js';
+import {isDraftTime,nextDraftTime,localDayStart} from './schedule.js';
 const encoder = new TextEncoder();
 const COVER_LIMIT=8*1024*1024;
 const safeAudioId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{8,512}$/.test(v);
@@ -16,7 +17,7 @@ const home='🏠 سەرەکی';
 const menuRows=[['✍️ پۆستی نوێ','🎨 بابەتەکان'],['📋 ڕەشنووسەکان','📊 دۆخ'],['📚 سەرچاوەکان','🎵 مۆسیقا','🖼 وێنە'],['⏯ بڵاوکردنەوەی خۆکار','⏸ وەستاندن','▶️ دەستپێکردنەوە'],['👤 بەڕێوەبەر','ℹ️ ڕێنمایی']];
 const editorRows=[['✍️ پۆستی نوێ','🎨 بابەتەکان'],['📋 ڕەشنووسەکان','📊 دۆخ'],['📚 سەرچاوەکان','🎵 مۆسیقا'],['ℹ️ ڕێنمایی']];
 const keyboard=rows=>({keyboard:rows.map(row=>row.map(text=>({text}))),resize_keyboard:true,is_persistent:true});
-const homeText='🌿 بەخێربێیت بۆ ئاوێنەی ژیان\n\nبە دوگمەکان پۆست دروست بکە، ڕەشنووسەکان ببینە، سەرچاوە زیاد بکە و بڵاوکردنەوە بەڕێوە ببە.\nپۆستی نوێی خۆکار هەر ٣٠ خولەک بڵاودەکرێتەوە.';
+const homeText='🌿 بەخێربێیت بۆ ئاوێنەی ژیان\n\nبە دوگمەکان پۆست دروست بکە، ڕەشنووسەکان ببینە، سەرچاوە زیاد بکە و بڵاوکردنەوە بەڕێوە ببە.\nڕۆژانە تا ٥ پۆست لە کاتە جیاوازەکان، لە ٩ی بەیانی تا ١٢ی شەو.';
 const buttons=(text,rows)=>({text,rows:[...rows,[home]]});
 const states={draft:'ڕەشنووس',sent:'بڵاوکراوە',rejected:'ڕەتکراوە',sending:'لە ناردندایە',uncertain:'ناڕوون'};
 const commandLabels={
@@ -52,6 +53,12 @@ function editorialEntities(text, base=0) {
   offset+=line.length+1;
  }
  return entities;
+}
+const channelSignature='🌿 ئاوێنەی ژیان | @AweneyJiyan';
+function signedPost(body){
+ const text=body+'\n\n'+channelSignature;
+ const entities=[...editorialEntities(body),{type:'text_link',offset:text.length-'@AweneyJiyan'.length,length:'@AweneyJiyan'.length,url:'https://t.me/AweneyJiyan'}];
+ return {text,entities};
 }
 const cleanHandle = input => {
  if(typeof input!=='string')return null;
@@ -136,11 +143,13 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
  }
  async function reserve(e,slot,time){
   const stamp=day(time);
+  const dayStart=localDayStart(time), from='cron:'+new Date(dayStart).toISOString().slice(0,16),to='cron:'+new Date(dayStart+86400000).toISOString().slice(0,16);
   return run(e,`INSERT OR IGNORE INTO generation(slot,day,created)
     SELECT ?,?,? WHERE (SELECT paused FROM settings WHERE id=1)=0
     AND (SELECT COUNT(*) FROM generation WHERE day=?)<(SELECT CASE WHEN auto_publish=1 THEN 48 ELSE 8 END FROM settings WHERE id=1)
+    AND (? NOT LIKE 'cron:%' OR (SELECT COUNT(*) FROM generation WHERE slot>=? AND slot<?)<5)
     AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12
-    AND (SELECT COUNT(*) FROM posts)<5000`,slot,stamp,time,stamp);
+    AND (SELECT COUNT(*) FROM posts)<5000`,slot,stamp,time,stamp,slot,from,to);
  }
  async function eligibleModels(e){
   const res=await fetcher('https://freemodel.in/v1/models',{
@@ -178,11 +187,11 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(data?.model!==undefined&&data.model!==model)return {candidate:null};
   return {candidate:originalCandidate(data?.choices?.[0]?.message?.content)};
  }
- // Eight scheduled image opportunities per Tehran day; no catch-up, manual charges, or retries.
+ // Up to five scheduled image opportunities per Tehran day; no catch-up, manual charges, or retries.
  async function maybeIllustrate(e,slot,id,body,time){
   const stamp=slot.startsWith('cron:')?Date.parse(slot.slice(5)+'Z'):NaN;
   const local=stamp+12600000; // Iran UTC+03:30, no seasonal clock shift
-  if(!Number.isFinite(stamp)||local%10800000!==5400000)return null;
+  if(!isDraftTime(stamp))return null;
   const flags=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
   if(flags?.paused||!flags?.auto_publish||!flags?.auto_image)return null;
   try {
@@ -195,7 +204,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const localDay=day(local);
    const reserved=await run(e,`INSERT OR IGNORE INTO image_generation(slot,local_day,post_id,state,created)
     SELECT ?,?,?,'reserved',? WHERE (SELECT paused=0 AND auto_publish=1 AND auto_image=1 FROM settings WHERE id=1)
-    AND (SELECT COUNT(*) FROM image_generation WHERE local_day=?)<8`,slot,localDay,id,time,localDay);
+    AND (SELECT COUNT(*) FROM image_generation WHERE local_day=?)<5`,slot,localDay,id,time,localDay);
    if(!reserved)return null;
    const scenes=['soft winter forest in the Zagros foothills, morning mist','a solitary wildflower beside rain-washed stone','quiet mountain lake and reflections of warm light','golden late-afternoon hillside with delicate wild grasses','a peaceful Kurdish village garden with distant mountains','an intimate still life of tea, book and raindrops near a window','a starlit blue mountain valley in Kurdistan','an elegant moonlit landscape with swaying grass'];
    const scene=scenes[Math.floor(local/10800000)%scenes.length];
@@ -272,14 +281,15 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    try{audioPayload=await prepareAudio(e,JSON.parse(p.audio_json),p.body);}
    catch{await run(e,"UPDATE posts SET state='draft',updated=? WHERE id=? AND state='sending'",now(),id);return buttons('⚠️ ئامادەکردنی کاوەر سەرکەوتوو نەبوو. هیچ مۆسیقایەک بڵاونەکرایەوە.',approveRows(id));}
   }
+  const signed=signedPost(p.body);
   try {
    const result=picture
-    ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:picture.url,caption:p.body,caption_entities:editorialEntities(p.body)})
+    ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:picture.url,caption:signed.text,caption_entities:signed.entities})
     :audioPayload
     ?await publishAudio(e,audioPayload)
     :p.photo_file_id
-    ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:p.photo_file_id,caption:p.body,caption_entities:editorialEntities(p.body)})
-    :await telegram(e,'sendMessage',{chat_id:e.TELEGRAM_CHANNEL_ID,text:p.body,entities:editorialEntities(p.body),link_preview_options:{is_disabled:true}});
+    ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:p.photo_file_id,caption:signed.text,caption_entities:signed.entities})
+    :await telegram(e,'sendMessage',{chat_id:e.TELEGRAM_CHANNEL_ID,text:signed.text,entities:signed.entities,link_preview_options:{is_disabled:true}});
    if(!Number.isSafeInteger(result?.message_id)||result.message_id<=0)throw Error('ambiguous');
    await run(e,"UPDATE posts SET state='sent',updated=?,message_id=? WHERE id=? AND state='sending'",now(),result.message_id,id);
    if(picture)await run(e,"UPDATE image_generation SET state='sent' WHERE slot=? AND state='generated'",picture.slot).catch(()=>{});
@@ -320,7 +330,8 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
  }
  async function prepareAudio(e,a,caption){
   if(!safeAudioId(a.file)||!['audio/mpeg','audio/mp4','audio/x-m4a'].includes(a.mime)||!Number.isSafeInteger(a.size)||a.size<1||a.size>50*1024*1024)throw Error('invalid_audio');
-  const payload={chat_id:e.TELEGRAM_CHANNEL_ID,audio:a.file,caption,caption_entities:editorialEntities(caption),title:(a.brand_replaced?a.title:a.title+' | ئاوێنەی ژیان').slice(0,128)};
+  const signed=signedPost(caption);
+  const payload={chat_id:e.TELEGRAM_CHANNEL_ID,audio:a.file,caption:signed.text,caption_entities:signed.entities,title:(a.brand_replaced?a.title:a.title+' | ئاوێنەی ژیان').slice(0,128)};
   if(a.performer)payload.performer=a.performer;
   if(a.duration)payload.duration=a.duration;
   if(a.size>COVER_LIMIT)return payload;
@@ -455,15 +466,15 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(message==='❌ لابردنی بەڕێوەبەر'){await run(e,'UPDATE editor_access SET handle=NULL,pending_id=NULL,active_id=NULL WHERE id=1');return 'بەڕێوەبەر لابرا.';}
   if(message===home||message==='/start'||message==='ℹ️ ڕێنمایی')return homeText;
   if(message==='🎨 بابەتەکان')return buttons('بابەتی پۆستەکەت هەڵبژێرە:',[['🌿 سروشت','🌱 ژیان'],['🌙 بیرکردنەوە','📖 کەلتوور']]);
-  if(message==='⏯ بڵاوکردنەوەی خۆکار')return buttons('بڵاوکردنەوەی خۆکار هەر ٣٠ خولەک؛ دۆخەکە هەڵبژێرە:',[['🟢 چالاککردن','⚪ ناچالاککردن']]);
+  if(message==='⏯ بڵاوکردنەوەی خۆکار')return buttons('بڵاوکردنەوەی خۆکار تا ٥ پۆست ڕۆژانە؛ دۆخەکە هەڵبژێرە:',[['🟢 چالاککردن','⚪ ناچالاککردن']]);
   if(message==='🌐 بینینی کەناڵەکان'){
    const sources=await all(e,'SELECT handle FROM sources ORDER BY updated DESC LIMIT 50');
    const handles=sources.map(x=>cleanHandle('@'+x.handle)).filter(Boolean);
    return handles.length?{text:'🌐 کەناڵە هەڵگیراوەکان؛ بە دوگمەی وێب یان تێلەگرام بکەرەوە.',inlineRows:handles.map(sourceLinks)}:'هیچ سەرچاوەیەک هەڵنەگیراوە.';
   }
   if(message==='➕ زیادکردنی سەرچاوە')return 'بەستەری کەناڵی گشتی یان ناونیشانی @ بۆم بنێرە. دەتوانیت نموونەی دەق و وێنەش لە کەناڵەکەوە بنێریت.';
-  if(message==='🖼 وێنە')return buttons('Sunburst 2.5 · هەشت وێنە لە ڕۆژێکدا، ٠٫٠٠١٨ دۆلار بۆ هەر وێنە. وێنە تەنها لە پۆستی خۆکاردا زیاد دەکرێت؛ هیچ ڤیدیۆیەک دروست ناکرێت.',[['🟢 وێنە چالاک','⚪ وێنە ناچالاک']]);
-  if(message==='🟢 وێنە چالاک'||message==='⚪ وێنە ناچالاک'){const enabled=message.startsWith('🟢');await run(e,'UPDATE settings SET auto_image=? WHERE id=1',enabled?1:0);return enabled?'وێنەی خۆکار چالاک کرا؛ هەشت وێنە لە ڕۆژێکدا بە زۆرترین.':'وێنەی خۆکار ناچالاک کرا؛ دەق بەردەوامە.';}
+  if(message==='🖼 وێنە')return buttons('Sunburst 2.5 · پێنج وێنە لە ڕۆژێکدا، ٠٫٠٠١٨ دۆلار بۆ هەر وێنە. وێنە تەنها لە پۆستی خۆکاردا زیاد دەکرێت؛ هیچ ڤیدیۆیەک دروست ناکرێت.',[['🟢 وێنە چالاک','⚪ وێنە ناچالاک']]);
+  if(message==='🟢 وێنە چالاک'||message==='⚪ وێنە ناچالاک'){const enabled=message.startsWith('🟢');await run(e,'UPDATE settings SET auto_image=? WHERE id=1',enabled?1:0);return enabled?'وێنەی خۆکار چالاک کرا؛ پێنج وێنە لە ڕۆژێکدا بە زۆرترین.':'وێنەی خۆکار ناچالاک کرا؛ دەق بەردەوامە.';}
   if(message==='🎵 مۆسیقا')return '🎵 فایلی MP3 یان M4A بۆم بنێرە یان مۆسیقای مۆڵەتدار فۆروارد بکە. ناوی هونەرمەند دەپارێزرێت؛ کاوەر و کپشنی ئاوێنەی ژیان بۆ فایلی تا ٨ مێگابایت ئامادە دەکرێت. پێش بڵاوکردنەوە دوگمەی پشتڕاستکردنەوە هەڵبژێرە.';
   message=normalizeCommand(message);
   const direct=cleanHandle(message);
@@ -497,7 +508,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
    const counts=await all(e,'SELECT state,COUNT(*) AS n FROM posts GROUP BY state');
    let next=null;try{if(e.SCHEDULER)next=await e.SCHEDULER.getByName('editorial-v1').ensure();}catch{}
-   return 'ئاوێنەی ژیان · '+(setting?.paused?'وەستاو':'چالاک')+'\n'+counts.map(r=>(states[r.state]??r.state)+': '+r.n).join('\n')+'\nبڵاوکردنەوەی خۆکار: '+(setting?.auto_publish?'چالاک · ٣٠ خولەک':'ناچالاک')+'\nوێنەی خۆکار: '+(setting?.auto_image?'چالاک · ٨/ڕۆژ':'ناچالاک')+(Number.isFinite(next)?'\nکاتی داهاتوو (UTC): '+new Date(next).toISOString():'');
+   return 'ئاوێنەی ژیان · '+(setting?.paused?'وەستاو':'چالاک')+'\n'+counts.map(r=>(states[r.state]??r.state)+': '+r.n).join('\n')+'\nبڵاوکردنەوەی خۆکار: '+(setting?.auto_publish?'چالاک · ٥/ڕۆژ، ٩–٢٤':'ناچالاک')+'\nوێنەی خۆکار: '+(setting?.auto_image?'چالاک · ٥/ڕۆژ':'ناچالاک')+(Number.isFinite(next)?'\nکاتی داهاتوو (UTC): '+new Date(next).toISOString():'');
   }
   return homeText;
  }
@@ -528,7 +539,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
       COUNT(CASE WHEN state='sent' THEN 1 END) AS total_sent,COALESCE(SUM(cost_microusd),0) AS total_cost_microusd FROM image_generation`,today,today,today);
    const recent=await all(e,'SELECT id,category,state,message_id,created FROM posts ORDER BY id DESC LIMIT 20');
    const editor=await first(e,'SELECT active_id FROM editor_access WHERE id=1');
-   return panelJson({ok:true,settings,counts,sources,examples,images,recent,editor_active:!!editor?.active_id,editor_id:editor?.active_id??null,next_slot:Math.floor(now()/1800000)*1800000+1800000});
+   return panelJson({ok:true,settings,counts,sources,examples,images,recent,editor_active:!!editor?.active_id,editor_id:editor?.active_id??null,next_slot:nextDraftTime(now())});
   }catch{return panelJson({ok:false},503);}
  }
  const ok=()=>new Response('OK',{status:200,headers:{'Cache-Control':'no-store'}});
@@ -569,7 +580,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   async scheduled(event,e){
    if(!configOk(e))return;
    const time=now(), scheduled=event?.scheduledTime;
-   if(!Number.isSafeInteger(scheduled)||scheduled%1800000!==0||scheduled>time||time-scheduled>=1800000)return;
+   if(!isDraftTime(scheduled)||scheduled>time||time-scheduled>=1800000||time>=localDayStart(scheduled)+86400000)return;
    try{
     await run(e,'DELETE FROM updates WHERE created<?',time-172800000);
     await run(e,'DELETE FROM generation WHERE created<?',time-172800000);
@@ -586,3 +597,4 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
  };
 }
 export default createWorker();
+
