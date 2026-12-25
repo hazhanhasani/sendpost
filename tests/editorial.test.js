@@ -628,3 +628,12 @@ test('model-generated title and analysis labels or repeated lines fail closed',a
   assert.equal(f.publicCalls().length,0);
  }
 });
+
+test('Sorani editorial writer receives concrete morphology and syntax guidance from grammar review',async()=>{
+ const f=fixture();await f.send('/draft');
+ const calls=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions'));
+ assert.equal(calls.length,1);
+ const system=calls[0].payload.messages[0].content;
+ for(const fragment of ['ـەکە','ـێک','ـەکان','ـان','ـی','دەنووسم','بنووسم','ـمان','ـتان','ـیان','لەگەڵ','بۆچی'])assert.ok(system.includes(fragment),fragment);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,1);
+});
