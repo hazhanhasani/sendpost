@@ -66,9 +66,9 @@ test('pause prevents generation and approval, resume allows rejection',async()=>
 test('unsafe model output rejected',async()=>{
  const f=fixture({body:'<b>کوردی</b> https://example.org'}); await f.send('/draft'); assert.equal(f.db.prepare('select count(*) n from posts').get().n,0);
 });
-test('daily generation limit and missing configuration fail closed',async()=>{
+test('manual generation has no daily cap and missing configuration fails closed',async()=>{
  const f=fixture(); await Promise.all(Array.from({length:12},(_,i)=>f.send('/draft',{id:i+100})));
- assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,8);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,12);
  delete f.env.TELEGRAM_CHANNEL_ID; const before=f.calls.length;
  assert.equal((await f.send('/approve 1')).status,503);
  await f.worker.scheduled({scheduledTime:now},f.env); assert.equal(f.calls.length,before);
@@ -105,9 +105,9 @@ test('quota, authorization, account rate-limit and ambiguous failures do not ret
  }
  const f=fixture({modelResponse:()=>{throw Error('network timeout')}});await f.send('/draft');assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,1);
 });
-test('fallback attempts count toward global daily model-call cap',async()=>{
+test('manual fallback is limited per request, not per day',async()=>{
  const f=fixture({modelResponse:()=>Response.json({error:{code:'model_under_maintenance'}},{status:503})});
- for(let i=1;i<=10;i++)await f.send('/draft',{id:i});assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,8);assert.equal(f.publicCalls().length,0);
+ for(let i=1;i<=10;i++)await f.send('/draft',{id:i});assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,20);assert.equal(f.publicCalls().length,0);
 });
 test('no permitted catalog model means no inference call and no public post',async()=>{
  const f=fixture({catalog:[{id:'grok-4.7',type:'chat'}]});await f.send('/draft');
@@ -163,9 +163,11 @@ test('manual drafts remain approval-first even if autopublish is on',async()=>{
  const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1').run();
  await f.send('/draft');assert.equal(f.publicCalls().length,0);assert.equal(f.db.prepare('select state from posts').get().state,'draft');
 });
-test('auto-enabled daily call cap is 48 including fallback',async()=>{
+test('automatic daily model-call cap does not block explicit manual drafts',async()=>{
  const f=fixture({modelResponse:()=>Response.json({error:{code:'model_under_maintenance'}},{status:503})});f.db.prepare('UPDATE settings SET auto_publish=1').run();
- for(let i=1;i<=55;i++)await f.send('/draft',{id:i});assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,48);
+ for(let i=0;i<48;i++)f.db.prepare('INSERT INTO generation(slot,day,created) VALUES(?,?,?)').run('fallback:cron:old'+i,new Date(now).toISOString().slice(0,10),now);
+ await f.worker.scheduled({scheduledTime:now},f.env);assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,0);
+ await f.send('/draft',{id:500});assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,2);
 });
 test('paused auto mode generates and publishes nothing; existing authorized reuse remains draft',async()=>{
  const f=fixture();f.db.prepare('UPDATE settings SET auto_publish=1').run();
@@ -528,12 +530,12 @@ test('owner creates a manual photo draft and only approval publishes the branded
  assert.equal(f.publicCalls()[0].payload.photo,p.photo_file_id);
  assert.equal(f.db.prepare('SELECT state FROM image_generation WHERE post_id=?').get(p.id).state,'sent');
 });
-test('manual photo shares four-image budget and a failed image cannot leak a plain text post',async()=>{
+test('manual photo is independent of automatic quota and failed image never leaks a plain text post',async()=>{
  const capped=fixture({now:photoTime});
  for(let i=0;i<4;i++)capped.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'sent',?)").run('old-'+i,'2026-12-26',100+i,photoTime-10000);
  await capped.send('🖼 🌿 سروشت');
- assert.equal(capped.calls.filter(c=>c.url.endsWith('/images/generations')).length,0);
- assert.equal(capped.calls.filter(c=>c.url.endsWith('/chat/completions')).length,0);
+ assert.equal(capped.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
+ assert.equal(capped.calls.filter(c=>c.url.endsWith('/chat/completions')).length,1);
  const f=fixture({now:photoTime,imageFail:true});await f.send('🖼 🌿 سروشت');await f.send('/approve 1');
  assert.equal(f.publicCalls().length,0);
  assert.equal(f.db.prepare('SELECT state FROM posts WHERE id=1').get().state,'rejected');
@@ -548,4 +550,12 @@ test('branding failure does not send any unbranded photo; automatic slot can pub
  const m=fixture({brandFail:true});await m.send('',{extra:{photo:[{file_id:'fake_photo_1234567890'}],caption:body}});await m.send('/approve 1');
  assert.equal(m.publicCalls().length,0);
  assert.equal(m.db.prepare('SELECT state FROM posts WHERE id=1').get().state,'draft');
+});
+
+test('automatic image opportunities exclude manual image attempts',async()=>{
+ const f=fixture({now:photoTime});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ for(let i=0;i<8;i++)f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'sent',?)").run('manual:'+i,'2026-12-26',100+i,photoTime-10000);
+ await f.worker.scheduled({scheduledTime:photoTime},f.env);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
+ assert.ok(f.publicCalls()[0].url.endsWith('/sendPhoto'));
 });

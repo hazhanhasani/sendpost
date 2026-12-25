@@ -387,14 +387,14 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   } catch { /* Never retry an ambiguous send; no raw error logging. */ }
  }
  async function reserve(e,slot,time){
-  const stamp=day(time);
+  const stamp=day(time),manual=slot.startsWith('manual:')||slot.startsWith('fallback:manual:');
   const dayStart=localDayStart(time), from='cron:'+new Date(dayStart).toISOString().slice(0,16),to='cron:'+new Date(dayStart+86400000).toISOString().slice(0,16);
   return run(e,`INSERT OR IGNORE INTO generation(slot,day,created)
     SELECT ?,?,? WHERE (SELECT paused FROM settings WHERE id=1)=0
-    AND (SELECT COUNT(*) FROM generation WHERE day=? AND slot NOT LIKE 'vejin:%' AND slot NOT LIKE 'music:%')<(SELECT CASE WHEN auto_publish=1 THEN 48 ELSE 8 END FROM settings WHERE id=1)
+    AND (?=1 OR (SELECT COUNT(*) FROM generation WHERE day=? AND slot NOT LIKE 'vejin:%' AND slot NOT LIKE 'music:%' AND slot NOT LIKE 'manual:%' AND slot NOT LIKE 'fallback:manual:%')<(SELECT CASE WHEN auto_publish=1 THEN 48 ELSE 8 END FROM settings WHERE id=1))
     AND (? NOT LIKE 'cron:%' OR (SELECT COUNT(*) FROM generation WHERE slot>=? AND slot<?)<10)
     AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12
-    AND (SELECT COUNT(*) FROM posts)<5000`,slot,stamp,time,stamp,slot,from,to);
+    AND (SELECT COUNT(*) FROM posts)<5000`,slot,stamp,time,manual?1:0,stamp,slot,from,to);
  }
  async function eligibleModels(e){
   const res=await fetcher('https://freemodel.in/v1/models',{
@@ -485,7 +485,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   return data.result;
  }
 
- // Four shared single-image opportunities per Tehran day; no catch-up or automatic retries.
+ // Four automatic image attempts per Tehran day; explicit manual attempts are separate.
  async function maybeIllustrate(e,slot,id,body,time,category,manual=false){
   const stamp=manual?time:slot.startsWith('cron:')?Date.parse(slot.slice(5)+'Z'):NaN;
   const local=stamp+12600000; // Iran UTC+03:30, no seasonal clock shift
@@ -503,7 +503,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const localDay=day(local);
    const reserved=await run(e,`INSERT OR IGNORE INTO image_generation(slot,local_day,post_id,state,created)
     SELECT ?,?,?,'reserved',? WHERE (SELECT paused=0 AND (?=1 OR (auto_publish=1 AND auto_image=1)) FROM settings WHERE id=1)
-    AND (SELECT COALESCE(SUM(CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END),0) FROM image_generation WHERE local_day=?)<4`,slot,localDay,id,time,manual?1:0,localDay);
+    AND (?=1 OR (SELECT COALESCE(SUM(CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END),0) FROM image_generation WHERE local_day=? AND slot NOT LIKE 'manual:%')<4)`,slot,localDay,id,time,manual?1:0,manual?1:0,localDay);
    if(!reserved)return null;
    const scene=themeScenes[category]??themeScenes.nature;
    const prompt='Original evocative editorial photograph for a Kurdish Sorani poetry channel, '+scene+'. Vary viewpoint, setting and composition according to the subject. Complement the mood of this ORIGINAL caption (not text to print): '+body+'. Photorealistic candid everyday photography, believable natural available light, realistic skin texture and anatomy if people appear, authentic clothing and landscapes, naturally imperfect camera framing and subtle color grading. No artificial plastic skin, exaggerated bokeh, over-saturation, stylized illustration or studio-glamour retouching. Culturally respectful and original. No visible lettering, logos, signatures, watermarks or copyrighted characters. No imitation of any named artist. Square composition.';
@@ -529,8 +529,6 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
 
  async function generate(e,slot,category,time,automatic=false,manualPhoto=false) {
   if(manualPhoto){
-   const n=await first(e,"SELECT COALESCE(SUM(CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END),0) n FROM image_generation WHERE local_day=?",day(time+12600000));
-   if(n.n>=4)return 'سنووری چوار وێنەی ئەمڕۆ تەواو بوو؛ هیچ خەرجێکی نوێ ناکرێت.';
    if(!await brandReady(e))return 'نیشانی وێنە بەردەست نییە؛ هیچ وێنەیەک دروست نەکرا.';
   }
   if(!await reserve(e,slot,time))return 'سنووری ڕۆژانە/ڕیز پڕە، یان وەستاندراوە.';
@@ -830,8 +828,8 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    return handles.length?{text:'🌐 کەناڵە هەڵگیراوەکان؛ بە دوگمەی وێب یان تێلەگرام بکەرەوە.',inlineRows:handles.map(sourceLinks)}:'هیچ سەرچاوەیەک هەڵنەگیراوە.';
   }
   if(message==='➕ زیادکردنی سەرچاوە')return 'بەستەری کەناڵی گشتی یان ناونیشانی @ بۆم بنێرە. دەتوانیت نموونەی دەق و وێنەش لە کەناڵەکەوە بنێریت.';
-  if(message==='🖼 وێنە')return buttons('Sunburst 2.5 · چوار وێنەی تاک ڕۆژانە بە گشتی (دەستی و خۆکار)، ٠٫٠٠١٨ دۆلار بۆ هەر وێنە. نیشانی بچووک و کپشنی کوردی.',[[manualPhotoLabel],['🟢 وێنە چالاک','⚪ وێنە ناچالاک']]);
-  if(message===manualPhotoLabel)return buttons('بابەتی وێنە و کپشنی نوێ هەڵبژێرە. هەر هەڵبژاردنێک تا ٠٫٠٠١٨ دۆلار لە سنووری چوار وێنەی ڕۆژانە بەکار دەهێنێت؛ پێش بڵاوکردنەوە پەسەند بکە.',topicRows.map(row=>row.map(photoTopicLabel)));
+  if(message==='🖼 وێنە')return buttons('Sunburst 2.5 · چوار وێنەی خۆکار ڕۆژانە؛ وێنەی دەستی بێ سنووری ڕۆژانە، تا ٠٫٠٠١٨ دۆلار بۆ هەر وێنە. نیشانی بچووک و کپشنی کوردی.',[[manualPhotoLabel],['🟢 وێنە چالاک','⚪ وێنە ناچالاک']]);
+  if(message===manualPhotoLabel)return buttons('بابەتی وێنە و کپشنی نوێ هەڵبژێرە. هەر هەڵبژاردنێک تا ٠٫٠٠١٨ دۆلارە؛ بەشی دەستی سنووری ڕۆژانەی وێنەی خۆکار کەم ناکات؛ پێش بڵاوکردنەوە پەسەند بکە.',topicRows.map(row=>row.map(photoTopicLabel)));
   if(message==='🟢 وێنە چالاک'||message==='⚪ وێنە ناچالاک'){const enabled=message.startsWith('🟢');await run(e,'UPDATE settings SET auto_image=? WHERE id=1',enabled?1:0);return enabled?'وێنەی خۆکار چالاک کرا؛ چوار وێنەی تاک ڕۆژانە بە زۆرترین.':'وێنەی خۆکار ناچالاک کرا؛ دەق بەردەوامە.';}
   if(message==='🎵 مۆسیقا')return '🎵 فایلی MP3 یان M4A بۆم بنێرە یان مۆسیقای مۆڵەتدار فۆروارد بکە. ناوی هونەرمەند دەپارێزرێت؛ کاوەر و کپشنی ئاوێنەی ژیان بۆ فایلی تا ٨ مێگابایت ئامادە دەکرێت. پێش بڵاوکردنەوە دوگمەی پشتڕاستکردنەوە هەڵبژێرە.';
   message=normalizeCommand(message);
@@ -905,9 +903,11 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const examples=(await first(e,'SELECT COUNT(*) AS n FROM source_examples')).n;
    const today=day(now()+12600000);
    const images=await first(e,`SELECT COALESCE(SUM(CASE WHEN local_day=? THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS today_attempts,
+      COALESCE(SUM(CASE WHEN local_day=? AND slot LIKE 'manual:%' THEN 1 ELSE 0 END),0) AS today_manual_attempts,
+      COALESCE(SUM(CASE WHEN local_day=? AND slot NOT LIKE 'manual:%' THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS today_auto_attempts,
       COALESCE(SUM(CASE WHEN local_day=? AND state='sent' THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS today_sent,
       COALESCE(SUM(CASE WHEN local_day=? THEN COALESCE(cost_microusd,0) ELSE 0 END),0) AS today_cost_microusd,
-      COALESCE(SUM(CASE WHEN state='sent' THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS total_sent,COALESCE(SUM(cost_microusd),0) AS total_cost_microusd FROM image_generation`,today,today,today);
+      COALESCE(SUM(CASE WHEN state='sent' THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS total_sent,COALESCE(SUM(cost_microusd),0) AS total_cost_microusd FROM image_generation`,today,today,today,today,today);
    const recent=await all(e,'SELECT id,category,state,message_id,created FROM posts ORDER BY id DESC LIMIT 20');
    const analytics=await performanceSummary(e,now());
    const learning={enabled:!!await first(e,'SELECT id FROM learning_group WHERE id=1'),samples:(await learningSummary(e,now())).n};
