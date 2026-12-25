@@ -13,7 +13,7 @@ const body='لە نێوان باران و خەوندا، دڵ هێواشتر د�
 function fixture(opts={}) {
  const at=opts.now??now;
  const db=new DatabaseSync(':memory:'); db.exec(sql); db.exec(readFileSync(new URL('../migrations/0002.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0003.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0004.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0005.sql',import.meta.url),'utf8')); db.exec(readFileSync(new URL('../migrations/0006.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0007.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0008.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0009.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0010.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0011.sql',import.meta.url),'utf8'));db.prepare('INSERT INTO learning_target(id,handle) VALUES(1,?)').run('example_group');
- const DB={prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
+ const DB={async batch(statements){db.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.all());db.exec('COMMIT');return result;}catch(err){db.exec('ROLLBACK');throw err;}},prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake',PANEL_TOKEN_SHA256:'a'.repeat(64)};
  const calls=[]; let index=1;
  const worker=createWorker({now:()=>at,fetcher:async(url,req)=>{
@@ -569,4 +569,26 @@ test('reasoning model budget and actual attributed model after invalid final fal
  const p=f.db.prepare('SELECT model_id,body FROM posts').get();assert.equal(p.model_id,'gemini-3.8-flash');assert.equal(p.body,body);
  const stats=f.db.prepare('SELECT model_id,attempts,valid FROM model_stats ORDER BY model_id').all();
  assert.deepEqual(stats.map(x=>[x.model_id,x.attempts,x.valid]),[['deepseek-v4-pro',1,0],['gemini-3.8-flash',1,1]]);
+});
+
+test('authenticated D1 migration snapshot preserves all tables and sequence in a consistent batch without secrets',async()=>{
+ const f=fixture();const token='snapshot-secret-token_abcdefghijklmnopqrstuvwxyz';
+ f.env.PANEL_TOKEN_SHA256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),n=>n.toString(16).padStart(2,'0')).join('');
+ await f.send('/draft');await f.send('/approve 1');
+ const req=(auth)=>new Request('https://worker.test/panel-api/db-snapshot',{headers:{Authorization:'Bearer '+auth}});
+ assert.equal((await f.worker.fetch(req('no'),f.env)).status,403);
+ const result=await f.worker.fetch(req(token),f.env);assert.equal(result.status,200);
+ const raw=await result.text(),v=JSON.parse(raw);
+ assert.equal(v.schema_rev,'0011');
+ assert.equal(Object.keys(v.tables).length,16);
+ assert.equal(v.tables.posts.rows[0].state,'sent');
+ assert.equal(v.tables.posts.rows[0].message_id,123);
+ assert.ok(v.sequences.some(x=>x.name==='posts'&&x.seq>=1));
+ assert.ok(v.tables.updates.rows.length>=2);
+ assert.ok(!raw.includes(f.env.TELEGRAM_BOT_TOKEN));
+ assert.ok(!raw.includes(f.env.FREEMODEL_API_KEY+'secret'));
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))),n=>n.toString(16).padStart(2,'0')).join('');
+ assert.equal(result.headers.get('X-SendPost-Snapshot-SHA256'),digest);
+ f.db.exec('CREATE TABLE future_table (id INTEGER PRIMARY KEY)');
+ assert.equal((await f.worker.fetch(req(token),f.env)).status,503);
 });

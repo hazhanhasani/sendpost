@@ -1,5 +1,6 @@
 import os, re, secrets, hashlib, hmac, json, time, asyncio, io
 from pathlib import Path
+import sqlite3, tempfile
 
 ACTIONS={"pause","resume","auto_on","auto_off","image_on","image_off"}
 D=Path(os.environ.get("DATA_DIR","/data"))
@@ -48,6 +49,216 @@ def brand_signature_digest(digest,stamp,token):
 def brand_signature(raw,stamp,token):
  return brand_signature_digest(hashlib.sha256(raw).hexdigest(),stamp,token)
 
+REPLICA_TABLES=('settings', 'posts', 'updates', 'generation', 'sources', 'source_examples', 'image_generation', 'editor_access', 'audio_repairs', 'learning_target', 'learning_control', 'learning_group', 'learning_consent', 'learning_sample', 'post_metrics', 'model_stats')
+REPLICA_SCHEMA=r'''
+CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL DEFAULT 0, auto_publish INTEGER NOT NULL DEFAULT 0 CHECK(auto_publish IN (0,1)), auto_image INTEGER NOT NULL DEFAULT 0 CHECK(auto_image IN (0,1)));
+CREATE TABLE posts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ body TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE,
+ category TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('draft','sending','sent','rejected','uncertain')),
+ created INTEGER NOT NULL, updated INTEGER NOT NULL, message_id INTEGER
+, photo_file_id TEXT, audio_json TEXT, audio_scheduled INTEGER NOT NULL DEFAULT 0 CHECK(audio_scheduled IN (0,1)), manual_image INTEGER NOT NULL DEFAULT 0 CHECK(manual_image IN (0,1)), photo_branded INTEGER NOT NULL DEFAULT 0 CHECK(photo_branded IN (0,1)), model_id TEXT);
+CREATE TABLE updates (id INTEGER PRIMARY KEY, created INTEGER NOT NULL);
+CREATE TABLE generation (slot TEXT PRIMARY KEY, day TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE sources (
+ handle TEXT PRIMARY KEY, created INTEGER NOT NULL, updated INTEGER NOT NULL
+);
+CREATE TABLE source_examples (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ handle TEXT NOT NULL REFERENCES sources(handle),
+ original_message_id INTEGER NOT NULL,
+ body TEXT NOT NULL,
+ photo_file_id TEXT,
+ created INTEGER NOT NULL,
+ UNIQUE(handle,original_message_id)
+);
+CREATE TABLE image_generation (
+ slot TEXT PRIMARY KEY, local_day TEXT NOT NULL, post_id INTEGER NOT NULL UNIQUE,
+ state TEXT NOT NULL CHECK(state IN ('reserved','generated','sent','failed','uncertain','unused')),
+ created INTEGER NOT NULL, cost_microusd INTEGER
+);
+CREATE TABLE editor_access (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ handle TEXT,
+ pending_id TEXT,
+ active_id TEXT
+);
+CREATE TABLE audio_repairs (
+ post_id INTEGER PRIMARY KEY,
+ body TEXT NOT NULL,
+ audio_json TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('pending','sending','done','uncertain')),
+ updated INTEGER NOT NULL
+);
+CREATE TABLE learning_target (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ handle TEXT NOT NULL
+);
+CREATE TABLE learning_control (
+ id INTEGER PRIMARY KEY,
+ created INTEGER NOT NULL
+);
+CREATE TABLE learning_group (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ chat_id TEXT NOT NULL UNIQUE,
+ enabled_at INTEGER NOT NULL
+);
+CREATE TABLE learning_consent (
+ chat_id TEXT NOT NULL,
+ contributor TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('pending','active')),
+ expires INTEGER NOT NULL,
+ last_message_id INTEGER NOT NULL,
+ PRIMARY KEY(chat_id,contributor),
+ FOREIGN KEY(chat_id) REFERENCES learning_group(chat_id) ON DELETE CASCADE
+);
+CREATE TABLE learning_sample (
+ chat_id TEXT NOT NULL,
+ contributor TEXT NOT NULL,
+ sample_key TEXT NOT NULL,
+ created INTEGER NOT NULL,
+ lines INTEGER NOT NULL CHECK(lines BETWEEN 2 AND 5),
+ chars INTEGER NOT NULL CHECK(chars BETWEEN 30 AND 400),
+ emojis INTEGER NOT NULL CHECK(emojis BETWEEN 0 AND 5),
+ formatted INTEGER NOT NULL CHECK(formatted IN (0,1)),
+ photo INTEGER NOT NULL CHECK(photo IN (0,1)),
+ PRIMARY KEY(chat_id,sample_key),
+ FOREIGN KEY(chat_id,contributor) REFERENCES learning_consent(chat_id,contributor) ON DELETE CASCADE
+);
+CREATE TABLE post_metrics (
+ post_id INTEGER NOT NULL,
+ horizon TEXT NOT NULL CHECK(horizon IN ('latest','24h')),
+ posted_at INTEGER NOT NULL,
+ observed_at INTEGER NOT NULL,
+ views INTEGER NOT NULL CHECK(views>=0),
+ reactions INTEGER CHECK(reactions>=0),
+ forwards INTEGER CHECK(forwards>=0),
+ kind TEXT NOT NULL CHECK(kind IN ('text','photo','music')),
+ PRIMARY KEY(post_id,horizon),
+ FOREIGN KEY(post_id) REFERENCES posts(id) ON DELETE CASCADE
+);
+CREATE TABLE model_stats (
+ model_id TEXT PRIMARY KEY,
+ attempts INTEGER NOT NULL DEFAULT 0,
+ valid INTEGER NOT NULL DEFAULT 0,
+ failed INTEGER NOT NULL DEFAULT 0,
+ last_attempt INTEGER NOT NULL DEFAULT 0,
+ last_latency_ms INTEGER NOT NULL DEFAULT 0,
+ last_state TEXT NOT NULL DEFAULT 'new',
+ cooldown_until INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX generation_created ON generation(created);
+CREATE INDEX generation_day ON generation(day);
+CREATE INDEX image_generation_day ON image_generation(local_day);
+CREATE INDEX learning_consent_expiry ON learning_consent(expires);
+CREATE INDEX learning_sample_contributor ON learning_sample(chat_id,contributor,created);
+CREATE INDEX post_metrics_horizon_date ON post_metrics(horizon,posted_at);
+CREATE INDEX posts_audio_schedule ON posts(audio_scheduled,state,id);
+CREATE INDEX posts_state_id ON posts(state,id);
+CREATE INDEX source_examples_handle_id ON source_examples(handle,id);
+CREATE INDEX updates_created ON updates(created);
+'''
+
+REPLICA_REV="0011"
+REPLICA_MAX_BYTES=12*1024*1024
+REPLICA_MAX_ROWS=30000
+
+def _file_digest(path):
+ with path.open("rb") as f:
+  digest=hashlib.sha256()
+  for part in iter(lambda:f.read(65536),b""):digest.update(part)
+  return digest.hexdigest()
+
+def _read_replica_meta(directory):
+ try:
+  meta=json.loads((directory/"replica-meta.json").read_text())
+  return meta if isinstance(meta,dict) else None
+ except (OSError,ValueError):return None
+
+def _atomic_replica_meta(directory,metadata):
+ fd,tmp=tempfile.mkstemp(prefix=".replica-meta-",dir=directory)
+ try:
+  with os.fdopen(fd,"w") as f:json.dump(metadata,f,separators=(",",":"));f.flush();os.fsync(f.fileno())
+  os.replace(tmp,directory/"replica-meta.json")
+ finally:
+  Path(tmp).unlink(missing_ok=True)
+
+def _fsync_dir(directory):
+ fd=os.open(directory,os.O_RDONLY)
+ try:os.fsync(fd)
+ finally:os.close(fd)
+
+def install_replica(raw,digest,directory):
+ """Verify an authenticated snapshot, atomically replace a private read-only SQLite replica."""
+ if not isinstance(raw,bytes) or not 0<len(raw)<=REPLICA_MAX_BYTES or not isinstance(digest,str) or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(),digest):raise ValueError("snapshot checksum")
+ payload=json.loads(raw)
+ if not isinstance(payload,dict) or payload.get("ok") is not True or payload.get("schema_rev")!=REPLICA_REV:raise ValueError("schema revision")
+ tables=payload.get("tables");seq=payload.get("sequences");stamp=payload.get("snapshot_at")
+ if not isinstance(tables,dict) or set(tables)!=set(REPLICA_TABLES) or not isinstance(seq,list) or type(stamp) is not int or not 0<stamp<=int(time.time()*1000)+120000:raise ValueError("snapshot fields")
+ counts={};total=0
+ for name in REPLICA_TABLES:
+  t=tables[name]
+  if not isinstance(t,dict) or not isinstance(t.get("columns"),list) or not isinstance(t.get("rows"),list):raise ValueError("table shape")
+  total+=len(t["rows"]);counts[name]=len(t["rows"])
+ if total>REPLICA_MAX_ROWS or type(payload.get("row_count")) is not int or payload["row_count"]!=total:raise ValueError("snapshot count")
+ seqmap={}
+ for item in seq:
+  if not isinstance(item,dict) or set(item)!={"name","seq"} or item["name"] not in ("posts","source_examples") or item["name"] in seqmap or type(item["seq"]) is not int or item["seq"]<0:raise ValueError("sequence")
+  seqmap[item["name"]]=item["seq"]
+ content_hash=hashlib.sha256(json.dumps({"tables":tables,"sequences":seq},sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+ current=directory/"replica.sqlite3";old_meta=_read_replica_meta(directory)
+ metadata={"schema_rev":REPLICA_REV,"snapshot_at":stamp,"row_count":total,"table_counts":counts,"snapshot_sha256":digest,"data_sha256":content_hash,"last_pull_at":int(time.time()*1000)}
+ # Skip identical data only if file bytes still match the previously verified replica.
+ if old_meta and old_meta.get("data_sha256")==content_hash and old_meta.get("schema_rev")==REPLICA_REV and current.is_file() and _file_digest(current)==old_meta.get("sqlite_sha256"):
+  metadata["sqlite_sha256"]=old_meta["sqlite_sha256"]
+  _atomic_replica_meta(directory,metadata);return metadata
+ fd,tmpname=tempfile.mkstemp(prefix=".replica-",suffix=".sqlite3",dir=directory);os.close(fd)
+ tmp=Path(tmpname);db=None
+ try:
+  db=sqlite3.connect(tmp)
+  db.execute("PRAGMA foreign_keys=ON")
+  db.execute("PRAGMA synchronous=FULL")
+  db.executescript(REPLICA_SCHEMA)
+  db.execute("BEGIN IMMEDIATE")
+  for name in REPLICA_TABLES:
+   cols=[r[1] for r in db.execute('PRAGMA table_info("'+name+'")')]
+   t=tables[name]
+   if cols!=t["columns"]:raise ValueError("column mismatch")
+   values=[]
+   for row in t["rows"]:
+    if not isinstance(row,dict) or set(row)!=set(cols) or any(v is not None and type(v) not in (str,int,float) for v in row.values()):raise ValueError("row shape")
+    values.append(tuple(row[c] for c in cols))
+   if values:
+    db.executemany('INSERT INTO "'+name+'" ('+','.join('"'+c+'"' for c in cols)+') VALUES ('+','.join('?' for _ in cols)+')',values)
+  for name in ("posts","source_examples"):
+   maximum=db.execute('SELECT COALESCE(MAX(id),0) FROM "'+name+'"').fetchone()[0]
+   if maximum>seqmap.get(name,0):raise ValueError("sequence behind primary key")
+  db.execute("DELETE FROM sqlite_sequence")
+  db.executemany("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)",seqmap.items())
+  if db.execute("SELECT COUNT(*) FROM settings WHERE id=1").fetchone()[0]!=1:raise ValueError("missing settings")
+  db.commit()
+  for name,count in counts.items():
+   if db.execute('SELECT COUNT(*) FROM "'+name+'"').fetchone()[0]!=count:raise ValueError("replica count mismatch")
+  if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok" or db.execute("PRAGMA foreign_key_check").fetchone() is not None:raise ValueError("sqlite integrity")
+  db.close();db=None
+  with tmp.open("rb") as f:os.fsync(f.fileno())
+  os.chmod(tmp,0o400)
+  metadata["sqlite_sha256"]=_file_digest(tmp)
+  if current.is_file() and old_meta and _file_digest(current)==old_meta.get("sqlite_sha256"):
+   # A same-filesystem hardlink preserves the prior known file before replacement.
+   prior_tmp=directory/(".replica-prior-"+secrets.token_hex(8))
+   try:os.link(current,prior_tmp);os.replace(prior_tmp,directory/"replica.previous.sqlite3")
+   finally:prior_tmp.unlink(missing_ok=True)
+  os.replace(tmp,current);_fsync_dir(directory)
+  _atomic_replica_meta(directory,metadata);_fsync_dir(directory)
+  return metadata
+ finally:
+  if db is not None:db.close()
+  tmp.unlink(missing_ok=True)
+
+def replica_interval(rows):
+ return 300 if rows<=2000 else 900 if rows<=10000 else 1800
+
 def message_metrics(messages,allowed):
  """Extract only counts/time for known own-channel posts. Never access text or media."""
  rows=[]
@@ -77,7 +288,7 @@ def build():
  from telethon import TelegramClient
  from telethon.errors import SessionPasswordNeededError
  import qrcode
- sessions={}; failure=[]; tg={"status":"disconnected","client":None,"qr":None,"task":None}; tg_lock=asyncio.Lock(); analytics={"status":"waiting","last":None,"task":None,"attempt":0}; brand_gate=asyncio.Lock()
+ sessions={}; failure=[]; tg={"status":"disconnected","client":None,"qr":None,"task":None}; tg_lock=asyncio.Lock(); analytics={"status":"waiting","last":None,"task":None,"attempt":0}; brand_gate=asyncio.Lock(); replica_gate=asyncio.Lock();replica={"status":"waiting","meta":_read_replica_meta(D),"task":None,"attempt":0}
  def valid(req):
   sid=req.cookies.get(COOKIE,"")
   s=sessions.get(sid)
@@ -172,7 +383,7 @@ def build():
      return data
   except Exception:raise web.HTTPBadGateway(text="ارتباط با ورکر برقرار نیست.")
  async def status(req):
-  auth(req); data=public_status(await worker("/status"));data["collector"]={"status":analytics["status"],"last":analytics["last"]};return web.json_response(data)
+  auth(req); data=public_status(await worker("/status"));data["collector"]={"status":analytics["status"],"last":analytics["last"]};data["replica"]=replica_status();return web.json_response(data)
  async def action(req):
   s=auth(req);csrf(req,s);d=await body(req)
   if d.get("action") not in ACTIONS:raise web.HTTPBadRequest()
@@ -304,6 +515,37 @@ def build():
   s=auth(req);csrf(req,s)
   await collect_performance()
   return web.json_response({"ok":True,"status":analytics["status"],"last":analytics["last"]})
+ def replica_status():
+  m=replica["meta"] or {}
+  return {"status":replica["status"],"snapshot_at":m.get("snapshot_at"),"last_pull_at":m.get("last_pull_at"),"rows":m.get("row_count",0),
+          "tables":len(m.get("table_counts",{})),"interval_seconds":replica_interval(m.get("row_count",0)),"schema_rev":m.get("schema_rev"),"read_only":True}
+ async def sync_replica():
+  if replica_gate.locked():return
+  async with replica_gate:
+   if replica["attempt"] and time.monotonic()-replica["attempt"]<60:return
+   replica.update(status="checking",attempt=time.monotonic())
+   try:
+    async with ClientSession(timeout=ClientTimeout(total=45),headers={"Authorization":"Bearer "+os.environ["PANEL_TOKEN"]}) as cs:
+     async with cs.request("GET",WORKER+"/db-snapshot",allow_redirects=False) as r:
+      if r.status!=200:raise ValueError("snapshot unavailable")
+      digest=r.headers.get("X-SendPost-Snapshot-SHA256","")
+      if not re.fullmatch(r"[a-f0-9]{64}",digest):raise ValueError("missing checksum")
+      chunks=[];size=0
+      async for chunk in r.content.iter_chunked(65536):
+       size+=len(chunk)
+       if size>REPLICA_MAX_BYTES:raise ValueError("snapshot too large")
+       chunks.append(chunk)
+    meta=await asyncio.to_thread(install_replica,b"".join(chunks),digest,D)
+    replica.update(status="ready",meta=meta)
+   except asyncio.CancelledError:raise
+   except Exception:replica["status"]="unavailable" # Preserve the last verified local replica; never log payloads.
+ async def replica_loop():
+  while True:
+   await sync_replica()
+   await asyncio.sleep(replica_interval((replica["meta"] or {}).get("row_count",0)))
+ async def refresh_replica(req):
+  s=auth(req);csrf(req,s);await sync_replica()
+  return web.json_response({"ok":True,"replica":replica_status()})
  async def startup(app):
   credentials=read("telegram.json")
   if credentials and (D/"telegram.session").exists():
@@ -315,16 +557,18 @@ def build():
     else:await close_tg(True)
    except Exception:await close_tg(False);tg["status"]="unverified"
   analytics["task"]=asyncio.create_task(analytics_loop())
+  replica["task"]=asyncio.create_task(replica_loop())
  async def cleanup(app):
-  task=analytics["task"]
-  if task:
-   task.cancel()
-   try:await task
-   except asyncio.CancelledError:pass
+  for task in (analytics["task"],replica["task"]):
+   if task:task.cancel()
+  for task in (analytics["task"],replica["task"]):
+   if task:
+    try:await task
+    except asyncio.CancelledError:pass
   await close_tg(False)
  app=web.Application(client_max_size=16384,middlewares=[headers])
  app.on_startup.append(startup);app.on_cleanup.append(cleanup)
- app.add_routes([web.get("/",index),web.get("/assets/{name}",asset),web.get("/health",health),web.post("/internal/brand",brand),web.get("/session",session),web.post("/login",login),web.post("/logout",logout),web.get("/api/status",status),web.post("/api/action",action),web.post("/api/analytics/refresh",refresh_analytics),web.get("/api/telegram",telegram_state),web.post("/api/telegram/setup",setup_tg),web.get("/api/telegram/qr",qr),web.post("/api/telegram/password",password),web.post("/api/telegram/disconnect",disconnect),web.post("/api/telegram/view",view)])
+ app.add_routes([web.get("/",index),web.get("/assets/{name}",asset),web.get("/health",health),web.post("/internal/brand",brand),web.get("/session",session),web.post("/login",login),web.post("/logout",logout),web.get("/api/status",status),web.post("/api/action",action),web.post("/api/analytics/refresh",refresh_analytics),web.post("/api/replica/refresh",refresh_replica),web.get("/api/telegram",telegram_state),web.post("/api/telegram/setup",setup_tg),web.get("/api/telegram/qr",qr),web.post("/api/telegram/password",password),web.post("/api/telegram/disconnect",disconnect),web.post("/api/telegram/view",view)])
  return app
 if __name__=="__main__":
  os.umask(0o077)
