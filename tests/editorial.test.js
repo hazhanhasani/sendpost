@@ -292,3 +292,18 @@ test('non-Sorani copied text refused at publish even if previously saved',async(
  await f.send('This is an English caption.',{extra}); await f.send('/reuse 1');await f.send('/approve 1');
  assert.equal(f.publicCalls().length,0);
 });
+test('ornamental Tatweel in legitimate Sorani caption is accepted, with photo in private preview and published intact',async()=>{
+ const f=fixture();const text='بـەهــار دێــت، هێـوا دەژیـت.\n\nسروشت جوانە.';
+ const extra={forward_origin:{type:'channel',chat:{type:'channel',username:'friendchannel'},message_id:113},photo:[{file_id:'fake_photo_1234567890'}],caption:text};
+ await f.send('',{extra});await f.send('/reuse 1');
+ const privatePreview=f.calls.at(-1);assert.ok(privatePreview.url.endsWith('/sendPhoto'));assert.equal(privatePreview.payload.photo,'fake_photo_1234567890');assert.ok(privatePreview.payload.caption.includes(text));assert.equal(f.publicCalls().length,0);
+ await f.send('📋 ڕەشنووسەکان');assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='👁 پیشاندانی #1'));
+ await f.send('👁 پیشاندانی #1');assert.ok(f.calls.at(-1).url.endsWith('/sendPhoto'));
+ await f.send('/approve 1');assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendPhoto'));assert.equal(f.publicCalls()[0].payload.caption,text);
+});
+test('direct owner photo and Kurdish caption become private approval-first draft without forwarding requirement',async()=>{
+ const f=fixture();const caption='هیوای نوێ لە گەڵ بەهار دێت.';
+ await f.send('',{extra:{photo:[{file_id:'fake_photo_1234567890'}],caption}});
+ assert.equal(f.publicCalls().length,0);assert.ok(f.calls.at(-1).url.endsWith('/sendPhoto'));
+ await f.send('✅ بڵاوکردنەوە #1');assert.equal(f.publicCalls().length,1);assert.equal(f.publicCalls()[0].payload.caption,caption);
+});
