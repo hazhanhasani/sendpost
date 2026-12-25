@@ -25,6 +25,8 @@ const topics = [
  ['hope','☀️ هیوا','هیوا، دەستپێکی نوێ و بەرخۆدان','morning light across rolling hills, new leaves or a clear horizon'],
  ['night','✨ شەو','شەو، خەون و ئارامیی دڵ','a starry mountain sky, warm lantern light or an intimate moonlit scene']
 ];
+const sampleAlbumTime=Date.UTC(2026,11,25,19);
+const isAlbumSlot=stamp=>isDraftTime(stamp)&&(stamp===sampleAlbumTime||(localDayStart(stamp)!==localDayStart(sampleAlbumTime)&&dailySlots(stamp)[2]===stamp));
 const categories=topics.map(([id])=>id);
 const themes=Object.fromEntries(topics.map(([id,,theme])=>[id,theme]));
 const themeScenes=Object.fromEntries(topics.map(([id,,,scene])=>[id,scene]));
@@ -169,7 +171,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   return readJson(res,limit);
  }
  async function telegram(e,method,payload){
-  if(!['getChat','getFile','sendMessage','sendPhoto','sendAudio'].includes(method))throw Error('method');
+  if(!['getChat','getFile','sendMessage','sendPhoto','sendAudio','sendMediaGroup'].includes(method))throw Error('method');
   const result=await api('https://api.telegram.org/bot'+e.TELEGRAM_BOT_TOKEN+'/'+method,payload);
   if(result?.ok!==true)throw Error('telegram_error');
   return result.result;
@@ -242,42 +244,46 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(data?.model!==undefined&&data.model!==model)return {candidate:null};
   return {candidate:originalCandidate(data?.choices?.[0]?.message?.content)};
  }
- // Up to five scheduled image opportunities per Tehran day; no catch-up, manual charges, or retries.
+ // One coordinated two-photo profile album per Tehran day, no retry or partial album.
  async function maybeIllustrate(e,slot,id,body,time,category){
   const stamp=slot.startsWith('cron:')?Date.parse(slot.slice(5)+'Z'):NaN;
-  const local=stamp+12600000; // Iran UTC+03:30, no seasonal clock shift
-  if(!isDraftTime(stamp))return null;
+  if(!isAlbumSlot(stamp))return null;
+  const albumSlot='album:'+slot, localDay=day(stamp+12600000), sample=stamp===sampleAlbumTime;
   const flags=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
   if(flags?.paused||!flags?.auto_publish||!flags?.auto_image)return null;
-  try {
+  let spent=0;
+  try{
    const prices=await fetcher('https://freemodel.in/v1/images/models',{method:'GET',redirect:'error',signal:AbortSignal.timeout(12000)});
    if(!prices.ok)return null;
    const catalogue=await readJson(prices,131072);
    const model=catalogue?.data?.find?.(x=>x?.id==='sunburst-2.5'&&x.type==='image');
    const price=model?.price_usd_per_image?.['1k'];
    if(typeof price!=='number'||!Number.isFinite(price)||price<=0||price>0.0018||!model.sizes?.includes('1024x1024'))return null;
-   const localDay=day(local);
-   const reserved=await run(e,`INSERT OR IGNORE INTO image_generation(slot,local_day,post_id,state,created)
-    SELECT ?,?,?,'reserved',? WHERE (SELECT paused=0 AND auto_publish=1 AND auto_image=1 FROM settings WHERE id=1)
-    AND (SELECT COUNT(*) FROM image_generation WHERE local_day=?)<5`,slot,localDay,id,time,localDay);
+   // The one-time user-authorized sample may follow one image from the OLD plan.
+   const reserved=await run(e,`INSERT OR IGNORE INTO image_generation(slot,local_day,post_id,state,created,cost_microusd)
+    SELECT ?,?,?,'reserved',?,0 WHERE (SELECT paused=0 AND auto_publish=1 AND auto_image=1 FROM settings WHERE id=1)
+    AND (SELECT COALESCE(SUM(CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END),0) FROM image_generation WHERE local_day=?)<=?`,albumSlot,localDay,id,time,localDay,sample?1:0);
    if(!reserved)return null;
-   const scene=themeScenes[category]??themeScenes.nature;
-   const prompt='Original evocative editorial photograph for a Kurdish Sorani poetry channel, '+scene+'. Vary viewpoint, setting and composition according to the subject. Complement the mood of this ORIGINAL caption (not text to print): '+body+'. Cinematic natural light, gentle muted emerald and warm gold, tactile details, refined composition, culturally respectful. No visible lettering, logos, signatures, watermarks or copyrighted characters. No imitation of any named artist. Square composition.';
-   const res=await fetcher('https://freemodel.in/v1/images/generations',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+e.FREEMODEL_API_KEY},
-    body:JSON.stringify({model:'sunburst-2.5',prompt,size:'1024x1024',n:1,quality:'standard',response_format:'url'}),redirect:'error',signal:AbortSignal.timeout(180000)});
-   if(!res.ok){await run(e,"UPDATE image_generation SET state='failed' WHERE slot=?",slot);return null;}
-   const result=await readJson(res,65536);
-   const cost=result?.usage?.cost_usd;
-   const amounts=typeof cost==='number'&&Number.isFinite(cost)&&cost>=0?Math.round(cost*1000000):null;
-   let url=null;try{const u=new URL(result?.data?.[0]?.url);if(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&(u.hostname==='freemodel.in'||u.hostname.endsWith('.freemodel.in'))&&u.href.length<=2000)url=u.href;}catch{}
-   if(result?.model!=='sunburst-2.5'||result?.data?.length!==1||!url||amounts===null||amounts>1800){
-    await run(e,"UPDATE image_generation SET state='unused',cost_microusd=? WHERE slot=?",amounts,slot);
-    if(amounts!==null&&amounts>1800)await run(e,'UPDATE settings SET auto_image=0 WHERE id=1');return null;
+   const styles=['rainy window, navy and amber cinematic film, soft bokeh','winter mountain dusk, charcoal coats, muted emerald and gold','minimalist charcoal and cream illustration, subtle paper grain','golden-hour autumn forest, olive green and warm brown','moonlit city, deep blue and gentle violet lights','spring Zagros meadow, pastel sage and cream'];
+   const style=styles[Math.floor((stamp+12600000)/86400000)%styles.length],urls=[];
+   for(const person of ['adult woman looking gently to the right, face centered','adult man looking gently to the left, face centered']){
+    const current=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
+    if(current?.paused||!current?.auto_publish||!current?.auto_image){await run(e,"UPDATE image_generation SET state='unused' WHERE slot=?",albumSlot);return null;}
+    const prompt='Create ONE original square coordinated profile avatar, one half of a matching pair: '+person+'. Matching visual direction: '+style+'. Same eye-level close framing, centered adult face safely inside circular crop, same palette, lighting and contrast, complementary gaze. Beautiful, natural, culturally respectful, stylish, modest. Mood of this ORIGINAL Sorani caption (do not print): '+body+'. No text, logos, signatures, watermarks, celebrity likeness or extra people. 1024 square.';
+    const res=await fetcher('https://freemodel.in/v1/images/generations',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+e.FREEMODEL_API_KEY},body:JSON.stringify({model:'sunburst-2.5',prompt,size:'1024x1024',n:1,quality:'standard',response_format:'url'}),redirect:'error',signal:AbortSignal.timeout(180000)});
+    if(!res.ok){await run(e,"UPDATE image_generation SET state='failed' WHERE slot=?",albumSlot);return null;}
+    const result=await readJson(res,65536),cost=result?.usage?.cost_usd;
+    const amount=typeof cost==='number'&&Number.isFinite(cost)&&cost>=0?Math.round(cost*1000000):null;
+    if(amount!==null){spent+=amount;await run(e,'UPDATE image_generation SET cost_microusd=? WHERE slot=?',spent,albumSlot);}
+    let url=null;try{const u=new URL(result?.data?.[0]?.url);if(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&(u.hostname==='freemodel.in'||u.hostname.endsWith('.freemodel.in'))&&u.href.length<=2000)url=u.href;}catch{}
+    if(amount!==null&&amount>1800)await run(e,'UPDATE settings SET auto_image=0 WHERE id=1');
+    if(result?.model!=='sunburst-2.5'||result?.data?.length!==1||!url||urls.includes(url)||amount===null||amount>1800){await run(e,"UPDATE image_generation SET state='unused' WHERE slot=?",albumSlot);return null;}
+    urls.push(url);
    }
-   await run(e,"UPDATE image_generation SET state='generated',cost_microusd=? WHERE slot=?",amounts,slot);
-   return {url,slot};
+   await run(e,"UPDATE image_generation SET state='generated' WHERE slot=?",albumSlot);
+   return {urls,slot:albumSlot};
   }catch{
-   await run(e,"UPDATE image_generation SET state='uncertain' WHERE slot=? AND state='reserved'",slot).catch(()=>{});
+   await run(e,"UPDATE image_generation SET state='uncertain' WHERE slot=? AND state='reserved'",albumSlot).catch(()=>{});
    return null;
   }
  }
@@ -343,13 +349,14 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   }
   const signed=signedPost(p.body);
   try {
-   const result=picture
-    ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:picture.url,caption:signed.text,caption_entities:signed.entities})
+   let result=picture
+    ?await telegram(e,'sendMediaGroup',{chat_id:e.TELEGRAM_CHANNEL_ID,media:picture.urls.map((url,i)=>({type:'photo',media:url,...(i===0?{caption:signed.text,caption_entities:signed.entities}:{})}))})
     :audioPayload
     ?await publishAudio(e,audioPayload)
     :p.photo_file_id
     ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:p.photo_file_id,caption:signed.text,caption_entities:signed.entities})
     :await telegram(e,'sendMessage',{chat_id:e.TELEGRAM_CHANNEL_ID,text:signed.text,entities:signed.entities,link_preview_options:{is_disabled:true}});
+   if(picture){if(!Array.isArray(result)||result.length!==2||!result.every(x=>Number.isSafeInteger(x?.message_id)&&x.message_id>0)||result[0].message_id===result[1].message_id)throw Error('ambiguous_album');result=result[0];}
    if(!Number.isSafeInteger(result?.message_id)||result.message_id<=0)throw Error('ambiguous');
    await run(e,"UPDATE posts SET state='sent',updated=?,message_id=? WHERE id=? AND state='sending'",now(),result.message_id,id);
    if(picture)await run(e,"UPDATE image_generation SET state='sent' WHERE slot=? AND state='generated'",picture.slot).catch(()=>{});
@@ -539,8 +546,8 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    return handles.length?{text:'🌐 کەناڵە هەڵگیراوەکان؛ بە دوگمەی وێب یان تێلەگرام بکەرەوە.',inlineRows:handles.map(sourceLinks)}:'هیچ سەرچاوەیەک هەڵنەگیراوە.';
   }
   if(message==='➕ زیادکردنی سەرچاوە')return 'بەستەری کەناڵی گشتی یان ناونیشانی @ بۆم بنێرە. دەتوانیت نموونەی دەق و وێنەش لە کەناڵەکەوە بنێریت.';
-  if(message==='🖼 وێنە')return buttons('Sunburst 2.5 · پێنج وێنە لە ڕۆژێکدا، ٠٫٠٠١٨ دۆلار بۆ هەر وێنە. وێنە تەنها لە پۆستی خۆکاردا زیاد دەکرێت؛ هیچ ڤیدیۆیەک دروست ناکرێت.',[['🟢 وێنە چالاک','⚪ وێنە ناچالاک']]);
-  if(message==='🟢 وێنە چالاک'||message==='⚪ وێنە ناچالاک'){const enabled=message.startsWith('🟢');await run(e,'UPDATE settings SET auto_image=? WHERE id=1',enabled?1:0);return enabled?'وێنەی خۆکار چالاک کرا؛ پێنج وێنە لە ڕۆژێکدا بە زۆرترین.':'وێنەی خۆکار ناچالاک کرا؛ دەق بەردەوامە.';}
+  if(message==='🖼 وێنە')return buttons('Sunburst 2.5 · دوو وێنەی هاوتا لە یەک ئەلبوومدا ڕۆژانە، ٠٫٠٠١٨ دۆلار بۆ هەر وێنە. وێنە تەنها لە پۆستی خۆکاردا زیاد دەکرێت؛ هیچ ڤیدیۆیەک دروست ناکرێت.',[['🟢 وێنە چالاک','⚪ وێنە ناچالاک']]);
+  if(message==='🟢 وێنە چالاک'||message==='⚪ وێنە ناچالاک'){const enabled=message.startsWith('🟢');await run(e,'UPDATE settings SET auto_image=? WHERE id=1',enabled?1:0);return enabled?'وێنەی خۆکار چالاک کرا؛ دوو وێنەی هاوتا لە یەک ئەلبوومدا ڕۆژانە بە زۆرترین.':'وێنەی خۆکار ناچالاک کرا؛ دەق بەردەوامە.';}
   if(message==='🎵 مۆسیقا')return '🎵 فایلی MP3 یان M4A بۆم بنێرە یان مۆسیقای مۆڵەتدار فۆروارد بکە. ناوی هونەرمەند دەپارێزرێت؛ کاوەر و کپشنی ئاوێنەی ژیان بۆ فایلی تا ٨ مێگابایت ئامادە دەکرێت. پێش بڵاوکردنەوە دوگمەی پشتڕاستکردنەوە هەڵبژێرە.';
   message=normalizeCommand(message);
   const direct=cleanHandle(message);
@@ -574,7 +581,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
    const counts=await all(e,'SELECT state,COUNT(*) AS n FROM posts GROUP BY state');
    let next=null;try{if(e.SCHEDULER)next=await e.SCHEDULER.getByName('editorial-v1').ensure();}catch{}
-   return 'ئاوێنەی ژیان · '+(setting?.paused?'وەستاو':'چالاک')+'\n'+counts.map(r=>(states[r.state]??r.state)+': '+r.n).join('\n')+'\nبڵاوکردنەوەی خۆکار: '+(setting?.auto_publish?'چالاک · ٥/ڕۆژ، ٩–٢٤':'ناچالاک')+'\nوێنەی خۆکار: '+(setting?.auto_image?'چالاک · ٥/ڕۆژ':'ناچالاک')+(Number.isFinite(next)?'\nکاتی داهاتوو (UTC): '+new Date(next).toISOString():'');
+   return 'ئاوێنەی ژیان · '+(setting?.paused?'وەستاو':'چالاک')+'\n'+counts.map(r=>(states[r.state]??r.state)+': '+r.n).join('\n')+'\nبڵاوکردنەوەی خۆکار: '+(setting?.auto_publish?'چالاک · ٥/ڕۆژ، ٩–٢٤':'ناچالاک')+'\nوێنەی خۆکار: '+(setting?.auto_image?'چالاک · ٢/ڕۆژ':'ناچالاک')+(Number.isFinite(next)?'\nکاتی داهاتوو (UTC): '+new Date(next).toISOString():'');
   }
   return homeText;
  }
@@ -587,6 +594,12 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   try{
    if(path==='/panel-api/action'&&request.method==='POST'){
     const payload=await readJson(request,1024);
+    if(payload?.action==='sample_album'){
+     const time=now(),flags=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
+     if(localDayStart(time)!==localDayStart(sampleAlbumTime)||time>=sampleAlbumTime||flags?.paused||!flags?.auto_publish||!flags?.auto_image)return panelJson({ok:false},409);
+     const result=await generate(e,'cron:'+new Date(sampleAlbumTime).toISOString().slice(0,16),'love',time,true);
+     return panelJson({ok:result.startsWith('✅'),result});
+    }
     const actions={pause:['paused',1],resume:['paused',0],auto_on:['auto_publish',1],auto_off:['auto_publish',0],image_on:['auto_image',1],image_off:['auto_image',0]};
     if(!Object.hasOwn(actions,payload?.action))return panelJson({ok:false},400);
     const [column,v]=actions[payload.action];await run(e,'UPDATE settings SET '+column+'=? WHERE id=1',v);
@@ -599,10 +612,10 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const sources=(await first(e,'SELECT COUNT(*) AS n FROM sources')).n;
    const examples=(await first(e,'SELECT COUNT(*) AS n FROM source_examples')).n;
    const today=day(now()+12600000);
-   const images=await first(e,`SELECT COUNT(CASE WHEN local_day=? THEN 1 END) AS today_attempts,
-      COUNT(CASE WHEN local_day=? AND state='sent' THEN 1 END) AS today_sent,
+   const images=await first(e,`SELECT COALESCE(SUM(CASE WHEN local_day=? THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS today_attempts,
+      COALESCE(SUM(CASE WHEN local_day=? AND state='sent' THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS today_sent,
       COALESCE(SUM(CASE WHEN local_day=? THEN COALESCE(cost_microusd,0) ELSE 0 END),0) AS today_cost_microusd,
-      COUNT(CASE WHEN state='sent' THEN 1 END) AS total_sent,COALESCE(SUM(cost_microusd),0) AS total_cost_microusd FROM image_generation`,today,today,today);
+      COALESCE(SUM(CASE WHEN state='sent' THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS total_sent,COALESCE(SUM(cost_microusd),0) AS total_cost_microusd FROM image_generation`,today,today,today);
    const recent=await all(e,'SELECT id,category,state,message_id,created FROM posts ORDER BY id DESC LIMIT 20');
    const editor=await first(e,'SELECT active_id FROM editor_access WHERE id=1');
    return panelJson({ok:true,settings,counts,sources,examples,images,recent,editor_active:!!editor?.active_id,editor_id:editor?.active_id??null,next_slot:nextDraftTime(now())});
@@ -653,7 +666,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     // Uncertain after interrupted isolate; never return to draft automatically.
     await run(e,"UPDATE posts SET state='uncertain',updated=? WHERE state='sending' AND updated<?",time,time-600000);
     const slot=new Date(scheduled).toISOString().slice(0,16);
-    const category=scheduledTopic(scheduled);
+    const category=isAlbumSlot(scheduled)?'love':scheduledTopic(scheduled);
     const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
     if(setting?.paused)return;
     const result=await generate(e,'cron:'+slot,category,time,setting?.auto_publish===1);
@@ -663,6 +676,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
  };
 }
 export default createWorker();
+
 
 
 
