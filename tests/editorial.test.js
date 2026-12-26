@@ -807,3 +807,52 @@ test('formal calendar includes a distinct two-line original verse and native Tel
  const distinct=new Set(Array.from({length:24},(_,i)=>readVerse(morning+i*86400000)));
  assert.equal(distinct.size,24);
 });
+
+test('pasted Persian prose beyond command length becomes reviewed private Sorani draft with exact supplied credit',async()=>{
+ const source='#نمونه_متن🌱\nخدایا، در هیچ لحظه مرا تنها نگذار. وقتی دلم گرفته است، به تو پناه می‌آورم و امیدوارم که روزهای روشن دوباره از راه برسند.\n✍🏽 نویسندهٔ نمونه\n📕 کتاب نمونه\n@somechannel | نشان';
+ const f=fixture({review:true,catalog:[{id:'gpt-6-luna',type:'chat'},{id:'claude-haiku-5.5',type:'chat'}]});
+ await f.send(source,{id:5});
+ const calls=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions'));assert.equal(calls.length,2);
+ for(const call of calls){
+  const messages=JSON.stringify(call.payload.messages);
+  assert.match(messages,/خدایا/);
+  assert.ok(!messages.includes('@somechannel'));assert.ok(!messages.includes('نویسندهٔ نمونه'));assert.ok(!messages.includes('کتاب نمونه'));
+ }
+ const p=f.db.prepare('SELECT category,body,state FROM posts').get();
+ assert.equal(p.category,'rewrite');assert.equal(p.state,'draft');
+ assert.ok(p.body.startsWith(body));assert.match(p.body,/سەرچاوە: نویسندهٔ نمونه/);assert.match(p.body,/کتاب نمونه/);
+ assert.equal(f.publicCalls().length,0);
+ assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='✅ بڵاوکردنەوە #1'));
+ await f.send('/approve 1');
+ assert.equal(f.publicCalls().length,1);assert.match(f.publicCalls()[0].payload.text,/سەرچاوە: نویسندهٔ نمونه/);
+ assert.ok(f.publicCalls()[0].payload.text.endsWith('@AweneyJiyan'));
+});
+
+test('forwarded Persian text uses rewrite, unauthorized text cannot consume tokens, normal Kurdish menu remains functional',async()=>{
+ const source='این روزها به یاد خاطره‌های کودکی هستم، می‌خواهم با دوستی قدیمی دیدار کنم.';
+ const f=fixture({catalog:[{id:'gpt-6-luna',type:'chat'}]});
+ await f.send(source,{owner:99,chat:99});assert.equal(f.calls.length,0);
+ await f.send('🎨 بابەتەکان');assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,0);
+ await f.send(source,{extra:{forward_origin:{type:'channel',chat:{type:'channel',username:'friendchannel'},message_id:123}}});
+ assert.equal(f.db.prepare("SELECT count(*) n FROM posts WHERE category='rewrite'").get().n,1);
+ assert.equal(f.db.prepare("SELECT count(*) n FROM source_examples").get().n,0);
+ assert.equal(f.publicCalls().length,0);
+});
+
+test('rewriting refuses a Persian model reply and never auto-publishes a failed draft',async()=>{
+ const f=fixture({body:'این متن فارسی است و کوردی نیست.\nلە این جمله می‌خواهم چیزی بگویم.'});
+ await f.send('گاهی دلم می‌خواهد چند دقیقه از تمام شلوغی‌ها دور شوم و آرام بگیرم.');
+ assert.ok(f.calls.some(c=>c.url.endsWith('/v1/chat/completions')));
+ assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,0);
+ assert.equal(f.publicCalls().length,0);
+});
+
+test('short Persian greeting translates without artificial padding; rewrite never enters automatic publish queue',async()=>{
+ const f=fixture({body:'بەیانی باش',catalog:[{id:'gpt-6-luna',type:'chat'}]});
+ f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ await f.send('صبح بخیر',{id:20});
+ assert.equal(f.db.prepare("SELECT body FROM posts WHERE category='rewrite'").get()?.body,'بەیانی باش');
+ assert.equal(f.publicCalls().length,0);
+ await f.worker.scheduled({scheduledTime:now},f.env);
+ assert.equal(f.db.prepare("SELECT state FROM posts WHERE category='rewrite'").get().state,'draft');
+});
