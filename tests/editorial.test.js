@@ -789,3 +789,21 @@ test('morning photo failure retains accurate calendar text and never spends on a
  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
  assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,0);
 });
+
+test('formal calendar includes a distinct two-line original verse and native Telegram formatting',async()=>{
+ const morning=dailySlots(Date.UTC(2026,11,26,6))[0];
+ const f=fixture({now:morning});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ await f.worker.scheduled({scheduledTime:morning},f.env);
+ const p=f.publicCalls()[0].payload,caption=p.caption,entities=p.caption_entities;
+ assert.match(caption,/☀️ بەیانی باش و ڕۆژتان خۆش/);
+ assert.match(caption,/ساڵنامەی کوردی/);assert.match(caption,/ساڵنامەی هەتاوی/);assert.match(caption,/ساڵنامەی زایینی/);
+ const verse=caption.split('✒️ بەیتێکی شیعر\n')[1].split('\n\n')[0];assert.equal(verse.split('\n').length,2);
+ assert.ok(entities.some(e=>e.type==='blockquote'&&caption.slice(e.offset,e.offset+e.length)===verse));
+ assert.ok(entities.some(e=>e.type==='bold'&&caption.slice(e.offset,e.offset+e.length)==='☀️ بەیانی باش و ڕۆژتان خۆش'));
+ assert.ok(entities.some(e=>e.type==='text_link'&&caption.slice(e.offset,e.offset+e.length)==='@AweneyJiyan'));
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,0);
+ const mod=await import('../src/index.js');
+ const readVerse=t=>mod.morningCalendar(t).split('✒️ بەیتێکی شیعر\n')[1];
+ const distinct=new Set(Array.from({length:24},(_,i)=>readVerse(morning+i*86400000)));
+ assert.equal(distinct.size,24);
+});
