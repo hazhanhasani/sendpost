@@ -36,6 +36,52 @@ export function scheduledTopic(time){
  const ordinal=Math.floor((localDayStart(time)+12600000)/86400000)*10+slotList.indexOf(time);
  return categories[((ordinal%categories.length)+categories.length)%categories.length];
 }
+// Eastern Kurdistan solar-calendar convention: same month/day as the Solar Hijri
+// calendar, Kurdish year = Solar Hijri year + 1321. Dates never come from a model.
+const kurdishMonths=['خاکەلێوە','گوڵان','جۆزەردان','پووشپەڕ','گەلاوێژ','خەرمانان','ڕەزبەر','گەڵاڕێزان','سەرماوەز','بەفرانبار','ڕێبەندان','ڕەشەمە'];
+const kurdishWeekdays=['یەکشەممە','دووشەممە','سێشەممە','چوارشەممە','پێنجشەممە','هەینی','شەممە'];
+const morningWishes=[
+ 'هیوای ڕۆژێکی پڕ لە ئارامی و خۆشی بۆتان دەخوازم. 🌿',
+ 'ڕۆژێکی خۆش و پڕ لە هیوا بۆ هەمووتان. 🌼',
+ 'خوا بکات ئەمڕۆ دڵتان شاد و لەشتان ساغ بێت. 🤍',
+ 'بە هیوای بەیانییەکی ئارام و ڕۆژێکی خۆش. 🌱',
+ 'با ئەمڕۆتان پڕ بێت لە پێکەنین و خۆشی. ☀️',
+ 'هیوام وایە ئەمڕۆ هەواڵی خۆش ببیستن. 🌸',
+ 'با ئەم بەیانییە دەستپێکی ڕۆژێکی جوان بێت. 🌿',
+ 'بەیانییەکتان خۆش و دڵتان هەمیشە شاد بێت. 🤍',
+ 'ئارامی و تەندروستی بۆ هەمووتان دەخوازم. 🌱',
+ 'بە دڵێکی پڕ لە هیوا دەست بە ڕۆژەکەتان بکەن. 🌼',
+ 'پێکەنین لەسەر لێوتان و شادی لە دڵتان بێت. ☀️',
+ 'ڕۆژێکی شیرین و سەرکەوتوو بۆ هەمووتان. 🌸'
+];
+const kurdishDigits=v=>String(v).replace(/[0-9]/g,x=>'٠١٢٣٤٥٦٧٨٩'[Number(x)]);
+const dateNumber=(y,m,d)=>kurdishDigits([y,String(m).padStart(2,'0'),String(d).padStart(2,'0')].join('/'));
+function morningDateParts(time){
+ const local=new Date(time+12600000);
+ if(!Number.isFinite(local.getTime()))throw Error('calendar_date');
+ const solar=new Intl.DateTimeFormat('en-US',{calendar:'persian',numberingSystem:'latn',timeZone:'Asia/Tehran',year:'numeric',month:'numeric',day:'numeric'});
+ if(solar.resolvedOptions().calendar!=='persian')throw Error('calendar_unsupported');
+ const parts=Object.fromEntries(solar.formatToParts(new Date(time)).filter(p=>['year','month','day'].includes(p.type)).map(p=>[p.type,Number(p.value)]));
+ if(!Number.isInteger(parts.year)||parts.year<1||!Number.isInteger(parts.month)||parts.month<1||parts.month>12||!Number.isInteger(parts.day)||parts.day<1||parts.day>31)throw Error('calendar_parts');
+ const ordinal=Math.floor(local.getTime()/86400000);
+ return {local,solar:parts,ordinal};
+}
+export function morningCalendar(time){
+ const {local,solar,ordinal}=morningDateParts(time);
+ const wish=morningWishes[((ordinal%morningWishes.length)+morningWishes.length)%morningWishes.length];
+ return '☀️ بەیانی باش، '+kurdishWeekdays[local.getUTCDay()]+'\n\n'+wish+'\n\n📅 ڕۆژژمێری ئەمڕۆ\nکوردی: '+kurdishDigits(solar.day)+'ی '+kurdishMonths[solar.month-1]+' '+kurdishDigits(solar.year+1321)+'\nهەتاوی: '+dateNumber(solar.year,solar.month,solar.day)+'\nزایینی: '+dateNumber(local.getUTCFullYear(),local.getUTCMonth()+1,local.getUTCDate());
+}
+function morningScene(time){
+ const {solar,ordinal}=morningDateParts(time),season=Math.floor((solar.month-1)/3);
+ const scenes=[
+  ['fresh spring rain and a hillside orchard at morning','sunlit wildflowers beside a quiet Zagros trail','a village courtyard with spring leaves and a cup of tea','soft morning light over a green mountain valley'],
+  ['golden early summer light and wheat fields','a quiet orchard at sunrise','a cool mountain stream in summer morning light','morning tea beside an open wooden window'],
+  ['misty autumn hills and golden leaves','a quiet village lane after autumn rain','a cup of tea beside a window with autumn trees','soft dawn light through an orchard in autumn'],
+  ['soft winter sunrise over snow-dusted Zagros mountains','a warm cup of tea beside a frosted window at dawn','a quiet Kurdish village with winter morning light','a mountain path after snowfall at sunrise']
+ ][season];
+ return scenes[((ordinal%scenes.length)+scenes.length)%scenes.length];
+}
+const isMorningSlot=time=>slotKind(time)==='photo'&&dailySlots(time)[0]===time;
 const vejinBase='https://books.vejin.net';
 const vejinMenu='📚 ڤەژینبوکس';
 const vejinExamples=[690,601,647,649,636,395,503,508,340,10729];
@@ -102,9 +148,9 @@ function editorialEntities(text, base=0) {
  return entities;
 }
 const channelSignature='🌿 ئاوێنەی ژیان | @AweneyJiyan';
-function signedPost(body){
+function signedPost(body,category=null){
  const text=body+'\n\n'+channelSignature;
- const entities=[...editorialEntities(body),{type:'text_link',offset:text.length-'@AweneyJiyan'.length,length:'@AweneyJiyan'.length,url:'https://t.me/AweneyJiyan'}];
+ const entities=[...(category==='morning'?[{type:'bold',offset:0,length:body.length}]:editorialEntities(body)),{type:'text_link',offset:text.length-'@AweneyJiyan'.length,length:'@AweneyJiyan'.length,url:'https://t.me/AweneyJiyan'}];
  return {text,entities};
 }
 const cleanHandle = input => {
@@ -596,8 +642,8 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     SELECT ?,?,?,'reserved',? WHERE (SELECT paused=0 AND (?=1 OR (auto_publish=1 AND auto_image=1)) FROM settings WHERE id=1)
     AND (?=1 OR (SELECT COALESCE(SUM(CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END),0) FROM image_generation WHERE local_day=? AND slot NOT LIKE 'manual:%')<4)`,slot,localDay,id,time,manual?1:0,manual?1:0,localDay);
    if(!reserved)return null;
-   const scene=themeScenes[category]??themeScenes.nature;
-   const prompt='Original evocative editorial photograph for a Kurdish Sorani poetry channel, '+scene+'. Vary viewpoint, setting and composition according to the subject. Complement the mood of this ORIGINAL caption (not text to print): '+body+'. Photorealistic candid everyday photography, believable natural available light, realistic skin texture and anatomy if people appear, authentic clothing and landscapes, naturally imperfect camera framing and subtle color grading. No artificial plastic skin, exaggerated bokeh, over-saturation, stylized illustration or studio-glamour retouching. Culturally respectful and original. No visible lettering, logos, signatures, watermarks or copyrighted characters. No imitation of any named artist. Square composition.';
+   const scene=category==='morning'?morningScene(stamp):themeScenes[category]??themeScenes.nature;
+   const prompt='Original evocative editorial photograph for a Kurdish Sorani poetry channel, '+scene+'. Vary viewpoint, setting and composition according to the subject. Complement the mood of this ORIGINAL caption (not text to print): '+(category==='morning'?'A warm and peaceful good morning greeting; photograph only.':body)+'. Photorealistic candid everyday photography, believable natural available light, realistic skin texture and anatomy if people appear, authentic clothing and landscapes, naturally imperfect camera framing and subtle color grading. No artificial plastic skin, exaggerated bokeh, over-saturation, stylized illustration or studio-glamour retouching. Culturally respectful and original. No visible lettering, logos, signatures, watermarks or copyrighted characters. No imitation of any named artist. Square composition.';
    const res=await fetcher('https://freemodel.in/v1/images/generations',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+e.FREEMODEL_API_KEY},
     body:JSON.stringify({model:'sunburst-2.5',prompt,size:'1024x1024',n:1,quality:'standard',response_format:'url'}),redirect:'error',signal:AbortSignal.timeout(180000)});
    if(!res.ok){await run(e,"UPDATE image_generation SET state='failed' WHERE slot=?",slot);return null;}
@@ -618,6 +664,24 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   }
  }
 
+ async function generateMorning(e,slot,scheduled,time,automatic){
+  // Fail closed on unavailable calendar data, not a guessed date.
+  let body;try{body=morningCalendar(scheduled);}catch{return '⚠️ ڕۆژژمێری ئەمڕۆ پشتڕاست نەکرایەوە.';}
+  if(!await reserve(e,slot,time))return 'ڕەشنووسی بەیانی بەردەست نییە یان وەستاندراوە.';
+  const fingerprint=hex(await sha('morning:'+day(scheduled+12600000)));
+  const inserted=await run(e,`INSERT OR IGNORE INTO posts(body,fingerprint,category,state,created,updated)
+   SELECT ?,?,'morning','draft',?,? WHERE (SELECT paused FROM settings WHERE id=1)=0
+   AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12 AND (SELECT COUNT(*) FROM posts)<5000`,body,fingerprint,time,time);
+  if(!inserted)return 'ڕەشنووسی بەیانی پێشتر ئامادە کراوە.';
+  const post=await first(e,'SELECT id FROM posts WHERE fingerprint=?',fingerprint);
+  if(!automatic)return `📝 ڕەشنووس #${post.id} · ڕۆژژمێر\n\n${body}\n\n/approve ${post.id}\n/reject ${post.id}`;
+  const imageEnabled=(await first(e,'SELECT auto_image FROM settings WHERE id=1'))?.auto_image===1;
+  const picture=await maybeIllustrate(e,slot,post.id,body,time,'morning');
+  const result=await approve(e,post.id,time,true,picture);
+  // Calendar stays useful if the image provider fails; no unbranded image or second paid attempt.
+  if(imageEnabled&&!picture&&typeof result==='string'&&result.startsWith('✅'))return '⚠️ وێنەی بەیانی ئامادە نەبوو؛ ڕۆژژمێری ئەمڕۆ بە دەق بڵاوکرایەوە.';
+  return result;
+ }
  async function generate(e,slot,category,time,automatic=false,manualPhoto=false) {
   if(manualPhoto){
    if(!await brandReady(e))return 'نیشانی وێنە بەردەست نییە؛ هیچ وێنەیەک دروست نەکرا.';
@@ -729,7 +793,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    try{audioPayload=await prepareAudio(e,JSON.parse(p.audio_json),p.body);}
    catch{await run(e,"UPDATE posts SET state='draft',updated=? WHERE id=? AND state='sending'",now(),id);return buttons('⚠️ ئامادەکردنی کاوەر سەرکەوتوو نەبوو. هیچ مۆسیقایەک بڵاونەکرایەوە.',approveRows(id));}
   }
-  const signed=signedPost(p.body);
+  const signed=signedPost(p.body,candidate?.category);
   try {
    const result=picture
     ?await sendPhotoBytes(e,e.TELEGRAM_CHANNEL_ID,picture.bytes,signed.text,signed.entities)
@@ -1127,7 +1191,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
     await run(e,"UPDATE posts SET state='uncertain',updated=? WHERE state='sending' AND updated<?",time,time-600000);
     const slot=new Date(scheduled).toISOString().slice(0,16);
     const kind=slotKind(scheduled);
-    const category=await adaptiveTopic(e,scheduled,scheduledTopic(scheduled),time);
+    const category=isMorningSlot(scheduled)?'morning':await adaptiveTopic(e,scheduled,scheduledTopic(scheduled),time);
     const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
     if(setting?.paused)return;
     if(kind==='music'){
@@ -1140,7 +1204,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
      if(result?.startsWith?.('⚠️'))await reply(e,result);
      return;
     }
-    const result=await generate(e,'cron:'+slot,category,time,setting?.auto_publish===1);
+    const result=category==='morning'?await generateMorning(e,'cron:'+slot,scheduled,time,setting?.auto_publish===1):await generate(e,'cron:'+slot,category,time,setting?.auto_publish===1);
     if(result.startsWith('📝')||result.startsWith('⚠️'))await reply(e,result);
    } catch { /* Do not replay ambiguous public deliveries. */ }
   }

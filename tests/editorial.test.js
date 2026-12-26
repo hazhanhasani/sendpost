@@ -239,7 +239,7 @@ test('scheduled auto mode never sends user-provided music and duplicate updates 
  assert.equal(f.db.prepare("SELECT state FROM posts WHERE category='audio'").get().state,'draft');
 });
 
-const photoTime=dailySlots(Date.UTC(2026,11,26,16)).find(t=>slotKind(t)==='photo');
+const photoTime=dailySlots(Date.UTC(2026,11,26,16)).filter(t=>slotKind(t)==='photo')[1];
 const textTime=dailySlots(photoTime).find(t=>slotKind(t)==='text');
 const musicTime=dailySlots(photoTime).find(t=>slotKind(t)==='music');
 test('single natural image publishes with original signed caption and no album',async()=>{
@@ -753,4 +753,39 @@ test('an independently reviewed post with previously rejected translation-like p
  await f.worker.scheduled({scheduledTime:at},f.env);
  assert.equal(f.publicCalls().length,0);
  assert.equal(f.db.prepare('SELECT count(*) n FROM posts').get().n,0);
+});
+
+test('first daily photo slot publishes one Kurdish morning calendar with exact three dates and no language-model call',async()=>{
+ const morning=dailySlots(Date.UTC(2026,11,26,6))[0];
+ const f=fixture({now:morning});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ await Promise.all([f.worker.scheduled({scheduledTime:morning},f.env),f.worker.scheduled({scheduledTime:morning},f.env)]);
+ const posts=f.publicCalls();assert.equal(posts.length,1);assert.ok(posts[0].url.endsWith('/sendPhoto'));
+ const caption=posts[0].payload.caption;
+ for(const t of ['بەیانی باش','شەممە','٥ی بەفرانبار ٢٧٢٦','١٤٠٥/١٠/٠٥','٢٠٢٦/١٢/٢٦','@AweneyJiyan'])assert.ok(caption.includes(t),t);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,0);
+ const images=f.calls.filter(c=>c.url.endsWith('/images/generations'));assert.equal(images.length,1);assert.match(images[0].payload.prompt,/morning/i);
+ assert.ok(!images[0].payload.prompt.includes('٢٧٢٦'));
+ assert.equal(f.db.prepare('SELECT category,model_id,state FROM posts').get().category,'morning');
+ assert.equal(f.db.prepare('SELECT model_id FROM posts').get().model_id,null);
+ assert.equal(f.db.prepare('SELECT state FROM image_generation').get().state,'sent');
+});
+
+test('morning dates use Tehran midnight and solar new year, not model text',async()=>{
+ const mod=await import('../src/index.js');
+ assert.equal(typeof mod.morningCalendar,'function');
+ const before=mod.morningCalendar(Date.UTC(2026,11,25,20,29)),after=mod.morningCalendar(Date.UTC(2026,11,25,20,30));
+ assert.match(before,/٢٠٢٦\/١٢\/٢٥/);assert.match(after,/٢٠٢٦\/١٢\/٢٦/);
+ assert.match(mod.morningCalendar(Date.UTC(2027,2,20,12)),/٢٩ی ڕەشەمە ٢٧٢٦/);
+ assert.match(mod.morningCalendar(Date.UTC(2027,2,21,12)),/١ی خاکەلێوە ٢٧٢٧/);
+ assert.match(mod.morningCalendar(Date.UTC(2025,2,20,12)),/٣٠ی ڕەشەمە ٢٧٢٤/);
+});
+
+test('morning photo failure retains accurate calendar text and never spends on a retry',async()=>{
+ const morning=dailySlots(Date.UTC(2026,11,26,6))[0];
+ const f=fixture({now:morning,imageFail:true});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ await f.worker.scheduled({scheduledTime:morning},f.env);
+ assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
+ assert.match(f.publicCalls()[0].payload.text,/بەفرانبار/);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,0);
 });
