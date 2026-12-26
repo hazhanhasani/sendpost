@@ -39,6 +39,7 @@ function fixture(opts={}) {
  if(url.includes('/file/bot'))return new Response(Uint8Array.of(73,68,51,0,0));
  if(url.endsWith('/getChatMember'))return Response.json({ok:true,result:{status:opts.groupAdmin===false?'member':'administrator',user:{id:payload.user_id}}});
  if(url.endsWith('/getChat')) return Response.json({ok:true,result:{id:-1001234567890,type:'channel'}});
+ if(url.endsWith('/createChatInviteLink'))return Response.json({ok:true,result:{invite_link:opts.invalidInvite?'https://example.com/unsafe':'https://t.me/+PrivateInvite_Test123',is_primary:false,is_revoked:false,creates_join_request:false}});
  if(payload.chat_id===env.TELEGRAM_CHANNEL_ID&&opts.fail) throw Error('secret should never leak');
  if(url.endsWith('/sendPhoto'))return Response.json({ok:true,result:{message_id:123,photo:[{file_id:'branded_photo_test_123456'}]}});
  if(url.endsWith('/sendMediaGroup'))return Response.json({ok:true,result:opts.badAlbum?[{message_id:123,media_group_id:'album'}]:[{message_id:123,media_group_id:'album'},{message_id:124,media_group_id:'album'}]});
@@ -195,7 +196,8 @@ test('long verses use native quote and alternate bold lines without changing wor
 test('owner starts with complete Sorani keyboard and can create and publish by pressing buttons',async()=>{
  const f=fixture(); await f.send('/start');
  const menu=f.calls.at(-1).payload;
- assert.ok(menu.reply_markup.keyboard.flat().some(b=>b.text==='✍️ پۆستی نوێ'));
+ assert.ok(menu.reply_markup.keyboard.flat().some(b=>b.text==='✍️ پۆستەکان'));
+ await f.send('✍️ پۆستەکان');assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='✍️ پۆستی نوێ'));
  assert.ok(!menu.text.includes('/draft'));
  await f.send('✍️ پۆستی نوێ');
  const draft=f.calls.at(-1).payload;
@@ -959,4 +961,50 @@ test('clean distinct artist credit is retained while an unverified large forward
  await f.send('',{extra:{audio:big,forward_origin:{type:'channel',chat:{type:'channel',title:'Example Source'},message_id:22}}});
  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
  assert.match(f.calls.at(-1).payload.text,/٨ مێگابایت/);
+});
+test('non-manager start and ad menu stay silent, pending manager only notifies owner',async()=>{
+ const f=fixture();f.db.prepare("INSERT INTO editor_access(id,handle) VALUES(1,'pendingeditor')").run();
+ await f.send('/start',{owner:99,chat:99});await f.send('📣 ڕیکلام',{owner:99,chat:99});
+ assert.equal(f.calls.length,0);
+ await f.send('/start',{owner:77,chat:77,username:'pendingeditor'});
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0].payload.chat_id,'42');
+ await f.send('/start',{owner:77,chat:77,username:'pendingeditor'});assert.equal(f.calls.length,1);
+});
+test('ad button creates a private invitation and a forwardable branded card only in admin chat',async()=>{
+ const f=fixture();await f.send('/start');
+ assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='📣 ڕیکلام'));
+ await f.send('📣 ڕیکلام');
+ const creation=f.calls.find(c=>c.url.endsWith('/createChatInviteLink'));assert.equal(creation.payload.chat_id,f.env.TELEGRAM_CHANNEL_ID);
+ assert.equal(creation.payload.expire_date,Math.floor(now/1000)+30*86400);
+ const card=f.calls.at(-1);assert.ok(card.url.endsWith('/sendPhoto'));assert.equal(card.payload.chat_id,'42');assert.match(card.payload.caption,/ئاوێنەی ژیان/);
+ const buttons=JSON.parse(card.payload.reply_markup).inline_keyboard.flat();
+ assert.ok(buttons.length>=4);assert.ok(buttons.every(b=>b.url==='https://t.me/+PrivateInvite_Test123'));assert.ok(buttons.some(b=>b.style==='primary'));
+ assert.equal(f.publicCalls().length,0);assert.equal(f.calls.filter(c=>c.url.includes('freemodel.in')).length,0);
+});
+test('approved second manager can request ad; invalid invite never yields a card',async()=>{
+ const f=fixture({invalidInvite:true});f.db.prepare("INSERT INTO editor_access(id,handle,active_id) VALUES(1,'editor','77')").run();
+ await f.send('📣 ڕیکلام',{owner:77,chat:77,username:'editor'});
+ assert.ok(f.calls.some(c=>c.url.endsWith('/createChatInviteLink')));
+ assert.equal(f.calls.at(-1).payload.chat_id,'77');assert.equal(f.calls.some(c=>c.url.endsWith('/sendPhoto')),false);
+ assert.equal(f.publicCalls().length,0);
+});
+test('home is compact, all owner functions remain reachable and submenu returns home',async()=>{
+ const f=fixture();await f.send('/start');
+ const labels=()=>f.calls.at(-1).payload.reply_markup.keyboard.flat().map(b=>b.text);
+ assert.equal(labels().length,6);
+ assert.ok(labels().includes('✍️ پۆستەکان'));assert.ok(labels().includes('📣 ڕیکلام'));
+ await f.send('✍️ پۆستەکان');assert.ok(labels().includes('✍️ پۆستی نوێ'));assert.ok(labels().includes('📋 ڕەشنووسەکان'));
+ await f.send('🏠 سەرەکی');assert.equal(labels().length,6);
+ await f.send('🖼 میدیا');assert.ok(labels().includes('🖼 وێنە'));assert.ok(labels().includes('🎵 مۆسیقا'));
+ await f.send('📊 ئامار');assert.ok(labels().includes('📈 ئاماری پۆستەکان'));assert.ok(labels().includes('🤖 مۆدێلەکان'));
+ await f.send('⚙️ ڕێکخستنەکان');assert.ok(labels().includes('👤 بەڕێوەبەر'));assert.ok(labels().includes('⏯ بڵاوکردنەوەی خۆکار'));
+ await f.send('📚 سەرچاوەکان');assert.ok(labels().includes('📚 نموونەگیریی گرووپ'));
+});
+test('second administrator compact menu does not expose owner-only controls',async()=>{
+ const f=fixture();f.db.prepare("INSERT INTO editor_access(id,handle,active_id) VALUES(1,'editor','77')").run();
+ const send=text=>f.send(text,{owner:77,chat:77,username:'editor'});const labels=()=>f.calls.at(-1).payload.reply_markup.keyboard.flat().map(b=>b.text);
+ await send('/start');assert.equal(labels().length,6);assert.ok(!labels().includes('⚙️ ڕێکخستنەکان'));
+ await send('🖼 میدیا');assert.ok(labels().includes('🎵 مۆسیقا'));assert.ok(!labels().includes('🖼 وێنە'));
+ await send('📊 ئامار');assert.ok(labels().includes('📊 دۆخ'));assert.ok(!labels().includes('🤖 مۆدێلەکان'));
+ await send('📚 سەرچاوەکان');assert.ok(!labels().includes('📚 نموونەگیریی گرووپ'));
 });
