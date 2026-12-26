@@ -7,6 +7,24 @@ const audioBrand='ئاوێنەی ژیان';
 const normalizedBrand=v=>typeof v==='string'?v.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu,''):'';
 const defaultAudioCaption='🎵 مۆسیقای ئاوێنەی ژیان\n🌿 گوێ بگرە و ئارام بە';
 const audioLabel=v=>typeof v==='string'?v.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim().slice(0,100):'';
+// Only remove channel promotion, not actual artist/song credits. An entire ambiguous
+// promotional field is discarded; explicit clean pipe-separated credits survive.
+const channelPromotion=v=>typeof v==='string'&&/(?:@\s*[\p{L}\p{N}_]+|(?:https?:\/\/|www\.|tg:\/\/|(?:t\.me|telegram\.me|telegram\.dog)\/))/iu.test(v.normalize('NFKC').replace(/\p{Cf}/gu,''));
+function audioMetadata(a,sourceTitle=''){
+ const source=normalizedBrand(sourceTitle);
+ const isPromo=v=>channelPromotion(v)||(source&&normalizedBrand(v)===source);
+ const clean=v=>audioLabel(typeof v==='string'?v.normalize('NFC'):'').split(/\s*\|\s*/u).filter(x=>x&&!isPromo(x)).join(' | ');
+ const title=clean(a.title)||'مۆسیقا',performer=clean(a.performer);
+ const changed=(title!==audioLabel(a.title)&&!!audioLabel(a.title))||performer!==audioLabel(a.performer);
+ return {...a,title,performer:performer||audioBrand,brand_replaced:!!(a.brand_replaced||changed)};
+}
+function audioCaption(value,sourceTitle=''){
+ const supplied=sourceBody(value??'');
+ const source=normalizedBrand(sourceTitle);
+ const cleaned=(supplied??'').split('\n').filter(line=>!channelPromotion(line)&&!(source&&normalizedBrand(line)===source)).join('\n').trim();
+ return cleaned&&soraniText(cleaned)?cleaned:defaultAudioCaption;
+}
+
 const modelIdPattern=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/;
  // Documented free-plan models only for explicit upgrade_required fallback; no plan purchase.
 const freeModels=new Set(['gpt-6.2-astra','gpt-6-luna','claude-haiku-5.5','deepseek-v4.1-flash-1017','grok-4.7','glm-5.3-flash']);
@@ -1006,7 +1024,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(!changed){if(picture)await run(e,"UPDATE image_generation SET state='unused' WHERE post_id=? AND state='generated'",id);return 'ڕەشنووس بەردەست نییە یان وەستاندراوە.';}
   if(picture&&!(await first(e,'SELECT auto_image FROM settings WHERE id=1'))?.auto_image){await run(e,"UPDATE image_generation SET state='unused' WHERE post_id=? AND state='generated'",id);picture=null;}
   const p=await first(e,'SELECT body,photo_file_id,audio_json FROM posts WHERE id=?',id);
-  if(p.audio_json)p.body=soraniText(p.body)?p.body:defaultAudioCaption;
+  if(p.audio_json)p.body=audioCaption(p.body);
   let audioPayload=null;
   if(p.audio_json){
    try{audioPayload=await prepareAudio(e,JSON.parse(p.audio_json),p.body);}
@@ -1039,14 +1057,11 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
  }
  async function saveAudio(e,a,time,message={}){
   if(!safeAudioId(a.file_id)||!['audio/mpeg','audio/mp4','audio/x-m4a'].includes(a.mime_type)||!Number.isSafeInteger(a.file_size)||a.file_size<1||a.file_size>50*1024*1024)return 'تەنها فایلی MP3 یان M4A تا ٥٠ مێگابایت.';
-  const meta={file:a.file_id,size:a.file_size,mime:a.mime_type,title:audioLabel(a.title)||'مۆسیقا',performer:audioLabel(a.performer),duration:Number.isSafeInteger(a.duration)&&a.duration>0?a.duration:null};
   const origin=message.forward_origin;
-  if(origin?.type==='channel'&&origin.chat?.title){
-   const source=normalizedBrand(origin.chat.title), performer=normalizedBrand(meta.performer);
-   if(source&&source===performer){meta.performer=audioBrand;meta.brand_replaced=true;}
-  }
-  const supplied=sourceBody(message.caption??'');
-  const body=supplied&&soraniText(supplied)?supplied:defaultAudioCaption;
+  const sourceTitle=origin?.type==='channel'?origin.chat?.title:'';
+  const meta=audioMetadata({file:a.file_id,size:a.file_size,mime:a.mime_type,title:audioLabel(a.title)||'مۆسیقا',performer:audioLabel(a.performer),duration:Number.isSafeInteger(a.duration)&&a.duration>0?a.duration:null,forwarded:!!origin},sourceTitle);
+  const body=audioCaption(message.caption,sourceTitle);
+  if(meta.size>COVER_LIMIT&&(meta.forwarded||meta.brand_replaced))return '⚠️ فایلەکە گەورەیە و کاوەری بێ نیشانی کەناڵەکانی تر پشتڕاست ناکرێتەوە. فایلی خاوێن تا ٨ مێگابایت بنێرە.';
   const fingerprint=hex(await sha('audio:'+(safeAudioId(a.file_unique_id)?a.file_unique_id:a.file_id)));
   const inserted=await run(e,`INSERT OR IGNORE INTO posts(body,fingerprint,category,state,created,updated,audio_json)
    SELECT ?,?,'audio','draft',?,?,? WHERE (SELECT paused FROM settings WHERE id=1)=0
@@ -1062,9 +1077,11 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    return 'مۆسیقاکە دووبارەیە، ڕیز پڕە یان وەستاندراوە.';
   }
   const p=await first(e,'SELECT id FROM posts WHERE fingerprint=?',fingerprint);
-  return buttons('🎵 ڕەشنووسی مۆسیقا #'+p.id+'\n\n'+meta.title+(meta.performer?' · '+meta.performer:'')+'\n'+body+'\n\n'+(meta.size<=COVER_LIMIT?'کاوەری تایبەتی کەناڵ لە کاتی ناردندا زیاد دەکرێت.':'فایل گەورەیە؛ بێ گۆڕینی کاوەری ئەسڵی بڵاودەکرێتەوە.')+'\nتەنها ئەگەر مافی بڵاوکردنەوەت هەیە پشتڕاستی بکەوە؛ نۆرەی خۆکار بۆ بڵاوکردنەوەی داهاتووە.',musicRows(p.id));
+  return buttons('🎵 ڕەشنووسی مۆسیقا #'+p.id+'\n\n'+meta.title+(meta.performer?' · '+meta.performer:'')+'\n'+body+'\n\n'+(meta.size<=COVER_LIMIT?'کاوەری تایبەتی کەناڵ لە کاتی ناردندا زیاد دەکرێت.':'فایل گەورەیە؛ بێ گۆڕینی کاوەری ئەسڵی بڵاودەکرێتەوە.')+'\nتەنها ئەگەر مافی بڵاوکردنەوە بەبێ بانگەشەی کەناڵی سەرچاوەت هەیە پشتڕاستی بکەوە؛ ناوی هونەرمەند دەپارێزرێت. نۆرەی خۆکار بۆ داهاتووە.',musicRows(p.id));
  }
  async function prepareAudio(e,a,caption){
+  a=audioMetadata(a);caption=audioCaption(caption);
+  if(a.size>COVER_LIMIT&&(a.forwarded||a.brand_replaced))throw Error('unverified_cover');
   if(!safeAudioId(a.file)||!['audio/mpeg','audio/mp4','audio/x-m4a'].includes(a.mime)||!Number.isSafeInteger(a.size)||a.size<1||a.size>50*1024*1024)throw Error('invalid_audio');
   const signed=signedPost(caption);
   const payload={chat_id:e.TELEGRAM_CHANNEL_ID,audio:a.file,caption:signed.text,caption_entities:signed.entities,title:(a.brand_replaced?a.title:a.title+' | ئاوێنەی ژیان').slice(0,128)};
@@ -1151,9 +1168,14 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   return {text:`📝 ڕەشنووس #${p.id} · مۆڵەتدار${sample.photo_file_id?' 🖼':''}\n\n${sample.body||'وێنە'}\n\n/approve ${p.id}\n/reject ${p.id}`,photo_file_id:sample.photo_file_id};
  }
  async function previewDraft(e,id){
-  const p=await first(e,"SELECT id,body,photo_file_id,category FROM posts WHERE id=? AND state='draft'",id);
+  const p=await first(e,"SELECT id,body,photo_file_id,category,audio_json FROM posts WHERE id=? AND state='draft'",id);
   if(!p)return 'ڕەشنووس بەردەست نییە.';
-  return {text:`📝 ڕەشنووس #${p.id} · پێشبینین${p.photo_file_id?' 🖼':''}\n\n${p.body||'وێنە'}\n\n/approve ${p.id}\n/reject ${p.id}`,photo_file_id:p.photo_file_id};
+  if(p.category==='audio'&&p.audio_json){
+   const meta=audioMetadata(JSON.parse(p.audio_json));
+   if(meta.size>COVER_LIMIT&&(meta.forwarded||meta.brand_replaced))return '⚠️ کاوەری فایلە گەورەکە پشتڕاست ناکرێتەوە؛ فایلی خاوێن تا ٨ مێگابایت بنێرە.';
+   return buttons('🎵 ڕەشنووسی مۆسیقا #'+p.id+'\n\n'+meta.title+' · '+meta.performer+'\n'+audioCaption(p.body)+'\n\nتەنها بە مۆڵەتی بڵاوکردنەوە پشتڕاستی بکەوە.',musicRows(p.id));
+  }
+  return {text:`📝 ڕەشنووس #${p.id} · پێشبینین${p.photo_file_id?' 🖼':''}\n\n${(p.category==='audio'?audioCaption(p.body):p.body)||'وێنە'}\n\n/approve ${p.id}\n/reject ${p.id}`,photo_file_id:p.photo_file_id};
  }
  async function directPhoto(e,m,time){
   const photo=m.photo?.at(-1)?.file_id;
@@ -1272,7 +1294,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(!arg&&(cmd==='/pause'||cmd==='/resume')){await run(e,'UPDATE settings SET paused=? WHERE id=1',cmd==='/pause'?1:0);return cmd==='/pause'?'وەستاندرا. ناردنی دەستپێکراو ناکرێت بگەڕێندرێتەوە.':'دەستپێکردەوە.';}
   if(!arg&&cmd==='/queue'){
    const posts=await all(e,"SELECT id,body,state,category,audio_scheduled FROM posts WHERE state IN ('draft','uncertain','sending') ORDER BY id DESC LIMIT 5");
-   return buttons(posts.length?posts.map(p=>`#${p.id} · ${states[p.state]??p.state}\n${p.body}\n${p.state==='draft'?'':'⚠️ کەناڵەکە بپشکنە'}`).join('\n\n'):'هیچ ڕەشنووسێک نییە.',posts.filter(p=>p.state==='draft').flatMap(p=>[['👁 پیشاندانی #'+p.id],...(p.category==='audio'?musicRows(p.id):approveRows(p.id))]));
+   return buttons(posts.length?posts.map(p=>`#${p.id} · ${states[p.state]??p.state}\n${p.category==='audio'?audioCaption(p.body):p.body}\n${p.state==='draft'?'':'⚠️ کەناڵەکە بپشکنە'}`).join('\n\n'):'هیچ ڕەشنووسێک نییە.',posts.filter(p=>p.state==='draft').flatMap(p=>[['👁 پیشاندانی #'+p.id],...(p.category==='audio'?musicRows(p.id):approveRows(p.id))]));
   }
   if(!arg&&cmd==='/status'){
    const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
