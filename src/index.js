@@ -41,18 +41,39 @@ export function scheduledTopic(time){
 const kurdishMonths=['خاکەلێوە','گوڵان','جۆزەردان','پووشپەڕ','گەلاوێژ','خەرمانان','ڕەزبەر','گەڵاڕێزان','سەرماوەز','بەفرانبار','ڕێبەندان','ڕەشەمە'];
 const kurdishWeekdays=['یەکشەممە','دووشەممە','سێشەممە','چوارشەممە','پێنجشەممە','هەینی','شەممە'];
 const morningWishes=[
- 'هیوای ڕۆژێکی پڕ لە ئارامی و خۆشی بۆتان دەخوازم. 🌿',
- 'ڕۆژێکی خۆش و پڕ لە هیوا بۆ هەمووتان. 🌼',
- 'خوا بکات ئەمڕۆ دڵتان شاد و لەشتان ساغ بێت. 🤍',
- 'بە هیوای بەیانییەکی ئارام و ڕۆژێکی خۆش. 🌱',
- 'با ئەمڕۆتان پڕ بێت لە پێکەنین و خۆشی. ☀️',
- 'هیوام وایە ئەمڕۆ هەواڵی خۆش ببیستن. 🌸',
- 'با ئەم بەیانییە دەستپێکی ڕۆژێکی جوان بێت. 🌿',
- 'بەیانییەکتان خۆش و دڵتان هەمیشە شاد بێت. 🤍',
- 'ئارامی و تەندروستی بۆ هەمووتان دەخوازم. 🌱',
- 'بە دڵێکی پڕ لە هیوا دەست بە ڕۆژەکەتان بکەن. 🌼',
- 'پێکەنین لەسەر لێوتان و شادی لە دڵتان بێت. ☀️',
- 'ڕۆژێکی شیرین و سەرکەوتوو بۆ هەمووتان. 🌸'
+ 'هیوای بەیانییەکی ئارام و ڕۆژێکی پڕ لە خۆشی بۆ ئێوەی بەڕێز دەخوازین.',
+ 'ڕۆژێکی خۆش، تەندروستی و سەرکەوتن بۆ هەمووتان بە ئاوات دەخوازین.',
+ 'بە هیوای ڕۆژێکی پڕ لە ئارامی، شادی و هەواڵی خۆش بۆ ئێوە.',
+ 'هیوامان وایە ئەم بەیانییە دەستپێکی ڕۆژێکی جوان بۆ هەمووتان بێت.',
+ 'بە هیوای ڕۆژێکی ئارام و دڵێکی پڕ لە هیوا بۆ ئێوەی بەڕێز.',
+ 'ئارامی، تەندروستی و خۆشی بۆ هەموو ئازیزانمان دەخوازین.'
+];
+// Original short Kurdish couplets, selected by local day; no quotation or attribution.
+const morningVerses=[
+ 'خۆر لە پشت چیاوە هێواش هەڵدێت،\nلە دڵی پڕ لە هیواش، خۆشی دەڕوێت.',
+ 'بەیانی دێت بە دەنگی باڵندەکان،\nڕۆژ ڕووناک دەبێت بە پێکەنینی ئازیزان.',
+ 'با دڵت وەک بەهار هەمیشە گەش بێت،\nهەر ڕۆژێکت لە ڕۆژی ڕابردوو خۆشتر بێت.',
+ 'هەوا ساردە و خۆر هێواش هەڵدێت،\nبۆنی چا دڵی ماڵەکە گەرم دەکات.',
+ 'خۆر لەسەر قەدی چیا دەدرەوشێتەوە،\nلەگەڵ ڕۆژدا هیواش دەگەڕێتەوە.',
+ 'شەو هەرچەندە درێژ بێت، بەیانی دێت،\nدڵ هەرچەندە خەمبار بێت، هیوا دەڕوێت.',
+ 'دەنگی باران لەسەر پەنجەرە خۆشە،\nبەیانی لەگەڵ ئازیزان خۆشترە.',
+ 'بە هیوای ڕۆژێکی نوێ دەست پێ دەکەین،\nخۆشییە سادەکانی ژیان لەبیر ناکەین.',
+ 'گوڵەکان بە هەوای بەیانی دەجووڵێن،\nخۆر لە ئاسمانی پاکدا دەدرەوشێتەوە.',
+ 'لە سەرەتای ڕۆژدا دڵمان پڕ بێت لە هیوا،\nلە کۆتایی ڕۆژدا دڵمان ئارام بێت.',
+ 'دەنگی ئازیزان دڵ خۆش دەکات،\nپێکەنینیان ڕۆژمان جوان دەکات.',
+ 'پەنجەرەکەم دەکەمەوە بۆ هەوای پاک،\nئەمڕۆ دەست بە ڕۆژەکەم دەکەم بە دڵێکی گەش.',
+ 'هەر کاتێک خۆر هەڵدێت و هەوا ڕوون دەبێت،\nلە دڵمدا هیوایەکی نوێ دەگەشێتەوە.',
+ 'بەیانی بە بۆنی نان و چا دەست پێ دەکات،\nخۆشی بە پێکەنینی ئازیزان تەواو دەبێت.',
+ 'گەڵایەک لە هەوای بەیانیدا دەجووڵێت،\nهیوایەکیش لە دڵدا هێواش دەڕوێت.',
+ 'دەست لە هیوای خۆت هەرگیز هەڵمەگرە،\nلە دوای هەر شەوێک، خۆرێک هەڵدێت.',
+ 'بەیانییەکی ڕوون و ئاسمانێکی شین،\nئارەزووی شادی بۆ هەمووان دەکەین.',
+ 'هەر گوڵێک بە ڕووناکیی خۆر دەژی،\nدڵیش بە خۆشەویستی و هیوا دەژی.',
+ 'باران دەبارێت و خاک بۆنێکی خۆش دەدات،\nبەیانی هیوای ڕۆژێکی ترمان پێ دەدات.',
+ 'خۆر هەڵدێت و سێبەر کورت دەبێتەوە،\nڕۆژ بە هیواوە لە نوێوە دەست پێ دەکات.',
+ 'ئەم بەیانییە، گوێ لە دەنگی باڵندەکان بگرە،\nلە نێو خۆشییە بچووکەکاندا ئارامی بدۆزەوە.',
+ 'لە ژێر تیشکی خۆری بەیانیدا دڵ ئارام دەبێت،\nبە هەناسەیەکی قوڵ هیوای نوێ دەدۆزینەوە.',
+ 'هەر ڕۆژێک چەند ساتێکی خۆشی تێدایە،\nخۆشی هەر لە نێو ئەو ساتە بچووکانەدایە.',
+ 'بەیانی خۆشە کاتێک دڵمان ئارامە،\nجوانیی ژیان لە نێو ئەو ئارامییەدایە.'
 ];
 const kurdishDigits=v=>String(v).replace(/[0-9]/g,x=>'٠١٢٣٤٥٦٧٨٩'[Number(x)]);
 const dateNumber=(y,m,d)=>kurdishDigits([y,String(m).padStart(2,'0'),String(d).padStart(2,'0')].join('/'));
@@ -69,7 +90,8 @@ function morningDateParts(time){
 export function morningCalendar(time){
  const {local,solar,ordinal}=morningDateParts(time);
  const wish=morningWishes[((ordinal%morningWishes.length)+morningWishes.length)%morningWishes.length];
- return '☀️ بەیانی باش، '+kurdishWeekdays[local.getUTCDay()]+'\n\n'+wish+'\n\n📅 ڕۆژژمێری ئەمڕۆ\nکوردی: '+kurdishDigits(solar.day)+'ی '+kurdishMonths[solar.month-1]+' '+kurdishDigits(solar.year+1321)+'\nهەتاوی: '+dateNumber(solar.year,solar.month,solar.day)+'\nزایینی: '+dateNumber(local.getUTCFullYear(),local.getUTCMonth()+1,local.getUTCDate());
+ const verse=morningVerses[((ordinal%morningVerses.length)+morningVerses.length)%morningVerses.length];
+ return '☀️ بەیانی باش و ڕۆژتان خۆش\n\n'+wish+'\n\n📅 ڕۆژژمێری ئەمڕۆ | '+kurdishWeekdays[local.getUTCDay()]+'\nساڵنامەی کوردی: '+kurdishDigits(solar.day)+'ی '+kurdishMonths[solar.month-1]+' '+kurdishDigits(solar.year+1321)+'\nساڵنامەی هەتاوی: '+dateNumber(solar.year,solar.month,solar.day)+'\nساڵنامەی زایینی: '+dateNumber(local.getUTCFullYear(),local.getUTCMonth()+1,local.getUTCDate())+'\n\n✒️ بەیتێکی شیعر\n'+verse;
 }
 function morningScene(time){
  const {solar,ordinal}=morningDateParts(time),season=Math.floor((solar.month-1)/3);
@@ -148,9 +170,23 @@ function editorialEntities(text, base=0) {
  return entities;
 }
 const channelSignature='🌿 ئاوێنەی ژیان | @AweneyJiyan';
+function morningEntities(body){
+ const blocks=body.split('\n\n');
+ if(blocks.length!==4||!blocks[3].startsWith('✒️ بەیتێکی شیعر\n'))return editorialEntities(body);
+ const datesStart=blocks[0].length+blocks[1].length+4;
+ const poemStart=datesStart+blocks[2].length+2;
+ const titleLength=blocks[3].indexOf('\n');
+ const verseStart=poemStart+titleLength+1;
+ const verseLength=body.length-verseStart;
+ return [{type:'bold',offset:0,length:blocks[0].length},
+  {type:'bold',offset:datesStart,length:blocks[2].length},
+  {type:'bold',offset:poemStart,length:titleLength},
+  {type:'blockquote',offset:verseStart,length:verseLength},
+  {type:'bold',offset:verseStart,length:verseLength}];
+}
 function signedPost(body,category=null){
  const text=body+'\n\n'+channelSignature;
- const entities=[...(category==='morning'?[{type:'bold',offset:0,length:body.length}]:editorialEntities(body)),{type:'text_link',offset:text.length-'@AweneyJiyan'.length,length:'@AweneyJiyan'.length,url:'https://t.me/AweneyJiyan'}];
+ const entities=[...(category==='morning'?morningEntities(body):editorialEntities(body)),{type:'text_link',offset:text.length-'@AweneyJiyan'.length,length:'@AweneyJiyan'.length,url:'https://t.me/AweneyJiyan'}];
  return {text,entities};
 }
 const cleanHandle = input => {
