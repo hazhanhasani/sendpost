@@ -26,6 +26,14 @@ async function panel(path,data){
   for(const q of fs.readFileSync('migrations/'+f,'utf-8').split(';'))if(q.trim())await db.prepare(q).run();
  }
  await send(1,'/status');assert.match(calls.at(-1)[1],/تاران/);
+ const firstAlarm=await panel('scheduler/ensure',{});
+ const overview=await panel('status');
+ assert.ok(firstAlarm.alarm>Date.now());
+ assert.equal((await panel('scheduler/ensure',{})).alarm,firstAlarm.alarm);
+ assert.ok(overview.next_slot>=firstAlarm.alarm);
+ assert.ok(overview.tomorrow[0].at>overview.schedule.at(-1).at);
+ assert.deepEqual(overview.weekly,[]);
+ assert.equal(overview.music_queued,0);
  await send(2,'/draft nature');await send(2,'/draft nature');
  console.log('Webhook returned, calls',calls.map(x=>x[0]));
  for(let i=0;i<80&&calls.length<6;i++)await new Promise(r=>setTimeout(r,100));

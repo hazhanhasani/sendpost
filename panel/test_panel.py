@@ -13,6 +13,14 @@ class Tests(unittest.TestCase):
   self.assertNotIn("editor_id",public_status({"editor_id":"123","editor_active":True,"counts":{}}))
   self.assertEqual(len(ACTIONS),6)
 
+ def test_schedule_and_aggregates_survive_status_filter(self):
+  fields={"schedule":[{"at":123,"kind":"morning"}],"tomorrow":[{"at":456,"kind":"music"}],
+   "growth_day":7,"music_queued":1,"as_of":111,"weekly":[{"at":100,"n":3}],"next_slot":123}
+  data=public_status(dict(fields,editor_id=987654,token="private"))
+  for k,v in fields.items():self.assertEqual(data[k],v)
+  self.assertNotIn("editor_id",data)
+  self.assertNotIn("token",data)
+
 class PerformanceTests(unittest.TestCase):
  def test_metrics_are_numeric_only_and_restricted_to_known_ids(self):
   from types import SimpleNamespace as S

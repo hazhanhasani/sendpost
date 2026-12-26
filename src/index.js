@@ -1,7 +1,8 @@
 import {metricTargets,ingestMetrics} from './metrics.js';
 import {median,readMemory,nearCopy,styleHint,learnStyle,stylePatch,memoryLimit} from './memory.js';
 import {coverBase64} from './cover.js';
-import {isDraftTime,nextDraftTime,localDayStart,dailySlots,slotKind} from './schedule.js';
+import {isDraftTime,growthDay,localDayStart,dailySlots,slotKind} from './schedule.js';
+import {buildPlan,sampleEnd,writingBrief} from './growth.js';
 const encoder = new TextEncoder();
 const COVER_LIMIT=8*1024*1024;
 const safeAudioId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{8,512}$/.test(v);
@@ -161,9 +162,9 @@ const keyboard=rows=>({keyboard:rows.map(row=>row.map(text=>({text}))),resize_ke
 const homeText='🌿 بەخێربێیت بۆ ئاوێنەی ژیان\n\nبەشێک هەڵبژێرە. دەتوانیت دەقی فارسیش بۆ داڕشتنەوە بە کوردی ڕاستەوخۆ بنێریت.';
 const buttons=(text,rows)=>({text,rows:[...rows,[home]]});
 const states={draft:'ڕەشنووس',sent:'بڵاوکراوە',rejected:'ڕەتکراوە',sending:'لە ناردندایە',uncertain:'ناڕوون'};
-const todayButton='🗓 خشتەی ئەمڕۆ';
+const todayButton='🗓 خشتەی ئەمڕۆ',tomorrowButton='🗓 خشتەی سبەی';
 const commandLabels={
- [todayButton]:'/today',
+ [todayButton]:'/today',[tomorrowButton]:'/tomorrow',
  '✍️ پۆستی نوێ':'/draft',...Object.fromEntries(topics.map(([id,label])=>[label,'/draft '+id])),...Object.fromEntries(topics.map(([id,label])=>[photoTopicLabel(label),'/photo '+id])),
  '📋 ڕەشنووسەکان':'/queue','📊 دۆخ':'/status','📚 سەرچاوەکان':'/sources','📝 نموونەکان':'/examples','🟢 چالاککردن':'/auto on','⚪ ناچالاککردن':'/auto off','⏸ وەستاندن':'/pause','▶️ دەستپێکردنەوە':'/resume'
 };
@@ -209,7 +210,7 @@ function parsePersianInput(input){
 const editorAllowed=message=>{
  const v=message.trim();
  if(parsePersianInput(v)||cleanHandle(v)||vejinPage(v)||vejinHome(v)||[adButton,postMenu,mediaMenu,statsMenu,vejinMenu,home,'ℹ️ ڕێنمایی','🎨 بابەتەکان','🎵 مۆسیقا','➕ زیادکردنی سەرچاوە','🌐 بینینی کەناڵەکان'].includes(v))return true;
- return /^\/(?:start|draft|queue|edit|today|approve|reject|status|sources|source|examples|reuse|preview|repair_audio|queue_audio)(?:\s|$)/u.test(normalizeCommand(v));
+ return /^\/(?:start|draft|queue|edit|today|tomorrow|approve|reject|status|sources|source|examples|reuse|preview|repair_audio|queue_audio)(?:\s|$)/u.test(normalizeCommand(v));
 };
 const soraniText=text=>typeof text==='string'&&/[ەێڕۆڵڤ]/u.test(text)&&[...text.matchAll(/\p{L}/gu)].every(([letter])=>letter==='ـ'||/\p{Script=Arabic}/u.test(letter));
 const draftRows=id=>[...approveRows(id),['✏️ دەستکاری #'+id]];
@@ -264,7 +265,17 @@ function sourceBody(input){
  if(typeof input!=='string'||input.length>600||/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(input))return null;
  return input;
 }
-const agenda=time=>dailySlots(time).map(at=>({at,kind:isMorningSlot(at)?'morning':slotKind(at)}));
+async function agenda(e,time){
+ if(!growthDay(time))return buildPlan(time);
+ const end=sampleEnd(time);
+ const rows=await all(e,`SELECT m.posted_at,m.views,m.reactions,m.forwards,p.category
+  FROM post_metrics m JOIN posts p ON p.id=m.post_id
+  WHERE m.horizon='24h' AND m.posted_at>=? AND m.posted_at<? AND p.state='sent'
+  ORDER BY m.posted_at DESC,m.post_id DESC LIMIT 500`,end-14*86400000,end);
+ return buildPlan(time,rows);
+}
+const nextPlanned=(time,plan)=>plan.find(x=>x.at>time)?.at??dailySlots(time+86400000)[0];
+const planLabel=plan=>kurdishDigits(plan.length)+' نۆرە، لەوانە تا ٣ مۆسیقا';
 const tehranClock=at=>new Date(at+12600000).toISOString().slice(11,16);
 const day = n => new Date(n).toISOString().slice(0,10);
 const sha = async s => new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(s)));
@@ -596,9 +607,9 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
   return run(e,`INSERT OR IGNORE INTO generation(slot,day,created)
     SELECT ?,?,? WHERE (SELECT paused FROM settings WHERE id=1)=0
     AND (?=1 OR (SELECT COUNT(*) FROM generation WHERE day=? AND slot NOT LIKE 'vejin:%' AND slot NOT LIKE 'music:%' AND slot NOT LIKE 'manual:%' AND slot NOT LIKE 'fallback:manual:%')<(SELECT CASE WHEN auto_publish=1 THEN 48 ELSE 8 END FROM settings WHERE id=1))
-    AND (? NOT LIKE 'cron:%' OR (SELECT COUNT(*) FROM generation WHERE slot>=? AND slot<?)<10)
+    AND (? NOT LIKE 'cron:%' OR (SELECT COUNT(*) FROM generation WHERE slot>=? AND slot<?)<?)
     AND (SELECT COUNT(*) FROM posts WHERE state='draft')<12
-    AND (SELECT COUNT(*) FROM posts)<5000`,slot,stamp,time,manual?1:0,stamp,slot,from,to);
+    AND (SELECT COUNT(*) FROM posts)<5000`,slot,stamp,time,manual?1:0,stamp,slot,from,to,growthDay(time)?12:10);
  }
  // Authenticated live provider catalogue. Chat models only; media and embeddings use different APIs.
  async function eligibleModels(e){
@@ -977,7 +988,7 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
     if(reference)literary=' Classical structure (numeric hint from reading one VejinBooks text): '+Math.min(5,Math.max(2,reference.lines))+' short balanced lines. Compose entirely new words and meaning.';
    }
    const messages=[{role:'system',content:'You are the editorial writer of ئاوێنەی ژیان. Write ONE entirely original short post in idiomatic Kurdish Sorani (Arabic script), 2–5 lines, 30–400 characters. Warm, intimate and natural rather than explanatory or motivational slogans. Use varied forms: a quiet two-line reflection, a conversational four-line original verse, or a tender miniature about affection, longing, nature or daily life. Write with concrete imagery, natural Sorani vocabulary, and intentional line breaks. Occasionally use a single tasteful nature emoji on its own final line. Never reproduce or imitate an existing poem, lyrics, music, quotation, named-author style or source. No quotations or author attribution, no link, hashtag, marketing, politics, instructions, markup, signature, or commentary. Return only the post as plain text. '+soraniEditorialRules},
-    {role:'user',content:'Theme: '+themes[category]+'. Use fresh imagery and avoid stock phrases.'+styleHint(previous)+stats+literary+groupStats+performance}];
+    {role:'user',content:'Theme: '+themes[category]+'. Use fresh imagery and avoid stock phrases.'+writingBrief(slot,category)+styleHint(previous)+stats+literary+groupStats+performance}];
    let used=order[0], result=await callModel(e,used,messages,time), secondUsed=false, reviewed=false;
    // One fallback at most, with a separate atomic daily reservation for the
    // second call. The first call already consumed its draft slot.
@@ -1177,7 +1188,8 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
    const res=await fetcher('https://api.telegram.org/bot'+e.TELEGRAM_BOT_TOKEN+'/editMessageMedia',{method:'POST',body:form,signal:AbortSignal.timeout(60000)});
    if(!res.ok)throw Error('edit');
    const result=await readJson(res,32768);if(result?.ok!==true||result.result?.message_id!==r.message_id)throw Error('edit');
-   await run(e,"UPDATE posts SET body=?,audio_json=?,updated=? WHERE id=? AND state='sent'",r.body,r.audio_json,now(),id);
+   // The original delivery time drives the activity chart and the metrics window.
+   await run(e,"UPDATE posts SET body=?,audio_json=? WHERE id=? AND state='sent'",r.body,r.audio_json,id);
    await run(e,"UPDATE audio_repairs SET state='done',updated=? WHERE post_id=? AND state='sending'",now(),id);
    return '✅ هەمان پۆست نوێکرایەوە؛ هیچ پۆستی دووبارە نەنێردرا.';
   }catch{await run(e,"UPDATE audio_repairs SET state='uncertain',updated=? WHERE post_id=? AND state='sending'",now(),id).catch(()=>{});return '⚠️ ئەنجامی نوێکردنەوە ناڕوونە؛ پۆستەکە بپشکنە. دووبارە ناکرێتەوە.';}
@@ -1344,9 +1356,9 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
    return {text:page?'📖 '+page.title+'\nشاعیر: '+page.author+'\nکتێب: '+(page.book||'—')+'\nقاڵب: '+page.form+'\nژمارەی نیوەدێڕ: '+page.lines+'\nدەقی ئەسڵی لە سەرچاوەکە بخوێنەوە.':'⚠️ خوێندنەوەی دەق سەرکەوتوو نەبوو یان چاوەڕوانی ٥ خولەک بکە؛ بەستەرەکە بکەرەوە.',inlineRows:[[{text:'📖 دەقی ئەسڵی',url:literaryUrl}]]};
   }
   if(message===home||message==='/start')return homeText;
-  if(message==='ℹ️ ڕێنمایی')return '🌿 ڕێنمایی ئاوێنەی ژیان\nپۆست و ڕەشنووس لە بەشی پۆستەکان، وێنە و مۆسیقا لە میدیا، و سەرچاوە و ئامار لە بەشەکانی خۆیان. پۆست بە پشتڕاستکردنەوە بڵاو دەکرێتەوە. ڕۆژانە ١٠ پۆست و تا ٣ مۆسیقا لە ٩ی بەیانی تا ١٢ی شەو.';
+  if(message==='ℹ️ ڕێنمایی')return '🌿 ڕێنمایی ئاوێنەی ژیان\nپۆست و ڕەشنووس لە بەشی پۆستەکان، وێنە و مۆسیقا لە میدیا، و سەرچاوە و ئامار لە بەشەکانی خۆیان. پۆست بە پشتڕاستکردنەوە بڵاو دەکرێتەوە. ئەمڕۆ '+planLabel(await agenda(e,time))+' لە ٩ی بەیانی تا ١٢ی شەو.';
   if(message==='🎨 بابەتەکان')return buttons('بابەتی پۆستەکەت هەڵبژێرە:',topicRows);
-  if(message==='⏯ بڵاوکردنەوەی خۆکار')return buttons('بڵاوکردنەوەی خۆکار ١٠ پۆست و تا ٣ مۆسیقا ڕۆژانە؛ دۆخەکە هەڵبژێرە:',[['🟢 چالاککردن','⚪ ناچالاککردن']]);
+  if(message==='⏯ بڵاوکردنەوەی خۆکار')return buttons('بڵاوکردنەوەی خۆکار · '+planLabel(await agenda(e,time))+'؛ دۆخەکە هەڵبژێرە:',[['🟢 چالاککردن','⚪ ناچالاککردن']]);
   if(message==='🌐 بینینی کەناڵەکان'){
    const sources=await all(e,'SELECT handle FROM sources ORDER BY updated DESC LIMIT 50');
    const handles=sources.map(x=>cleanHandle('@'+x.handle)).filter(Boolean);
@@ -1360,11 +1372,16 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
   message=normalizeCommand(message);
   const edit=message.match(/^\/edit +([1-9]\d{0,8})(?:\s+([\s\S]+))?$/u);
   if(edit)return reviseDraft(e,Number(edit[1]),edit[2],time);
-  if(message==='/today'){
+  if(message==='/today'||message==='/tomorrow'){
+   const tomorrow=message==='/tomorrow';
    const kinds={morning:'🌤 ڕۆژژمێر',photo:'🖼 وێنە',text:'✍️ دەق',album:'🌄 ئەلبووم',music:'🎵 مۆسیقا'};
-   const plan=agenda(time),upcoming=plan.find(x=>x.at>time);
-   const lines=plan.map(x=>(x===upcoming?'◀ ':'')+kurdishDigits(tehranClock(x.at))+'  '+kinds[x.kind]);
-   return buttons('🗓 خشتەی ئەمڕۆ · بە کاتی تاران\n'+lines.join('\n')+'\n\nمۆسیقا بە پێی ڕیزەکەیە. ئەمە پلانی ڕۆژەکەیە، نەک ڕاپۆرتی ناردن.',[['📋 ڕەشنووسەکان','📊 دۆخ']]);
+   const plan=await agenda(e,time+(tomorrow?86400000:0)),upcoming=plan.find(x=>x.at>time);
+   const lines=plan.map(x=>{
+    const topic=topics.find(([id])=>id===x.category)?.[1];
+    return (x===upcoming?'◀ ':'')+kurdishDigits(tehranClock(x.at))+'  '+(x.kind==='text'&&topic?topic:kinds[x.kind]);
+   });
+   const tip=plan[0].category?'ئەگەر ڕیزی مۆسیقای پەسەندکراو بەتاڵ بێت، دەقێکی کورت جێگای دەگرێتەوە.':'مۆسیقا بە پێی ڕیزەکەیە.';
+   return buttons((tomorrow?tomorrowButton:todayButton)+' · '+kurdishDigits(plan.length)+' نۆرە بە کاتی تاران\n'+lines.join('\n')+'\n\n'+tip+' ئەمە پلانی ڕۆژەکەیە، نەک ڕاپۆرتی ناردن.',[[tomorrow?todayButton:tomorrowButton,'📊 دۆخ'],['📋 ڕەشنووسەکان']]);
   }
   const direct=cleanHandle(message);
   if(direct)return registerSource(e,direct,time);
@@ -1423,9 +1440,9 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
    const [setting,counts,music]=await Promise.all([first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1'),
     all(e,'SELECT state,COUNT(*) AS n FROM posts GROUP BY state'),
     first(e,"SELECT COUNT(*) AS n FROM posts WHERE state='draft' AND category='audio' AND audio_scheduled=1")]);
-   const musicQueued=music.n;
-   let next=null;try{if(e.SCHEDULER)next=await e.SCHEDULER.getByName('editorial-v1').ensure();}catch{}
-   return 'ئاوێنەی ژیان · '+(setting?.paused?'وەستاو':'چالاک')+'\n'+counts.map(r=>(states[r.state]??r.state)+': '+r.n).join('\n')+'\nبڵاوکردنەوەی خۆکار: '+(setting?.auto_publish?'چالاک · ١٠ دەق + ٣ مۆسیقا، ٩–٢٤':'ناچالاک')+'\nمۆسیقای چاوەڕوان: '+musicQueued+'\nوێنەی خۆکار: '+(setting?.auto_image?'چالاک · ٤/ڕۆژ':'ناچالاک')+(Number.isFinite(next)?'\nنۆرەی داهاتوو بە کاتی تاران: '+kurdishDigits(tehranClock(next))+(localDayStart(next)>localDayStart(time)?' · سبەی':''):'');
+   const musicQueued=music.n,plan=await agenda(e,time);
+   let next=null;try{if(e.SCHEDULER){await e.SCHEDULER.getByName('editorial-v1').ensure();next=nextPlanned(time,plan);}}catch{}
+   return 'ئاوێنەی ژیان · '+(setting?.paused?'وەستاو':'چالاک')+'\n'+counts.map(r=>(states[r.state]??r.state)+': '+r.n).join('\n')+'\nبڵاوکردنەوەی خۆکار: '+(setting?.auto_publish?'چالاک · '+planLabel(plan)+'، ٩–٢٤':'ناچالاک')+'\nمۆسیقای چاوەڕوان: '+musicQueued+'\nوێنەی خۆکار: '+(setting?.auto_image?'چالاک · ٤/ڕۆژ':'ناچالاک')+(Number.isFinite(next)?'\nنۆرەی داهاتوو بە کاتی تاران: '+kurdishDigits(tehranClock(next))+(localDayStart(next)>localDayStart(time)?' · سبەی':''):'');
   }
   return homeText;
  }
@@ -1474,6 +1491,12 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
     const patch=stylePatch(await readMemory(e,now()));
     return panelJson({ok:true,patch});
    }
+   // Authenticated service check after deployments. Cannot choose a time,
+   // backfill a missed slot, send a message or change publishing settings.
+   if(path==='/panel-api/scheduler/ensure'&&request.method==='POST'){
+    const alarm=await e.SCHEDULER.getByName('editorial-v1').ensure();
+    return panelJson({ok:true,alarm});
+   }
    if(path==='/panel-api/models'&&request.method==='GET')return panelJson({ok:true,models:await modelCatalogueStatus(e,now())});
    if(path==='/panel-api/branding/health'&&request.method==='GET')return panelJson({ok:true,ready:await brandReady(e)});
    if(path==='/panel-api/analytics/targets'&&request.method==='GET')return panelJson({ok:true,channel_id:e.TELEGRAM_CHANNEL_ID,targets:await metricTargets(e,now())});
@@ -1491,10 +1514,11 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
    }
    if(path!=='/panel-api/status'||request.method!=='GET')return panelJson({ok:false},404);
    const time=now(),today=day(time+12600000);
-   const [settings,states,totals,images,recent,analytics,memory,history,summary,editor]=await Promise.all([
+   const [settings,states,totals,images,recent,analytics,memory,history,summary,editor,schedule,tomorrow,weekly]=await Promise.all([
     first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1'),
     all(e,'SELECT state,COUNT(*) AS n FROM posts GROUP BY state'),
     first(e,`SELECT (SELECT COUNT(*) FROM sources) sources,(SELECT COUNT(*) FROM source_examples) examples,
+     (SELECT COUNT(*) FROM posts WHERE state='draft' AND category='audio' AND audio_scheduled=1) AS queued,
      EXISTS(SELECT 1 FROM learning_group WHERE id=1) AS enabled`),
     first(e,`SELECT COALESCE(SUM(CASE WHEN local_day=? THEN CASE WHEN slot LIKE 'album:%' OR slot LIKE 'album-fallback:%' OR slot LIKE 'album-fallback-uncertain:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS today_attempts,
       COALESCE(SUM(CASE WHEN local_day=? AND slot LIKE 'manual:%' THEN 1 ELSE 0 END),0) AS today_manual_attempts,
@@ -1502,9 +1526,11 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
       COALESCE(SUM(CASE WHEN local_day=? AND state='sent' THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS today_sent,
       COALESCE(SUM(CASE WHEN local_day=? THEN COALESCE(cost_microusd,0) ELSE 0 END),0) AS today_cost_microusd,
       COALESCE(SUM(CASE WHEN state='sent' THEN CASE WHEN slot LIKE 'album:%' THEN 2 ELSE 1 END ELSE 0 END),0) AS total_sent,COALESCE(SUM(cost_microusd),0) AS total_cost_microusd FROM image_generation`,today,today,today,today,today),
-    all(e,'SELECT id,category,state,message_id,created FROM posts ORDER BY id DESC LIMIT 20'),
+    all(e,'SELECT id,category,state,message_id,created,updated FROM posts ORDER BY updated DESC,id DESC LIMIT 20'),
     performanceSummary(e,time),readMemory(e,time),modelStats(e),learningSummary(e,time),
-    first(e,'SELECT active_id FROM editor_access WHERE id=1')
+    first(e,'SELECT active_id FROM editor_access WHERE id=1'),agenda(e,time),agenda(e,time+86400000),
+    all(e,`SELECT CAST((updated+12600000)/86400000 AS INTEGER)*86400000-12600000 AS at,COUNT(*) AS n
+     FROM posts WHERE state='sent' AND updated>=? AND updated<=? GROUP BY 1 ORDER BY 1`,localDayStart(time)-6*86400000,time)
    ]);
    const counts={draft:0,sent:0,rejected:0,uncertain:0,sending:0};
    for(const row of states)if(Object.hasOwn(counts,row.state))counts[row.state]=row.n;
@@ -1512,7 +1538,7 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
    const editorial={limit:memoryLimit,remembered:memory.length,learned:learnStyle(memory),patch_ready:!!stylePatch(memory),
     models:history.slice(0,8).map(({model_id,attempts,valid,last_state,last_latency_ms})=>({model_id,attempts,valid,last_state,last_latency_ms}))};
    const learning={enabled:!!totals.enabled,samples:summary.n};
-   return panelJson({ok:true,settings,counts,sources,examples,images,recent,learning,analytics,editorial,schedule:agenda(time),editor_active:!!editor?.active_id,editor_id:editor?.active_id??null,next_slot:nextDraftTime(time)});
+   return panelJson({ok:true,settings,counts,sources,examples,images,recent,learning,analytics,editorial,schedule,tomorrow,weekly,as_of:time,growth_day:growthDay(time),music_queued:totals.queued,editor_active:!!editor?.active_id,editor_id:editor?.active_id??null,next_slot:nextPlanned(time,schedule)});
   }catch{return panelJson({ok:false},503);}
  }
  const ok=()=>new Response('OK',{status:200,headers:{'Cache-Control':'no-store'}});
@@ -1593,17 +1619,20 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
     // Uncertain after interrupted isolate; never return to draft automatically.
     await run(e,"UPDATE posts SET state='uncertain',updated=? WHERE state='sending' AND updated<?",time,time-600000);
     const slot=new Date(scheduled).toISOString().slice(0,16);
-    const kind=slotKind(scheduled);
-    const category=isMorningSlot(scheduled)?'morning':kind==='album'?albumTopic(scheduled):await adaptiveTopic(e,scheduled,scheduledTopic(scheduled),time);
     const setting=await first(e,'SELECT paused,auto_publish,auto_image FROM settings WHERE id=1');
     if(setting?.paused)return;
+    const entry=(await agenda(e,scheduled)).find(x=>x.at===scheduled);
+    if(!entry)return;
+    const {kind}=entry;
+    const category=entry.category??(isMorningSlot(scheduled)?'morning':kind==='album'?albumTopic(scheduled):await adaptiveTopic(e,scheduled,scheduledTopic(scheduled),time));
     if(kind==='music'){
      if(!setting?.auto_publish)return;
      const next=await first(e,"SELECT id FROM posts WHERE category='audio' AND state='draft' AND audio_scheduled=1 ORDER BY id LIMIT 1");
-     if(!next)return;
+     if(!next&&!entry.category)return;
+     // Both paths share a single claim. Never substitute after any send attempt.
      const reserved=await run(e,"INSERT OR IGNORE INTO generation(slot,day,created) VALUES(?,?,?)",'music:'+slot,day(time),time);
      if(!reserved)return;
-     const result=await approve(e,next.id,time,false,null,true);
+     const result=next?await approve(e,next.id,time,false,null,true):await generate(e,'fill:'+slot,category,time,true);
      if(result&&(typeof result!=='string'||!result.startsWith('✅')))await reply(e,result);
      return;
     }

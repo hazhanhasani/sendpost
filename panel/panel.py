@@ -274,7 +274,7 @@ def message_metrics(messages,allowed):
  return rows
 
 def public_status(raw):
- return {k:raw.get(k) for k in ("ok","settings","counts","sources","examples","images","recent","learning","analytics","editorial","schedule","editor_active","next_slot")}
+ return {k:raw.get(k) for k in ("ok","settings","counts","sources","examples","images","recent","learning","analytics","editorial","schedule","tomorrow","weekly","as_of","growth_day","music_queued","editor_active","next_slot")}
 def read(name):
  try:return json.loads((D/name).read_text())
  except FileNotFoundError:return None
@@ -320,7 +320,7 @@ def build():
  async def headers(req,handler):
   try: resp=await handler(req)
   except web.HTTPException as exc:resp=web.Response(status=exc.status,text=exc.text,headers=exc.headers)
-  resp.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+  resp.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
   return resp
  async def login(req):
   d=await body(req); p=d.get("password","")
@@ -360,7 +360,7 @@ def build():
    try:result=await asyncio.to_thread(brand_image,raw)
    except Exception:raise web.HTTPBadRequest(text="Unable to process photo")
    return web.Response(body=result,content_type="image/jpeg",headers={"Cache-Control":"no-store"})
- async def health(req):return web.json_response({"ok":True,"version":"0.2.0"})
+ async def health(req):return web.json_response({"ok":True,"version":"0.3.0"})
  async def index(req):
   return web.FileResponse(Path(__file__).parent/"index.html")
  async def asset(req):
