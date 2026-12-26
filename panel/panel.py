@@ -267,14 +267,14 @@ def message_metrics(messages,allowed):
   if ident not in allowed or getattr(m,"post",False) is not True or type(views) is not int or not 0<=views<=10**9 or not date:continue
   forwards=getattr(m,"forwards",None)
   if type(forwards) is not int or not 0<=forwards<=10**9:forwards=None
-  reactions_obj=getattr(m,"reactions",None)
-  counts=[getattr(x,"count",None) for x in (getattr(reactions_obj,"results",None) or [])]
-  reactions=sum(counts) if all(type(x) is int and 0<=x<=10**9 for x in counts) and sum(counts)<=10**9 else None
+  values=getattr(getattr(m,"reactions",None),"results",None)
+  counts=[getattr(x,"count",None) for x in values or []]
+  reactions=sum(counts) if values is not None and all(type(x) is int and 0<=x<=10**9 for x in counts) and sum(counts)<=10**9 else None
   rows.append({"message_id":ident,"posted_at":int(date.timestamp()*1000),"views":views,"forwards":forwards,"reactions":reactions})
  return rows
 
 def public_status(raw):
- return {k:raw.get(k) for k in ("ok","settings","counts","sources","examples","images","recent","learning","analytics","editor_active","next_slot")}
+ return {k:raw.get(k) for k in ("ok","settings","counts","sources","examples","images","recent","learning","analytics","editorial","schedule","editor_active","next_slot")}
 def read(name):
  try:return json.loads((D/name).read_text())
  except FileNotFoundError:return None
@@ -360,7 +360,7 @@ def build():
    try:result=await asyncio.to_thread(brand_image,raw)
    except Exception:raise web.HTTPBadRequest(text="Unable to process photo")
    return web.Response(body=result,content_type="image/jpeg",headers={"Cache-Control":"no-store"})
- async def health(req):return web.json_response({"ok":True})
+ async def health(req):return web.json_response({"ok":True,"version":"0.2.0"})
  async def index(req):
   return web.FileResponse(Path(__file__).parent/"index.html")
  async def asset(req):
@@ -383,7 +383,13 @@ def build():
      return data
   except Exception:raise web.HTTPBadGateway(text="ارتباط با ورکر برقرار نیست.")
  async def status(req):
-  auth(req); data=public_status(await worker("/status"));data["collector"]={"status":analytics["status"],"last":analytics["last"]};data["replica"]=replica_status();return web.json_response(data)
+  auth(req); data=public_status(await worker("/status"));data["collector"]={key:analytics.get(key) for key in ("status","last","accepted","received")};data["replica"]=replica_status();return web.json_response(data)
+ async def style_patch(req):
+  auth(req)
+  result=await worker("/style-patch")
+  patch=result.get("patch")
+  if not isinstance(patch,str) or len(patch)>2048:raise web.HTTPNotFound()
+  return web.Response(text=patch,content_type="text/plain",headers={"Content-Disposition":'attachment; filename="sendpost-style.patch"'})
  async def action(req):
   s=auth(req);csrf(req,s);d=await body(req)
   if d.get("action") not in ACTIONS:raise web.HTTPBadRequest()
@@ -401,8 +407,11 @@ def build():
   if logout:
    for filename in ("telegram.json","telegram.session","telegram.session-journal","telegram.session-wal","telegram.session-shm"):
     (D/filename).unlink(missing_ok=True)
+ async def editor_identity():
+  try:return await worker("/editor")
+  except web.HTTPBadGateway:return await worker("/status") # during rolling Worker upgrade
  async def identity(client):
-  w=await worker("/status")
+  w=await editor_identity()
   expected=str(w.get("editor_id") or "")
   me=await client.get_me()
   return bool(expected and w.get("editor_active") and me and str(me.id)==expected)
@@ -425,7 +434,7 @@ def build():
   async with tg_lock:
    api_id=d.get("api_id","");api_hash=d.get("api_hash","")
    if not isinstance(api_id,str) or not 1<=len(api_id)<=10 or not api_id.isdigit() or not 0<int(api_id)<2147483648 or not isinstance(api_hash,str) or not re.fullmatch(r"[0-9a-fA-F]{32}",api_hash):raise web.HTTPBadRequest(text="مشخصات API نامعتبر")
-   w=await worker("/status")
+   w=await editor_identity()
    if not w.get("editor_id") or not w.get("editor_active"):raise web.HTTPConflict(text="ابتدا مدیر دوم را در ربات فعال کنید.")
    await close_tg(True)
    write("telegram.json",{"id":int(api_id),"hash":api_hash})
@@ -485,7 +494,7 @@ def build():
    if tg["status"]!="connected":
     analytics["status"]="disconnected";return
    if time.monotonic()-analytics["attempt"]<600 and analytics["attempt"]>0:return
-   analytics.update(attempt=time.monotonic(),status="checking")
+   analytics.update(attempt=time.monotonic(),status="checking",accepted=None,received=None)
    try:
     client=tg["client"]
     if not await identity(client):
@@ -503,8 +512,11 @@ def build():
     if not rows:
      analytics.update(status="no_metrics",last=int(time.time()*1000));return
     # Only numbers/time for known IDs go back to D1; no views-increment method.
-    await worker("/analytics/ingest",payload={"rows":rows})
-    analytics.update(status="ok",last=int(time.time()*1000))
+    ingest=await worker("/analytics/ingest",payload={"rows":rows})
+    accepted=ingest.get("accepted")
+    if type(accepted) is not int or not 0<=accepted<=len(rows):raise ValueError("invalid receipt")
+    analytics.update(status="ok" if accepted==len(rows) else "partial" if accepted else "no_metrics",
+                     accepted=accepted,received=len(rows),last=int(time.time()*1000))
    except asyncio.CancelledError:raise
    except Exception:analytics["status"]="unavailable"
  async def analytics_loop():
@@ -513,8 +525,10 @@ def build():
    await asyncio.sleep(1800)
  async def refresh_analytics(req):
   s=auth(req);csrf(req,s)
+  before=analytics["attempt"]
   await collect_performance()
-  return web.json_response({"ok":True,"status":analytics["status"],"last":analytics["last"]})
+  return web.json_response({"ok":True,"status":analytics["status"],"last":analytics["last"],
+                            "cached":before==analytics["attempt"] and analytics["status"] not in ("disconnected","checking")})
  def replica_status():
   m=replica["meta"] or {}
   return {"status":replica["status"],"snapshot_at":m.get("snapshot_at"),"last_pull_at":m.get("last_pull_at"),"rows":m.get("row_count",0),
@@ -568,7 +582,7 @@ def build():
   await close_tg(False)
  app=web.Application(client_max_size=16384,middlewares=[headers])
  app.on_startup.append(startup);app.on_cleanup.append(cleanup)
- app.add_routes([web.get("/",index),web.get("/assets/{name}",asset),web.get("/health",health),web.post("/internal/brand",brand),web.get("/session",session),web.post("/login",login),web.post("/logout",logout),web.get("/api/status",status),web.post("/api/action",action),web.post("/api/analytics/refresh",refresh_analytics),web.post("/api/replica/refresh",refresh_replica),web.get("/api/telegram",telegram_state),web.post("/api/telegram/setup",setup_tg),web.get("/api/telegram/qr",qr),web.post("/api/telegram/password",password),web.post("/api/telegram/disconnect",disconnect),web.post("/api/telegram/view",view)])
+ app.add_routes([web.get("/",index),web.get("/assets/{name}",asset),web.get("/health",health),web.post("/internal/brand",brand),web.get("/session",session),web.post("/login",login),web.post("/logout",logout),web.get("/api/status",status),web.get("/api/style-patch",style_patch),web.post("/api/action",action),web.post("/api/analytics/refresh",refresh_analytics),web.post("/api/replica/refresh",refresh_replica),web.get("/api/telegram",telegram_state),web.post("/api/telegram/setup",setup_tg),web.get("/api/telegram/qr",qr),web.post("/api/telegram/password",password),web.post("/api/telegram/disconnect",disconnect),web.post("/api/telegram/view",view)])
  return app
 if __name__=="__main__":
  os.umask(0o077)
