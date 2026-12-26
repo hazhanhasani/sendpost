@@ -930,3 +930,33 @@ test('missing edit capability or a rejected caption never pays for a mismatched 
   assert.ok(f.publicCalls().every(c=>!c.url.endsWith('/sendMediaGroup')));
  }
 });
+
+test('foreign channel promos in audio metadata disappear from preview and approved upload while title and prose survive',async()=>{
+ const f=fixture(),caption='ئەمە دەقێکی کوردییە، لە دڵەوە.';
+ const audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Real singer | گۆرانی',performer:'@example_channel شارەکەم'};
+ await f.send('',{extra:{audio,caption:caption+'\n@another_channel\nExample Source',forward_origin:{type:'channel',chat:{type:'channel',title:'Example Source',username:'example_source'},message_id:22}}});
+ const preview=f.calls.at(-1).payload.text;
+ assert.doesNotMatch(preview,/example_channel|another_channel|Example Source/iu);
+ assert.match(preview,/Real singer \| گۆرانی/);
+ assert.match(preview,/ئەمە دەقێکی کوردییە/);
+ await f.send('/approve 1');
+ const [call]=f.publicCalls();assert.equal(call.payload.performer,'ئاوێنەی ژیان');
+ assert.equal(call.payload.title,audio.title);assert.equal(call.payload.caption,signed(caption));
+});
+test('previously stored audio drafts with Telegram promotional links are sanitized at preview and publication',async()=>{
+ const f=fixture(),audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Real singer | گۆرانی',performer:'Real artist'};
+ await f.send('',{extra:{audio}});
+ const row=f.db.prepare('SELECT audio_json FROM posts').get();
+ f.db.prepare('UPDATE posts SET audio_json=?,body=? WHERE id=1').run(JSON.stringify({...JSON.parse(row.audio_json),performer:'t.me/promoter - کەناڵ',title:'Real singer | گۆرانی | @promoter'}),'ئەمە دەقێکی کوردییە.\n@promoter');
+ await f.send('/preview 1');assert.doesNotMatch(f.calls.at(-1).payload.text,/promoter/iu);assert.match(f.calls.at(-1).payload.text,/Real singer \| گۆرانی/);
+ await f.send('/approve 1');const [call]=f.publicCalls();assert.equal(call.payload.performer,'ئاوێنەی ژیان');assert.equal(call.payload.title,'Real singer | گۆرانی');assert.equal(call.payload.caption,signed('ئەمە دەقێکی کوردییە.'));
+});
+test('clean distinct artist credit is retained while an unverified large forwarded cover cannot be published',async()=>{
+ const f=fixture(),audio={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Real song',performer:'Real artist | @promoter'};
+ await f.send('',{extra:{audio}});await f.send('/approve 1');
+ assert.equal(f.publicCalls()[0].payload.performer,'Real artist');
+ const big={...audio,file_unique_id:'unique_large_audio',file_size:12000000};
+ await f.send('',{extra:{audio:big,forward_origin:{type:'channel',chat:{type:'channel',title:'Example Source'},message_id:22}}});
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+ assert.match(f.calls.at(-1).payload.text,/٨ مێگابایت/);
+});
