@@ -616,10 +616,13 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
  }
  async function modelStats(e){return all(e,'SELECT model_id,attempts,valid,failed,last_attempt,last_latency_ms,last_state,cooldown_until FROM model_stats ORDER BY last_attempt DESC LIMIT 256');}
  const editorIds=['claude-haiku-5.5','glm-5.3-flash','grok-4.7','deepseek-v4.1-flash-1017','gpt-6-luna','gpt-6.2-astra'];
- const proven=m=>m.history?.last_state==='valid'&&m.history.valid>0;
- const fast=m=>proven(m)&&m.history.last_latency_ms<=25000;
+ // A single transport failure must not discard a model's established reliability.
+ const proven=m=>m.history?.valid>0&&(m.history.last_state==='valid'||
+  (m.history.last_state==='uncertain'&&m.history.valid>=3&&m.history.valid/m.history.attempts>=0.8));
+ const fast=m=>proven(m)&&m.history.last_state==='valid'&&m.history.last_latency_ms<=25000;
+ const modelTimeoutMs=m=>m.reasoning||proven(m)?60000:30000;
  const routeRank=m=>fast(m)?0:proven(m)?1:!m.history?2:3;
- async function modelOrder(e,models,slot,time){
+ async function modelOrder(e,models,slot,time,automatic=false){
   if(!models.length)return [];
   const stats=new Map((await modelStats(e)).map(s=>[s.model_id,s]));
   const ordinal=slot.startsWith('manual:')?Number(slot.slice(7)):Math.floor(time/1800000);
@@ -629,11 +632,13 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   const available=rotated.filter(m=>(m.history?.cooldown_until??0)<=time&&!(m.history?.last_state==='pending'&&time-m.history.last_attempt<120000));
   if(e.EDITORIAL_REVIEW_ENABLED==='0')return available.sort(rotate);
   // A proven fast writer with a different proven free-plan editor is preferable to cold routing.
-  const hasEditor=m=>available.some(n=>n.id!==m.id&&fast(n)&&editorIds.includes(n.id));
-  const ranked=available.sort((a,b)=>routeRank(a)-routeRank(b)||Number(hasEditor(b))-Number(hasEditor(a))||
+  const hasEditor=m=>available.some(n=>n.id!==m.id&&proven(n)&&editorIds.includes(n.id));
+  const hasProvenPair=m=>proven(m)&&hasEditor(m);
+  const ranked=available.sort((a,b)=>Number(hasProvenPair(b))-Number(hasProvenPair(a))||routeRank(a)-routeRank(b)||Number(hasEditor(b))-Number(hasEditor(a))||
    (a.history?.last_latency_ms??0)-(b.history?.last_latency_ms??0)||rotate(a,b));
-  // Preserve model diversity in two of the ten daily scheduled slots, not in every interactive request.
-  if(slot.startsWith('cron:')){
+  // Explore only while collecting private drafts, never displace a proven pair
+  // with a cold model when an actual automatic publication is due.
+  if(!automatic&&slot.startsWith('cron:')){
    const scheduled=Date.parse(slot.slice(5)+'Z');
    const index=dailySlots(scheduled).filter(t=>slotKind(t)!=='music').indexOf(scheduled);
    if((index===4||index===9)&&ranked.filter(fast).length>=2){
@@ -656,7 +661,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const res=await fetcher('https://freemodel.in/v1/chat/completions',{
     method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+e.FREEMODEL_API_KEY},
     body:JSON.stringify({model:id,stream:false,max_tokens:model.reasoning?2048:rewrite?550:300,temperature,messages}),
-    redirect:'error',signal:AbortSignal.timeout(model.reasoning?60000:30000)
+    redirect:'error',signal:AbortSignal.timeout(modelTimeoutMs(model))
    });
    if(!res.ok){
     // Discard raw provider messages. Record only a known code/status and never retry account-wide or ambiguous failures.
@@ -946,7 +951,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   try{
    const eligible=await eligibleModels(e);
    if(!eligible.length)return 'هیچ مۆدێلێکی دەقی بەردەست نییە.';
-   const order=await modelOrder(e,eligible,slot,time);
+   const order=await modelOrder(e,eligible,slot,time,automatic||manualPhoto);
    if(!order.length)return 'مۆدێلەکان کاتی پشووی کورت دەبڕن؛ دواتر هەوڵ بدەوە.';
    const previous=await all(e,"SELECT body FROM posts WHERE category NOT IN ('reuse','audio','rewrite','morning') ORDER BY id DESC LIMIT 5");
    const reference=await all(e,"SELECT body FROM source_examples WHERE body<>'' ORDER BY id DESC LIMIT 12");
