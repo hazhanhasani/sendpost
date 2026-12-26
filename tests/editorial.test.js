@@ -1008,3 +1008,24 @@ test('second administrator compact menu does not expose owner-only controls',asy
  await send('📊 ئامار');assert.ok(labels().includes('📊 دۆخ'));assert.ok(!labels().includes('🤖 مۆدێلەکان'));
  await send('📚 سەرچاوەکان');assert.ok(!labels().includes('📚 نموونەگیریی گرووپ'));
 });
+test('live scheduled publication never selects a cold model over a proven writer-editor pair in exploration slots',async()=>{
+ const at=dailySlots(now).filter(t=>slotKind(t)!=='music')[4];
+ const f=fixture({review:true,now:at,catalog:[{id:'deepseek-v4-flash',type:'chat'},{id:'gpt-6-luna',type:'chat'},{id:'gemini-4-hydrogen',type:'chat'}]});
+ const add=f.db.prepare("INSERT INTO model_stats(model_id,attempts,valid,last_attempt,last_latency_ms,last_state) VALUES(?,?,?,?,?,'valid')");
+ add.run('gpt-6-luna',9,9,at-60000,8794);add.run('gemini-4-hydrogen',9,9,at-60000,23004);
+ f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ await f.worker.scheduled({scheduledTime:at},f.env);
+ assert.deepEqual(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).map(c=>c.payload.model),['gemini-4-hydrogen','gpt-6-luna']);
+ assert.equal(f.publicCalls().length,1);
+});
+test('historically reliable writer recovers after single transport timeout, without choosing an unproven editor',async()=>{
+ const at=dailySlots(now).find(t=>slotKind(t)==='text');
+ const f=fixture({now:at,review:true,catalog:[{id:'deepseek-v4-flash',type:'chat'},{id:'gpt-6-luna',type:'chat'},{id:'gemini-4-hydrogen',type:'chat'},{id:'claude-haiku-5.5',type:'chat'}]});
+ const add=f.db.prepare("INSERT INTO model_stats(model_id,attempts,valid,failed,last_attempt,last_latency_ms,last_state,cooldown_until) VALUES(?,?,?,?,?,?,?,?)");
+ add.run('gpt-6-luna',9,9,0,at-3600000,8987,'valid',0);
+ add.run('gemini-4-hydrogen',10,9,1,at-3600000,30040,'uncertain',at-3000000);
+ f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ await f.worker.scheduled({scheduledTime:at},f.env);
+ assert.deepEqual(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).map(c=>c.payload.model),['gemini-4-hydrogen','gpt-6-luna']);
+ assert.equal(f.publicCalls().length,1);
+});
