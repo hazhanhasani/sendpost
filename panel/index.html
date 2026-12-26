@@ -2,115 +2,228 @@
 <html lang="fa" dir="rtl">
 <head>
  <meta charset="utf-8">
- <meta name="viewport" content="width=device-width,initial-scale=1">
- <meta name="theme-color" content="#103c34">
+ <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+ <meta name="theme-color" content="#161931">
  <title>SendPost | تحریریهٔ ئاوێنەی ژیان</title>
  <link rel="stylesheet" href="/assets/style.css">
  <script src="/assets/app.js" defer></script>
 </head>
 <body>
-<header>
- <div class="brand">
-  <svg viewBox="0 0 44 44" width="42" height="42" fill="none" aria-hidden="true">
-   <rect width="44" height="44" rx="14" fill="#194e40"/>
-   <path d="M10 30 20 15l6 9 4-6 6 12M12 33h21" stroke="#d4edcb" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-   <circle cx="29" cy="12" r="3.7" fill="#f7c27c"/>
-  </svg>
-  <div><strong dir="ltr">SendPost</strong><small lang="ckb">ئاوێنەی ژیان</small></div>
- </div>
- <nav id="nav" hidden aria-label="بخش‌های پنل">
-  <button data-view="overview" aria-current="page">انتشار</button>
-  <button data-view="performance">عملکرد</button>
-  <button data-view="editorial">یادگیری</button>
-  <button data-view="connections">اتصال‌ها</button>
- </nav>
- <button id="logout" hidden>خروج امن</button>
-</header>
-<main>
- <section id="login" class="login card" hidden>
-  <div class="loginArt" aria-hidden="true"><svg viewBox="0 0 440 124" preserveAspectRatio="xMidYMid slice"><use href="#landscape"/></svg></div>
-  <p class="eyebrow">ئاوێنەی ژیان</p><h1>ورود به تحریریه</h1>
-  <form id="loginForm">
-   <label id="tokenLabel" hidden>رمز یک‌بار مصرف راه‌اندازی<input name="token" type="password" autocomplete="off"></label>
-   <label>رمز مدیریت<input name="password" type="password" autocomplete="current-password" minlength="12" maxlength="256" required></label>
-   <button class="primary">ورود امن</button>
-  </form>
- </section>
- <div id="dashboard" hidden>
-  <div class="toolbar">
-   <div class="status" role="status"><i id="workerLight"></i><span id="workerState">در حال بررسی اتصال</span></div>
-   <time id="checked"></time><button id="refresh">تازه‌سازی</button>
+<svg class="artwork" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
+ <defs>
+  <linearGradient id="mark" x1="0" x2="1" y1="0" y2="1">
+   <stop stop-color="#b39fff"/><stop offset=".45" stop-color="#8470fb"/><stop offset="1" stop-color="#5946df"/>
+  </linearGradient>
+  <g id="plane">
+   <rect width="48" height="48" rx="15" fill="url(#mark)"/>
+   <path fill="#d4cbff" d="M17 27l1 11 8-8 12-19z"/>
+   <path fill="#fff" d="M8 22q-2 1 0 2l9 3 16-12-13 14 10 7q2 1 2-1l7-23q1-3-2-2Z"/>
+  </g>
+  <linearGradient id="sky" x2="0" y2="1">
+   <stop stop-color="#373983"/><stop offset=".29" stop-color="#7861d0"/><stop offset=".52" stop-color="#ec87ad"/><stop offset=".69" stop-color="#ffbf90"/>
+  </linearGradient>
+  <radialGradient id="halo">
+   <stop stop-color="#ffe4a0"/><stop offset=".34" stop-color="#ffb57d" stop-opacity=".85"/><stop offset=".8" stop-color="#f6929c" stop-opacity=".2"/><stop offset="1" stop-color="#ea8cac" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="lake" x2=".15" y2="1">
+   <stop stop-color="#f6a0a9"/><stop offset=".24" stop-color="#c787c7"/><stop offset=".62" stop-color="#8062be"/><stop offset="1" stop-color="#433f91"/>
+  </linearGradient>
+  <linearGradient id="mount" x2=".2" y2="1"><stop stop-color="#454799"/><stop offset="1" stop-color="#9c64ba"/></linearGradient>
+  <linearGradient id="shine" x2="0" y2="1"><stop stop-color="#fff5c3"/><stop offset="1" stop-color="#f6a2ac"/></linearGradient>
+  <path id="pine" d="M0 0-5 18-2 16-9 29-5 27-12 40-7 37-15 51-9 49-18 65-10 62-22 81-3 77-3 86H3L3 77 22 81 10 62 18 65 9 49 15 51 7 37 12 40 5 27 9 29 2 16 5 18Z"/>
+  <g id="forest"><use href="#pine" transform="translate(0 11) scale(.6)"/><use href="#pine" transform="translate(12 17) scale(.54)"/><use href="#pine" transform="translate(26 0) scale(.83)"/><use href="#pine" transform="translate(38 18) scale(.53)"/><use href="#pine" transform="translate(50 9) scale(.68)"/><use href="#pine" transform="translate(63 22) scale(.42)"/></g>
+  <g id="house">
+   <path d="M0 8 9 0 19 8V21H0Z" fill="#795694"/><path d="M19 8H34V21H19Z" fill="#363372"/>
+   <path d="M-3 9 9-2 27-2 37 9H18L9 1 0 9Z" fill="#282b65"/>
+   <path d="M5 11h4v6H5zm17 1h3v4h-3zm6 0h3v4h-3z" fill="#ffd49d"/>
+  </g>
+  <g id="star" fill="#f3d9ff"><path d="M0-5 1-1 4 0 1 1 0 5-1 1-4 0-1-1Z"/></g>
+  <g id="stars" fill="#efdeff">
+   <circle cx="27" cy="27" r="1.5"/><circle cx="119" cy="12" r="1"/><circle cx="95" cy="40" r=".8"/>
+   <circle cx="197" cy="35" r="1.4"/><circle cx="72" cy="60" r="1.1"/><circle cx="237" cy="12" r="1"/>
+   <circle cx="16" cy="66" r=".8"/><circle cx="174" cy="64" r=".9"/><circle cx="136" cy="52" r=".8"/>
+   <use href="#star" x="143" y="28"/><use href="#star" x="43" y="51" transform="scale(.67)"/>
+  </g>
+  <g id="landscape">
+   <rect width="750" height="280" fill="url(#sky)"/>
+   <use href="#stars"/><use href="#stars" x="213" y="1"/><use href="#stars" x="445" y="10"/>
+   <path d="M253 18l-37 18 39-17M482 58l-67 29 66-31" fill="#eedfff" opacity=".65"/>
+   <circle cx="223" cy="135" r="156" fill="url(#halo)"/>
+   <circle cx="223" cy="135" r="43" fill="#ffebba" opacity=".21"/>
+   <circle cx="223" cy="135" r="37" fill="#fff1bc"/>
+   <g fill="#ffd6c6" opacity=".47">
+    <path d="M40 95q40-6 68-4 28 2 55 4zM149 121q37-8 48-4l45 4zM253 100q42-13 107-5zM268 111l142-8 27 6zM0 66l65 5L0 72Z"/>
+   </g>
+   <path fill="#ad6abb" d="M0 130 45 97 90 116 101 109 155 150 178 140 210 157 275 119 288 125 326 113 412 156 565 88 750 190V204H0Z"/>
+   <path d="m0 76 41 36 33-27 21 21 19 5 53 44 43 23 73-36 53-18 56-46 60 41 28 14 57 29 213-6v58H0Z" fill="url(#mount)"/>
+   <path d="m74 85 21 21 19 5 53 44-50-26-16-2-18-22-9 2-12 11zM392 78l-22 38-3-6-20 23 8-21-19 12zm0 0 60 41-30-13-3 4-26-20-4 11z" fill="#fdb5be"/>
+   <path d="m74 85 2 20-22 37-42-5 32-27zM393 90l49 56 41 8-30-32-31-16-3 4z" fill="#534d9e"/>
+   <path d="M0 119 57 129 84 128 117 151 173 169 225 183 263 160 305 151 351 127 387 149 460 138 573 131 750 119V207H0Z" fill="#5850a3"/>
+   <path d="M0 131 100 160 162 178 226 190 259 181 300 168 324 169 407 146 490 149 600 129 750 144v66H0Z" fill="#3c3b89"/>
+   <g stroke="#3b285e" fill="none" stroke-width="2" stroke-linecap="round">
+    <path d="M291 74q8-2 13 5 4-10 14-10M270 89q5-1 9 3 1-6 8-7M330 66q4-1 7 3 2-6 8-6"/>
+   </g>
+   <rect y="191" width="750" height="89" fill="url(#lake)"/>
+   <path d="M0 191h205l-23 6-76 6 47 5-86 12 78 7-35 22 37 31H0zm265 0h485v89H380l-68-15 74-8-98-18 53-15-72-9 42-9-67-11z" fill="#443691" opacity=".45"/>
+   <path d="M181 191h79l-42 4 39 2-55 2 42 3-37 2 63 3-68 1 21 3-35 4 70 3-58 2 42 6-70 3 43 3-25 3 64 6-72 2 31 7-17 2 27 7-58 3 25 6-17 5 46 7h34l-39-8 28-5-17-7 28-6-35-9 41-5-23-4 11-2-19-3 36-4-30-4 18-4-10-4 18-2-22-5 16-3-25-3 19-4-28-3 36-3Z" fill="url(#shine)" opacity=".8"/>
+   <g fill="none" stroke="#ffe0bd" stroke-width="1.6" stroke-linecap="round" opacity=".8">
+    <path d="M165 199h59m-10 6h87m-131 6h32m47 2h30m-84 10h34m-99-6h36m-23 13h68m17 4h53m-27-8h43m-89 16h33m36 4h39m-144 5h35m20 12h51m-30 8h33"/>
+   </g>
+   <g fill="#302d72">
+    <use href="#forest" transform="translate(7 130) scale(.87)"/><use href="#forest" transform="translate(73 149) scale(.6)"/>
+    <use href="#forest" transform="translate(114 166) scale(.4)"/><use href="#forest" transform="translate(399 157) scale(.5)"/>
+    <use href="#forest" transform="translate(335 153) scale(.67)"/><use href="#forest" transform="translate(441 130) scale(.89)"/>
+    <path d="M0 159q55 5 166 32H0zm375 18 86-13 100 27H280Z"/>
+   </g>
+   <use href="#house" transform="translate(349 171) scale(.75)"/><use href="#house" transform="translate(314 177) scale(.6)"/>
+   <use href="#house" transform="translate(379 166)"/><use href="#house" transform="translate(404 176) scale(.6)"/>
+   <g stroke="#ffba7d" stroke-width="2" opacity=".8"><path d="m320 193 1 7m37-8 1 11m28-11-3 13m13-9 1 6m14-10 1 10"/></g>
+   <g fill="#22235d">
+    <path d="M0 164q83 18 140 39l-89 7-51 9zm750-30-220 9-116 51-86 19 95 5 327-1z"/>
+    <use href="#forest" transform="translate(3 108) scale(1.15)"/><use href="#forest" transform="translate(72 155) scale(.75)"/>
+    <use href="#forest" transform="translate(460 109) scale(1.36)"/><use href="#forest" transform="translate(401 151) scale(.98)"/>
+   </g>
+   <g fill="#161c4b">
+    <path d="M0 209q67 5 132 48l63 23H0zm750-29-217-14q-35 28-103 43l-38 23-111 48h469z"/>
+    <use href="#pine" transform="translate(10 61) scale(2.32)"/><use href="#pine" transform="translate(54 105) scale(1.68)"/>
+    <use href="#forest" transform="translate(72 186) scale(1.08)"/><use href="#pine" transform="translate(162 222) scale(.68)"/>
+    <use href="#forest" transform="translate(393 160) scale(1.34)"/><use href="#pine" transform="translate(475 78) scale(2)"/>
+    <use href="#forest" transform="translate(519 35) scale(2.8)"/><use href="#forest" transform="translate(321 217) scale(.85)"/>
+   </g>
+  </g>
+ </defs>
+</svg>
+<div id="sessionWait" role="status"><svg width="48" height="48" aria-hidden="true"><use href="#plane"/></svg><span>اتصال به تحریریه…</span></div>
+<section id="login" hidden>
+ <div class="loginWrap">
+  <div class="formSide">
+   <div class="brand"><svg viewBox="0 0 48 48" aria-hidden="true"><use href="#plane"/></svg>SendPost</div>
+   <h1>ورود به تحریریه</h1>
+   <p>برای مدیریت کانال، رمز مدیریت را وارد کنید.</p>
+   <form id="loginForm">
+    <label id="tokenLabel" hidden>رمز یک‌بار مصرف راه‌اندازی<input name="token" type="password" dir="ltr" autocomplete="off"></label>
+    <label>رمز مدیریت<input name="password" type="password" dir="ltr" autocomplete="current-password" minlength="12" maxlength="256" required></label>
+    <button class="primary">ورود به پنل <i data-icon="left"></i></button>
+   </form>
+   <small class="private"><i data-icon="lock"></i> ویژهٔ مدیران کانال</small>
   </div>
+  <div class="loginArt">
+   <svg viewBox="15 0 418 280" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><use href="#landscape"/></svg>
+   <div><strong lang="ckb">ئاوێنەی ژیان</strong><span dir="ltr">@AweneyJiyan</span></div>
+  </div>
+ </div>
+</section>
+<div id="dashboard" hidden>
+ <aside>
+  <div class="brand"><svg viewBox="0 0 48 48" aria-hidden="true"><use href="#plane"/></svg>SendPost</div>
+  <a class="channel" href="https://t.me/AweneyJiyan" target="_blank" rel="noopener noreferrer">
+   <svg viewBox="90 0 280 280" aria-hidden="true"><use href="#landscape"/></svg>
+   <div><b lang="ckb">ئاوێنەی ژیان</b><small dir="ltr">@AweneyJiyan</small></div>
+   <i data-icon="external"></i>
+  </a>
+  <span class="caption">فضای کار</span>
+  <nav id="nav" aria-label="بخش‌های پنل">
+   <button data-view="overview" aria-current="page"><i data-icon="grid"></i>نمای کلی</button>
+   <button data-view="calendar"><i data-icon="calendar"></i>برنامه<span id="slotCount"></span></button>
+   <button data-view="performance"><i data-icon="chart"></i>عملکرد</button>
+   <button data-view="editorial"><i data-icon="brain"></i>یادگیری</button>
+   <button data-view="connections"><i data-icon="link"></i>اتصال‌ها</button>
+  </nav>
+  <div class="sideBottom">
+   <div class="connection" role="status"><i id="workerLight"></i><div><b id="workerState">بررسی اتصال</b><small id="checked"></small></div></div>
+   <button id="logout" title="خروج امن" aria-label="خروج امن"><i data-icon="logout"></i><span>خروج از حساب</span></button>
+  </div>
+ </aside>
+ <main>
+  <header>
+   <div><h1 id="pageTitle" tabindex="-1">نمای کلی</h1><p id="today"></p></div>
+   <div class="toolbar">
+    <button id="theme" class="square" title="تغییر پوسته" aria-label="حالت تاریک" aria-pressed="false"><i data-icon="moon"></i></button>
+    <button id="refresh" class="square" title="تازه‌سازی" aria-label="تازه‌سازی"><i data-icon="refresh"></i></button>
+    <a class="channelLink" aria-label="مشاهدهٔ کانال" title="مشاهدهٔ کانال" href="https://t.me/AweneyJiyan" target="_blank" rel="noopener noreferrer"><i data-icon="plane"></i>مشاهدهٔ کانال</a>
+   </div>
+  </header>
+  <div id="offline" role="alert" hidden>ارتباط با ربات قطع است. اطلاعات قبلی ممکن است قدیمی باشد.</div>
+  <div id="alerts" role="status" hidden></div>
   <div id="overview" data-screen>
    <section class="hero">
-    <svg aria-hidden="true" viewBox="0 0 440 124" preserveAspectRatio="xMidYMid slice">
-     <defs>
-      <g id="landscape">
-       <rect width="440" height="124" fill="#17443c"/>
-       <circle cx="152" cy="48" r="33" fill="#f1bb78"/>
-       <g fill="none" stroke="#fce8b7" stroke-linecap="round"><path d="M206 28q4-3 8 1 2-5 7-5M225 38q4-2 7 1 2-4 6-4M68 38h58m-82 5h64m58 9h46"/></g>
-       <path d="M0 80 74 41l9 7 13-4 54 33L264 26l38 22 25-4 113 63v17H0Z" fill="#608c78"/>
-       <path d="m225 44 39-18 38 22-24-7-11 5-9-11-14 9-5-4Z" fill="#d3d5a9"/>
-       <path d="M0 80 46 65l21 4 27-8 53 22 76-16 54-13 79 14 84-15v71H0Z" fill="#376d5b"/>
-       <path d="M0 72Q86 60 161 103l102-25 68-4 109 19v31H0Z" fill="#234f44"/>
-       <path d="M0 96q41-16 143 12 105-21 177-9l120-37v62H0Z" fill="#102f2c"/>
-       <path d="M151 102q74 5 9 10l-59 12h63q-5-6 22-12 30-7-35-10" fill="#f1bb78"/>
-       <g fill="#102f2c"><path d="M34 119V53L10 109h49L34 53M78 114V78l-13 31h26L78 78M280 114V70l-15 37h30l-15-37M302 114V58l-19 46h38l-19-46"/></g>
-      </g>
-     </defs><use href="#landscape"/>
-    </svg>
-    <div><p id="today"></p><h1 id="headline">برنامهٔ انتشار</h1><p id="nextSlot"></p></div>
+    <svg class="scenery" viewBox="0 0 750 280" aria-hidden="true"><use href="#landscape"/></svg>
+    <div class="heroText">
+     <div class="mode"><i></i><span id="headline">در حال بررسی</span></div>
+     <div class="heroTitle"><h2 id="nextTitle">نوبت بعدی</h2><strong id="nextSlot" dir="ltr">–</strong></div>
+     <p id="nextType"></p>
+     <button id="openSchedule">برنامهٔ کامل <i data-icon="left"></i></button>
+    </div>
    </section>
-   <div id="alerts" role="status" hidden></div>
    <div class="metrics" id="metrics"></div>
-   <section class="card"><div class="row"><h2>برنامهٔ امروز</h2><small>به وقت تهران</small></div>
-    <ol id="schedule" aria-label="زمان‌های برنامه‌ریزی شده"></ol>
-    <small>زمان‌ها برنامه‌ریزی شده‌اند. پخش موسیقی به وجود فایل تأییدشده در صف بستگی دارد.</small>
-   </section>
-   <div class="columns">
-    <section class="card"><h2>کنترل انتشار</h2><div id="controls"></div></section>
-    <section class="card"><h2>تصویر و هزینهٔ امروز</h2><div id="images"></div></section>
+   <div class="split">
+    <section class="card timeline">
+     <div class="row"><h2><i data-icon="clock"></i>نوبت‌های انتشار</h2><div class="segments" id="previewDays" role="group" aria-label="روز نمایش برنامه"><button aria-pressed="true">امروز</button><button aria-pressed="false">فردا</button></div></div>
+     <ol id="schedule" aria-label="مرور نوبت‌های برنامه"></ol>
+     <button id="allSlots" class="more">همهٔ نوبت‌ها <i data-icon="left"></i></button>
+    </section>
+    <div class="stack">
+     <section class="card">
+      <div class="row"><h2><i data-icon="chart"></i>روند انتشار</h2><small>۷ روز اخیر</small></div>
+      <p class="chartNote" id="chartNote"></p>
+      <div id="chart" dir="ltr" role="group" aria-label="تعداد پست‌های منتشرشده"></div>
+     </section>
+     <section class="card switches"><h2><i data-icon="sliders"></i>کنترل انتشار</h2><div id="controls"></div></section>
+    </div>
    </div>
-   <section class="card">
-    <div class="row"><h2>فعالیت‌های اخیر</h2><select id="filter" aria-label="فیلتر وضعیت">
+   <section class="card" id="activity">
+    <div class="row"><h2><i data-icon="history"></i>فعالیت‌های اخیر</h2><select id="filter" aria-label="فیلتر وضعیت">
      <option value="">همهٔ وضعیت‌ها</option><option value="draft">پیش‌نویس</option><option value="sent">منتشر شده</option>
      <option value="rejected">رد شده</option><option value="sending">در حال ارسال</option><option value="uncertain">نامشخص</option>
     </select></div>
     <div id="recent" class="table"></div>
    </section>
   </div>
-  <div id="performance" data-screen hidden>
-   <div class="row heading"><h1>عملکرد کانال</h1><button id="analyticsRefresh">دریافت آمار</button></div>
-   <p id="analyticsState"></p>
-   <p>برای مقایسهٔ منصفانه، بازدید هر پست در فاصلهٔ ۲۴ تا ۲۶ ساعت پس از انتشار ثبت می‌شود. رتبه‌های با کمتر از سه نمونه مقدماتی‌اند.</p>
-   <div class="columns">
-    <section class="card"><h2>موضوع‌ها</h2><div id="analyticsTopics"></div></section>
-    <section class="card"><h2>ساعت انتشار در تهران</h2><div id="analyticsHours"></div></section>
-    <section class="card"><h2>نوع محتوا</h2><div id="analyticsKinds"></div></section>
-    <section class="card"><h2>مدل ثبت‌شده برای پست</h2><div id="analyticsModels"></div></section>
+  <div id="calendar" data-screen hidden>
+   <div class="split">
+    <section class="card timeline">
+     <div class="row"><h2><i data-icon="calendar"></i>تقویم انتشار</h2><div class="segments" id="fullDays" role="group" aria-label="انتخاب روز"><button aria-pressed="true">امروز</button><button aria-pressed="false">فردا</button></div></div>
+     <p id="planInfo"></p>
+     <ol id="fullSchedule" aria-label="تمام نوبت‌های انتشار"></ol>
+     <small>ساعت‌ها به وقت تهران است. نتیجهٔ ارسال را در فعالیت‌های اخیر ببینید.</small>
+    </section>
+    <div class="stack">
+     <section class="card"><h2><i data-icon="spark"></i>برنامهٔ رشد</h2><div id="growth"></div><p>بعد از ۳۰ روز، تعداد نوبت‌ها متناسب با تغییر بازدید، واکنش و بازنشر پست‌ها تنظیم می‌شود.</p></section>
+     <section class="card"><h2><i data-icon="music"></i>صف موسیقی</h2><div id="audioStats"></div><p id="musicHint"></p></section>
+     <section class="card"><h2><i data-icon="photo"></i>تصویر و هزینهٔ امروز</h2><div id="images"></div></section>
+    </div>
    </div>
-   <section class="card"><h2>پربازدیدترین پست‌های هفت روز اخیر</h2><p>بازدید فعلی بدون محدودیت سن پست</p><div id="analyticsPosts"></div></section>
+  </div>
+  <div id="performance" data-screen hidden>
+   <section class="card"><div class="row heading"><h2><i data-icon="chart"></i>آمار تلگرام</h2><button class="primary" id="analyticsRefresh">دریافت آمار</button></div>
+   <p id="analyticsState"></p>
+   <p>برای مقایسهٔ منصفانه، بازدید هر پست در فاصلهٔ ۲۴ تا ۲۶ ساعت پس از انتشار ثبت می‌شود. رتبه‌های با کمتر از سه نمونه مقدماتی‌اند.</p></section>
+   <div class="columns">
+    <section class="card"><h2><i data-icon="spark"></i>موضوع‌ها</h2><div id="analyticsTopics"></div></section>
+    <section class="card"><h2><i data-icon="clock"></i>ساعت انتشار در تهران</h2><div id="analyticsHours"></div></section>
+    <section class="card"><h2><i data-icon="grid"></i>نوع محتوا</h2><div id="analyticsKinds"></div></section>
+    <section class="card"><h2><i data-icon="brain"></i>مدل ثبت‌شده برای پست</h2><div id="analyticsModels"></div></section>
+   </div>
+   <section class="card"><h2><i data-icon="chart"></i>پربازدیدترین پست‌های هفت روز اخیر</h2><p>بازدید فعلی بدون محدودیت سن پست</p><div id="analyticsPosts"></div></section>
   </div>
   <div id="editorial" data-screen hidden>
-   <h1 class="heading">حافظه و یادگیری</h1>
    <div class="columns">
-    <section class="card"><h2>سبک نوشتن</h2><div id="memory"></div>
+    <section class="card"><h2><i data-icon="text"></i>سبک نوشتن</h2><div id="memory"></div>
      <p>اندازهٔ متن و تعداد سطرها با شش ویرایش منتشرشده یا دست‌کم دوازده پست قابل مقایسه و شش نمونهٔ بالاتر از میانه تنظیم می‌شوند.</p>
      <a id="patch" href="/api/style-patch" download hidden>دریافت تغییر پیشنهادی کد سبک</a>
     </section>
-    <section class="card"><h2>منابع یادگیری</h2><div id="learningStatus"></div>
+    <section class="card"><h2><i data-icon="book"></i>منابع یادگیری</h2><div id="learningStatus"></div>
      <p>تشخیص شباهت در خود ربات انجام می‌شود. از نمونه‌های گروه فقط آمار ساختاری افراد رضایت‌داده وارد راهنمای نگارش می‌شود.</p>
     </section>
    </div>
-   <section class="card"><h2>پاسخ‌دهی مدل‌ها</h2><p>خروجی معتبر از کل تلاش‌ها و زمان آخرین پاسخ ثبت‌شده</p><div id="modelHealth"></div></section>
+   <section class="card"><h2><i data-icon="brain"></i>پاسخ‌دهی مدل‌ها</h2><p>خروجی معتبر از کل تلاش‌ها و زمان آخرین پاسخ ثبت‌شده</p><div id="modelHealth"></div></section>
   </div>
   <div id="connections" data-screen hidden>
-   <h1 class="heading">اتصال‌ها</h1>
-   <section class="card"><div class="row"><h2>نسخهٔ پشتیبان پایگاه داده</h2><button id="replicaRefresh">همگام‌سازی فوری</button></div>
+   <section class="card"><div class="row"><h2><i data-icon="database"></i>نسخهٔ پشتیبان پایگاه داده</h2><button class="primary" id="replicaRefresh">همگام‌سازی فوری</button></div>
     <p>دادهٔ اصلی در D1 است. نسخهٔ SQLite روی سرور فقط خواندنی است.</p><div id="replicaStatus"></div>
    </section>
    <section class="card" id="telegram">
-    <div class="row"><h2>حساب دوم تلگرام</h2><span class="pill" id="tgState">در حال بررسی</span></div>
+    <div class="row"><h2><i data-icon="plane"></i>حساب دوم تلگرام</h2><span class="pill" id="tgState">در حال بررسی</span></div>
     <p>برای دریافت آمار کانال خودتان و مشاهدهٔ موردی پست‌های عمومی مجاز از حساب مدیر دوم استفاده کنید.</p>
     <form id="tgForm"><div class="columns"><label>API ID<input name="api_id" dir="ltr" inputmode="numeric" required autocomplete="off"></label><label>API Hash<input name="api_hash" dir="ltr" type="password" required autocomplete="off"></label></div><button type="submit" class="primary">ایجاد کد ورود</button></form>
     <div id="qrBox" hidden><h3>با حساب دوم اسکن کنید</h3><p dir="ltr">Settings → Devices → Link Desktop Device</p><img id="qr" alt="کد QR ورود تلگرام"></div>
@@ -119,8 +232,8 @@
     <pre id="post" hidden></pre><button id="disconnect" hidden>قطع اتصال حساب</button>
    </section>
   </div>
- </div>
- <div id="notice" role="status" aria-live="polite"></div>
-</main>
-<footer>SendPost · تحریریهٔ خصوصی</footer>
+  <footer><span dir="ltr">SendPost &nbsp;·&nbsp; v0.3.0</span><span>تحریریهٔ خصوصی</span></footer>
+ </main>
+</div>
+<div id="notice" role="status" aria-live="polite"></div>
 </body></html>

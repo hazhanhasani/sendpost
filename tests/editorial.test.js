@@ -16,7 +16,7 @@ function fixture(opts={}) {
  const DB={async batch(statements){db.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.all());db.exec('COMMIT');return result;}catch(err){db.exec('ROLLBACK');throw err;}},prepare(query){let args=[]; return {bind(...a){args=a;return this;},async run(){return {meta:{changes:Number(db.prepare(query).run(...args).changes)}}},async first(){return db.prepare(query).get(...args)??null},async all(){return {results:db.prepare(query).all(...args)}}};}};
  const env={DB,TELEGRAM_BOT_TOKEN:'123456:fake_test_token_0000000000000000',TELEGRAM_OWNER_ID:'42',TELEGRAM_CHANNEL_ID:'-1001234567890',TELEGRAM_WEBHOOK_SECRET:'local_fake_secret_12345678901234567890',FREEMODEL_API_KEY:'fake',EDITORIAL_REVIEW_ENABLED:opts.review?'1':'0',PANEL_TOKEN_SHA256:'a'.repeat(64)};
  const calls=[]; let index=1;
- const worker=createWorker({now:()=>at,fetcher:async(url,req)=>{
+ const worker=createWorker({now:()=>opts.clock?.()??at,fetcher:async(url,req)=>{
  const payload=req.body instanceof FormData?Object.fromEntries(req.body):req.body instanceof Uint8Array?{bytes:req.body.length}:req.body?JSON.parse(req.body):null; if(url.endsWith('/sendPhoto')&&typeof payload?.caption_entities==='string')payload.caption_entities=JSON.parse(payload.caption_entities); calls.push({url,payload});
  if(url.includes('/internal/brand'))return req.body.length===0?Response.json({ok:true}):opts.brandFail?new Response('',{status:503}):new Response(Uint8Array.of(255,216,0,255,217),{headers:{'Content-Type':'image/jpeg'}});
  if(url.startsWith('https://freemodel.in/images/test'))return new Response(Uint8Array.of(255,216,url.includes('edit')&&!opts.sameEdit?1:0,255,217));
@@ -1175,4 +1175,68 @@ test('out-of-order model completions count both calls without overwriting the ne
  const stats=f.db.prepare('SELECT * FROM model_stats').get();
  assert.equal(stats.last_state,'rate_limited');assert.equal(stats.failed,1);assert.equal(stats.valid,1);
  assert.ok(stats.cooldown_until>now);
+});
+
+const launchSlots=dailySlots(Date.UTC(2026,11,27,6));
+const audioForQueue={file_id:'AudioTest_12345678',file_unique_id:'unique_audio_test',file_size:5,mime_type:'audio/mpeg',title:'Original title',performer:'Real artist'};
+test('the 15-slot day completes with an empty music queue, a real second pass, two photos and one two-frame album',async()=>{
+ let at=launchSlots[0];
+ const words='باران هەتاو هەور هەناسە دارستان شاخ چیا بەهار خەون شەو ماڵ ژیان ڕۆژ گوڵ'.split(' ');
+ const f=fixture({clock:()=>at,review:true,modelResponse:(_,n)=>{
+  const word=words[Math.floor((n-1)/2)];
+  return Response.json({choices:[{message:{content:word+' لە دڵمدا دەمێنێتەوە.\n'+word+' یادەوەرییەکی جوانە.'}}]});
+ }});
+ f.db.exec('UPDATE settings SET auto_publish=1,auto_image=1');
+ for(const stamp of launchSlots){
+  at=stamp;
+  await f.worker.scheduled({scheduledTime:at},f.env);
+  await f.worker.scheduled({scheduledTime:at},f.env);
+ }
+ assert.equal(f.publicCalls().length,15,JSON.stringify(f.calls.filter(c=>c.payload?.chat_id==='42').map(c=>c.payload.text)));
+ assert.equal(f.publicCalls().filter(x=>x.url.endsWith('/sendPhoto')).length,2);
+ assert.equal(f.publicCalls().filter(x=>x.url.endsWith('/sendMediaGroup')).length,1);
+ assert.equal(f.calls.filter(x=>x.url.endsWith('/chat/completions')).length,28);
+ const s=await (await panelApi(f,'status')).json();
+ assert.equal(s.images.today_auto_attempts,4);assert.equal(s.weekly.at(-1).n,15);
+ assert.equal(s.next_slot,s.tomorrow[0].at);assert.equal(s.music_queued,0);
+ assert.equal(f.db.prepare('select category from posts order by id desc').get().category,'night');
+});
+test('a concurrent empty music window cannot use unapproved audio or later replay approved audio',async()=>{
+ const at=launchSlots[2],f=fixture({now:at,review:true});
+ f.db.exec('UPDATE settings SET auto_publish=1');
+ await f.send('',{extra:{audio:audioForQueue}});
+ const fire=()=>f.worker.scheduled({scheduledTime:at},f.env);
+ await Promise.all([fire(),fire()]);
+ await f.send('/queue_audio 1');
+ await fire();
+ assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
+ assert.equal((await (await panelApi(f,'status')).json()).music_queued,1);
+});
+test('authorized music takes precedence even if delivery is uncertain; pause and draft mode suppress fillers',async()=>{
+ for(const fail of [true,false]){
+  const at=launchSlots[2],f=fixture({now:at,fail});
+  f.db.exec('UPDATE settings SET auto_publish=1');
+  await f.send('',{extra:{audio:audioForQueue}});await f.send('/queue_audio 1');
+  for(let i=0;i<2;i++)await f.worker.scheduled({scheduledTime:at},f.env);
+  assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendAudio'));
+  assert.ok(!f.calls.some(c=>c.url.includes('freemodel.in')));
+ }
+ for(const settings of ['auto_publish=0','paused=1,auto_publish=1']){
+  const at=launchSlots[7],f=fixture({now:at});
+  f.db.exec('UPDATE settings SET '+settings);
+  await f.worker.scheduled({scheduledTime:at},f.env);
+  assert.equal(f.calls.length,0);
+ }
+});
+test('bot, panel and alarms agree on tomorrow and omit inactive windows after launch',async()=>{
+ const f=fixture({now:launchSlots[0]-86400000});
+ await f.send('/tomorrow');assert.match(f.calls.at(-1).payload.text,/١٥ نۆرە/);
+ const status=await (await panelApi(f,'status')).json();
+ assert.deepEqual(status.tomorrow.map(x=>x.at),launchSlots);
+ const after=launchSlots[0]+30*86400000,at=dailySlots(after)[1],g=fixture({now:at});
+ g.db.exec('UPDATE settings SET auto_publish=1');
+ const s=await (await panelApi(g,'status')).json();
+ assert.equal(s.schedule.length,13);
+ assert.equal(s.next_slot,dailySlots(after)[2]);
+ await g.worker.scheduled({scheduledTime:at},g.env);assert.equal(g.calls.length,0);
 });
