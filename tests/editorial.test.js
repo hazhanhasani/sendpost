@@ -19,12 +19,16 @@ function fixture(opts={}) {
  const worker=createWorker({now:()=>at,fetcher:async(url,req)=>{
  const payload=req.body instanceof FormData?Object.fromEntries(req.body):req.body instanceof Uint8Array?{bytes:req.body.length}:req.body?JSON.parse(req.body):null; if(url.endsWith('/sendPhoto')&&typeof payload?.caption_entities==='string')payload.caption_entities=JSON.parse(payload.caption_entities); calls.push({url,payload});
  if(url.includes('/internal/brand'))return req.body.length===0?Response.json({ok:true}):opts.brandFail?new Response('',{status:503}):new Response(Uint8Array.of(255,216,0,255,217),{headers:{'Content-Type':'image/jpeg'}});
- if(url.startsWith('https://freemodel.in/images/test'))return new Response(Uint8Array.of(255,216,0,255,217));
+ if(url.startsWith('https://freemodel.in/images/test'))return new Response(Uint8Array.of(255,216,url.includes('edit')&&!opts.sameEdit?1:0,255,217));
  if(url.startsWith('https://books.vejin.net/ck/text/'))return opts.vejin?new Response('<meta name="description" content="دیوانی نالی - نالی"><div class="text-header"><h1 class="title">ناونیشان</h1><div class="title">زمان:</div><div class="data">کوردیی ناوەندی</div><div class="title">قاڵب:</div><div class="data">غەزەل</div></div><div class="text-container"><div id="textbody"><div class="H R">نموونەی نهێنی</div><div class="H L">نموونەی نهێنی</div><div class="H R">نموونەی نهێنی</div><div class="H L">نموونەی نهێنی</div></div></div><div class="text-footer"></div>',{headers:{'Content-Type':'text/html'}}):new Response('',{status:503});
- if(url.endsWith('/v1/images/models')) return Response.json({data:[{id:'sunburst-2.5',type:'image',price_usd_per_image:{'1k':opts.imagePrice??0.0018},sizes:['1024x1024']}]});
+ if(url.endsWith('/v1/images/models')) return Response.json({data:[{id:'sunburst-2.5',type:'image',price_usd_per_image:{'1k':opts.imagePrice??0.0018},sizes:['1024x1024','1024x1536'],edit:opts.noEdit!==true,endpoints:['/v1/images/generations','/v1/images/edits']}]});
  if(url.endsWith('/v1/images/generations')) {
    if(opts.imageFail||(opts.secondImageFail&&calls.filter(c=>c.url.endsWith('/images/generations')).length===2))return Response.json({error:{code:'IMG_NO_BALANCE'}},{status:402});
    return Response.json({model:'sunburst-2.5',data:[{url:'https://freemodel.in/images/test?sig='+calls.filter(c=>c.url.endsWith('/images/generations')).length}],usage:{images:1,requested:1,cost_usd:0.0018}});
+ }
+ if(url.endsWith('/v1/images/edits')){
+   if(opts.secondImageFail)return Response.json({error:{code:'IMG_NO_BALANCE'}},{status:402});
+   return Response.json({model:'sunburst-2.5',data:[{url:'https://freemodel.in/images/test?sig=edit'}],usage:{images:1,requested:1,cost_usd:0.0018}});
  }
  if(url.endsWith('/v1/models')) return Response.json({data:opts.catalog??catalog});
  if(url.endsWith('/v1/chat/completions')) {
@@ -37,7 +41,7 @@ function fixture(opts={}) {
  if(url.endsWith('/getChat')) return Response.json({ok:true,result:{id:-1001234567890,type:'channel'}});
  if(payload.chat_id===env.TELEGRAM_CHANNEL_ID&&opts.fail) throw Error('secret should never leak');
  if(url.endsWith('/sendPhoto'))return Response.json({ok:true,result:{message_id:123,photo:[{file_id:'branded_photo_test_123456'}]}});
- if(url.endsWith('/sendMediaGroup'))return Response.json({ok:true,result:[{message_id:123,media_group_id:'album'},{message_id:124,media_group_id:'album'}]});
+ if(url.endsWith('/sendMediaGroup'))return Response.json({ok:true,result:opts.badAlbum?[{message_id:123,media_group_id:'album'}]:[{message_id:123,media_group_id:'album'},{message_id:124,media_group_id:'album'}]});
  return Response.json({ok:true,result:{message_id:123}});
  }});
  const send=(text,{id=index++,owner=42,chat=42,username=undefined,type='private',secret=env.TELEGRAM_WEBHOOK_SECRET,date=at/1000,extra={}}={})=>worker.fetch(new Request('https://worker.test/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({update_id:id,message:{text,date,from:{id:owner,username},chat:{id:chat,type,username:type==='supergroup'?'example_group':undefined},...extra}})}),env);
@@ -855,4 +859,74 @@ test('short Persian greeting translates without artificial padding; rewrite neve
  assert.equal(f.publicCalls().length,0);
  await f.worker.scheduled({scheduledTime:now},f.env);
  assert.equal(f.db.prepare("SELECT state FROM posts WHERE category='rewrite'").get().state,'draft');
+});
+
+test('two-photo scheduled album uses original overview as edit reference, then sends one grouped caption',async()=>{
+ const slot=dailySlots(Date.UTC(2026,11,26,6))[4];
+ const f=fixture({now:slot});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ await Promise.all([f.worker.scheduled({scheduledTime:slot},f.env),f.worker.scheduled({scheduledTime:slot},f.env)]);
+ const initial=f.calls.filter(c=>c.url.endsWith('/images/generations'));
+ const edits=f.calls.filter(c=>c.url.endsWith('/images/edits'));
+ assert.equal(initial.length,1);assert.equal(edits.length,1);
+ assert.ok(edits[0].payload.image instanceof Blob);
+ assert.deepEqual([...new Uint8Array(await edits[0].payload.image.arrayBuffer())],[255,216,0,255,217]);
+ assert.match(edits[0].payload.prompt,/same/i);assert.match(edits[0].payload.prompt,/detail/i);
+ assert.equal(f.calls.filter(c=>c.url.includes('/internal/brand')&&c.payload.bytes>0).length,2);
+ const publicCalls=f.publicCalls();assert.equal(publicCalls.length,1);assert.ok(publicCalls[0].url.endsWith('/sendMediaGroup'));
+ const media=JSON.parse(publicCalls[0].payload.media);assert.equal(media.length,2);
+ assert.equal(media[0].caption,signed(body));assert.equal(media[1].caption,undefined);
+ assert.ok(publicCalls[0].payload.detail instanceof Blob);assert.ok(publicCalls[0].payload.overview instanceof Blob);
+ const rows=f.db.prepare('SELECT slot,state,cost_microusd,post_id FROM image_generation ORDER BY slot').all();
+ assert.equal(rows.length,1);assert.ok(rows[0].slot.startsWith('album:'));assert.equal(rows[0].state,'sent');assert.equal(rows[0].cost_microusd,3600);assert.equal(rows[0].post_id,1);
+ assert.equal(f.db.prepare('SELECT message_id FROM posts').get().message_id,123);
+});
+
+test('album atomically requires two remaining image attempts and respects four-image budget',async()=>{
+ const slot=dailySlots(Date.UTC(2026,11,26,6))[4];
+ const f=fixture({now:slot});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ for(let i=0;i<3;i++)f.db.prepare("INSERT INTO image_generation(slot,local_day,post_id,state,created) VALUES(?,?,?,'sent',?)").run('old-'+i,'2026-12-26',100+i,slot-10000);
+ await f.worker.scheduled({scheduledTime:slot},f.env);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')||c.url.endsWith('/images/edits')).length,0);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM image_generation').get().n,3);
+ assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
+});
+
+test('failed or identical second album view degrades to one branded overview without retry',async()=>{
+ const slot=dailySlots(Date.UTC(2026,11,26,6))[4];
+ for(const opts of [{secondImageFail:true},{sameEdit:true}]){
+  const f=fixture({now:slot,...opts});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+  await f.worker.scheduled({scheduledTime:slot},f.env);
+  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/edits')).length,1);
+  assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendPhoto'));
+  const rows=f.db.prepare('SELECT slot,state,cost_microusd FROM image_generation ORDER BY slot').all();
+  assert.equal(rows.length,1);assert.ok(rows[0].slot.startsWith('album-fallback:'));assert.equal(rows[0].state,'sent');assert.equal(rows[0].cost_microusd,opts.sameEdit?3600:1800);
+ }
+});
+
+test('ambiguous album acknowledgement marks group reservation uncertain without re-sending',async()=>{
+ const slot=dailySlots(Date.UTC(2026,11,26,6))[4];
+ const f=fixture({now:slot,badAlbum:true});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ await f.worker.scheduled({scheduledTime:slot},f.env);await f.worker.scheduled({scheduledTime:slot},f.env);
+ assert.equal(f.publicCalls().length,1);assert.equal(f.db.prepare('SELECT state FROM posts').get().state,'uncertain');
+ assert.equal(f.db.prepare("SELECT count(*) n FROM image_generation WHERE state='uncertain' AND slot LIKE 'album:%'").get().n,1);
+});
+
+test('partial album counts two reserved units but only one delivered photo in panel statistics',async()=>{
+ const slot=dailySlots(Date.UTC(2026,11,26,6))[4];
+ const f=fixture({now:slot,secondImageFail:true});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ await f.worker.scheduled({scheduledTime:slot},f.env);
+ const token='test_panel_token_123456789012345678901234567890';
+ f.env.PANEL_TOKEN_SHA256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+ const r=await f.worker.fetch(new Request('https://worker.test/panel-api/status',{headers:{Authorization:'Bearer '+token}}),f.env);
+ const j=await r.json();assert.equal(j.images.today_auto_attempts,2);assert.equal(j.images.today_sent,1);assert.equal(j.images.today_cost_microusd,1800);
+});
+
+test('missing edit capability or a rejected caption never pays for a mismatched album',async()=>{
+ const slot=dailySlots(Date.UTC(2026,11,26,6))[4];
+ for(const opts of [{noEdit:true},{body:'invalid output'}]){
+  const f=fixture({now:slot,...opts});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+  await f.worker.scheduled({scheduledTime:slot},f.env);
+  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')||c.url.endsWith('/images/edits')).length,0);
+  assert.ok(f.publicCalls().every(c=>!c.url.endsWith('/sendMediaGroup')));
+ }
 });

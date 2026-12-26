@@ -18,7 +18,8 @@ export function slotKind(time){
  if(i<0)return null;
  if(slots.length===5)return 'text';
  if([2,6,10].includes(i))return 'music';
- if([0,4,8,12].includes(i))return 'photo';
+ if(i===4)return 'album';
+ if([0,8].includes(i))return 'photo';
  return 'text';
 }
 export function isDraftTime(time){return Number.isSafeInteger(time)&&dailySlots(time).includes(time);}
