@@ -29,6 +29,7 @@ class Worker:
  async def __aenter__(self):return self
  async def __aexit__(self,*args):pass
  def request(self,*args,**kwargs):
+  if args[1].endswith("/style-patch"):return Response({"ok":True,"patch":"diff --git a/src/style-policy.js b/src/style-policy.js"})
   if args[1].endswith("/db-snapshot"):return SnapshotResponse()
   if args[1].endswith("/analytics/targets"):return Response({"ok":True,"channel_id":"-1001234567890","targets":[{"message_id":7}]})
   if args[1].endswith("/analytics/ingest"):
@@ -61,6 +62,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
    app=panel.build()
    async with TestClient(TestServer(app)) as c:
     self.assertEqual((await c.get("/api/status")).status,401)
+    self.assertEqual((await c.get("/api/style-patch")).status,401)
     self.assertEqual((await c.post("/api/replica/refresh",json={})).status,401)
     self.assertEqual((await c.post("/internal/brand",data=b"")).status,403)
     import time,io
@@ -80,6 +82,10 @@ class Routes(unittest.IsolatedAsyncioTestCase):
     h={"Cookie":f"{panel.COOKIE}={cookie.value}"}
     ses=await (await c.get("/session",headers=h)).json();self.assertTrue(ses["authenticated"]);self.assertFalse(ses["setup"])
     result=await (await c.get("/api/status",headers=h)).json();self.assertEqual(result["counts"]["sent"],12);self.assertNotIn("editor_id",result)
+    patch_response=await c.get("/api/style-patch",headers=h)
+    self.assertEqual(patch_response.status,200)
+    self.assertIn("attachment",patch_response.headers["Content-Disposition"])
+    self.assertEqual(patch_response.headers["Cache-Control"],"no-store")
     r=await c.post("/api/action",headers=h,json={"action":"pause"});self.assertEqual(r.status,403)
     self.assertEqual((await c.post("/api/replica/refresh",headers=h,json={})).status,403)
     h["X-CSRF-Token"]=ses["csrf"]
@@ -97,6 +103,10 @@ class Routes(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(len(Worker.ingested),1)
     self.assertEqual(Worker.ingested[0]["rows"][0]["views"],10)
     self.assertNotIn("DO NOT SEND",str(Worker.ingested))
+    self.assertIsNone(Worker.ingested[0]["rows"][0]["reactions"])
+    poll=await (await c.post("/api/analytics/refresh",headers=h,json={})).json()
+    self.assertTrue(poll["cached"])
+    self.assertEqual(len(Worker.ingested),1)
 
     self.assertEqual((await c.post("/api/telegram/view",headers=h,json={"link":"https://t.me/c/1/2","authorized":"on"})).status,400)
     self.assertEqual((await c.post("/api/telegram/disconnect",headers=h,json={})).status,200)

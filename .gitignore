@@ -4,3 +4,6 @@ node_modules/
 !.env.example
 .cloudflare/
 .wrangler/
+
+__pycache__/
+*.py[cod]

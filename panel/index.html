@@ -1,11 +1,126 @@
-<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#112925"><title>SendPost | مرکز مدیریت</title><link rel="stylesheet" href="/assets/style.css"></head>
-<body><header><div class="brand"><div class="mark">✳</div><div><strong>SendPost</strong><small>ئاوێنەی ژیان · مرکز مدیریت</small></div></div><button id="logout" hidden>خروج امن</button></header>
-<main><section id="login" class="login" hidden><div class="hero-icon">✳</div><p class="eyebrow">فضای خصوصی مدیریت</p><h1>به مرکز انتشار خوش آمدید</h1><p>تنها مالک مجاز می‌تواند به این پنل وارد شود.</p><form id="loginForm"><label id="tokenLabel" hidden>رمز یک‌بار مصرف راه‌اندازی<input name="token" type="password" autocomplete="off"></label><label>رمز عبور مدیریت<input name="password" type="password" autocomplete="current-password" minlength="12" required></label><button class="primary">ورود امن</button></form></section>
-<div id="dashboard" hidden><div class="hero"><p class="eyebrow">اتاق کنترل · ۰۱</p><h1>یک نگاه به تمام انتشارها</h1><p>آمار واقعی، کنترل زمان‌بندی و وضعیت ارتباط تلگرام، در یک مکان.</p><div class="status"><span id="workerLight" class="dot"></span><span id="workerState">در حال بررسی</span><button id="refresh">به‌روزرسانی</button></div></div>
-<div class="metrics" id="metrics"></div><div class="columns"><section class="card"><h2>کنترل انتشار</h2><p>تنظیمات در لحظه روی ربات اعمال می‌شود.</p><div id="controls"></div><div class="next" id="nextSlot"></div></section><section class="card"><h2>تصاویر و هزینه‌ها</h2><div id="images"></div></section></div>
-<section class="card"><div class="row"><h2>تحلیل عملکرد کانال</h2><button id="analyticsRefresh">دریافت آمار</button></div><p id="analyticsState">در انتظار دادهٔ واقعی تلگرام</p><p>مقایسه بعد از ۲۴ تا ۲۶ ساعت؛ بازدید پست‌های تازه با پست‌های قدیمی مقایسه نمی‌شود. حداقل سه نمونه برای رتبهٔ قابل اتکا.</p><div class="columns"><div><h3>موضوع‌های پربازدید</h3><div id="analyticsTopics"></div></div><div><h3>ساعت‌های پربازدید (تهران)</h3><div id="analyticsHours"></div></div></div><h3>نوع محتوا</h3><div id="analyticsKinds"></div><h3>پست‌های اخیر با بیشترین بازدید فعلی</h3><div id="analyticsPosts"></div></section>
-<section class="card"><h2>نمونه‌گیری گروه</h2><div id="learningStatus"></div></section>
-<section class="card"><div class="row"><h2>همگام‌سازی پایگاه‌داده</h2><button id="replicaRefresh">همگام‌سازی فوری</button></div><p>مرجع اصلی D1 است؛ کپی SQLite خصوصی و فقط خواندنی روی VPS. انتقال ربات هنوز انجام نشده و تنها یک ناشر فعال است.</p><div id="replicaStatus"></div></section>
-<section class="card"><h2>فعالیت‌های اخیر</h2><div id="recent" class="table"></div></section>
-<section class="card" id="telegram"><div class="row"><h2>حساب دوم تلگرام</h2><span class="pill" id="tgState">در حال بررسی</span></div><p>برای مشاهده موردی پست‌های عمومی مجاز و جمع‌آوری آمار عددی فقط از کانال خودمان. به پیام خصوصی، تاریخچه گروه یا ارسال پیام دسترسی داده نمی‌شود.</p><form id="tgForm"><div class="columns"><label>API ID<input name="api_id" inputmode="numeric" required autocomplete="off"></label><label>API Hash<input name="api_hash" type="password" required autocomplete="off"></label></div><button type="submit" class="primary">ایجاد QR ورود</button></form><div id="qrBox" hidden><h3>با حساب دوم اسکن کنید</h3><p>تلگرام: Settings ← Devices ← Link Desktop Device</p><img id="qr" alt="کد QR ورود تلگرام"></div><form id="tgPassword" hidden><label>رمز دومرحله‌ای تلگرام<input type="password" required name="password" autocomplete="off"></label><button class="primary">تأیید</button></form><form id="viewForm" hidden><label>پیوند یک پست مجاز<input name="link" type="url" placeholder="https://t.me/channel/123" required dir="ltr"></label><label><input class="check" type="checkbox" name="authorized" required> اجازهٔ مشاهده این پست را دارم.</label><button class="primary">مشاهده این پست</button></form><pre id="post" hidden></pre><button id="disconnect" hidden>قطع اتصال حساب</button></section>
-</div><div id="notice" role="status" aria-live="polite"></div></main><footer>SendPost · پنل خصوصی مدیریت</footer><script src="/assets/app.js"></script></body></html>
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <meta name="theme-color" content="#103c34">
+ <title>SendPost | تحریریهٔ ئاوێنەی ژیان</title>
+ <link rel="stylesheet" href="/assets/style.css">
+ <script src="/assets/app.js" defer></script>
+</head>
+<body>
+<header>
+ <div class="brand">
+  <svg viewBox="0 0 44 44" width="42" height="42" fill="none" aria-hidden="true">
+   <rect width="44" height="44" rx="14" fill="#194e40"/>
+   <path d="M10 30 20 15l6 9 4-6 6 12M12 33h21" stroke="#d4edcb" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+   <circle cx="29" cy="12" r="3.7" fill="#f7c27c"/>
+  </svg>
+  <div><strong dir="ltr">SendPost</strong><small lang="ckb">ئاوێنەی ژیان</small></div>
+ </div>
+ <nav id="nav" hidden aria-label="بخش‌های پنل">
+  <button data-view="overview" aria-current="page">انتشار</button>
+  <button data-view="performance">عملکرد</button>
+  <button data-view="editorial">یادگیری</button>
+  <button data-view="connections">اتصال‌ها</button>
+ </nav>
+ <button id="logout" hidden>خروج امن</button>
+</header>
+<main>
+ <section id="login" class="login card" hidden>
+  <div class="loginArt" aria-hidden="true"><svg viewBox="0 0 440 124" preserveAspectRatio="xMidYMid slice"><use href="#landscape"/></svg></div>
+  <p class="eyebrow">ئاوێنەی ژیان</p><h1>ورود به تحریریه</h1>
+  <form id="loginForm">
+   <label id="tokenLabel" hidden>رمز یک‌بار مصرف راه‌اندازی<input name="token" type="password" autocomplete="off"></label>
+   <label>رمز مدیریت<input name="password" type="password" autocomplete="current-password" minlength="12" maxlength="256" required></label>
+   <button class="primary">ورود امن</button>
+  </form>
+ </section>
+ <div id="dashboard" hidden>
+  <div class="toolbar">
+   <div class="status" role="status"><i id="workerLight"></i><span id="workerState">در حال بررسی اتصال</span></div>
+   <time id="checked"></time><button id="refresh">تازه‌سازی</button>
+  </div>
+  <div id="overview" data-screen>
+   <section class="hero">
+    <svg aria-hidden="true" viewBox="0 0 440 124" preserveAspectRatio="xMidYMid slice">
+     <defs>
+      <g id="landscape">
+       <rect width="440" height="124" fill="#17443c"/>
+       <circle cx="152" cy="48" r="33" fill="#f1bb78"/>
+       <g fill="none" stroke="#fce8b7" stroke-linecap="round"><path d="M206 28q4-3 8 1 2-5 7-5M225 38q4-2 7 1 2-4 6-4M68 38h58m-82 5h64m58 9h46"/></g>
+       <path d="M0 80 74 41l9 7 13-4 54 33L264 26l38 22 25-4 113 63v17H0Z" fill="#608c78"/>
+       <path d="m225 44 39-18 38 22-24-7-11 5-9-11-14 9-5-4Z" fill="#d3d5a9"/>
+       <path d="M0 80 46 65l21 4 27-8 53 22 76-16 54-13 79 14 84-15v71H0Z" fill="#376d5b"/>
+       <path d="M0 72Q86 60 161 103l102-25 68-4 109 19v31H0Z" fill="#234f44"/>
+       <path d="M0 96q41-16 143 12 105-21 177-9l120-37v62H0Z" fill="#102f2c"/>
+       <path d="M151 102q74 5 9 10l-59 12h63q-5-6 22-12 30-7-35-10" fill="#f1bb78"/>
+       <g fill="#102f2c"><path d="M34 119V53L10 109h49L34 53M78 114V78l-13 31h26L78 78M280 114V70l-15 37h30l-15-37M302 114V58l-19 46h38l-19-46"/></g>
+      </g>
+     </defs><use href="#landscape"/>
+    </svg>
+    <div><p id="today"></p><h1 id="headline">برنامهٔ انتشار</h1><p id="nextSlot"></p></div>
+   </section>
+   <div id="alerts" role="status" hidden></div>
+   <div class="metrics" id="metrics"></div>
+   <section class="card"><div class="row"><h2>برنامهٔ امروز</h2><small>به وقت تهران</small></div>
+    <ol id="schedule" aria-label="زمان‌های برنامه‌ریزی شده"></ol>
+    <small>زمان‌ها برنامه‌ریزی شده‌اند. پخش موسیقی به وجود فایل تأییدشده در صف بستگی دارد.</small>
+   </section>
+   <div class="columns">
+    <section class="card"><h2>کنترل انتشار</h2><div id="controls"></div></section>
+    <section class="card"><h2>تصویر و هزینهٔ امروز</h2><div id="images"></div></section>
+   </div>
+   <section class="card">
+    <div class="row"><h2>فعالیت‌های اخیر</h2><select id="filter" aria-label="فیلتر وضعیت">
+     <option value="">همهٔ وضعیت‌ها</option><option value="draft">پیش‌نویس</option><option value="sent">منتشر شده</option>
+     <option value="rejected">رد شده</option><option value="sending">در حال ارسال</option><option value="uncertain">نامشخص</option>
+    </select></div>
+    <div id="recent" class="table"></div>
+   </section>
+  </div>
+  <div id="performance" data-screen hidden>
+   <div class="row heading"><h1>عملکرد کانال</h1><button id="analyticsRefresh">دریافت آمار</button></div>
+   <p id="analyticsState"></p>
+   <p>برای مقایسهٔ منصفانه، بازدید هر پست در فاصلهٔ ۲۴ تا ۲۶ ساعت پس از انتشار ثبت می‌شود. رتبه‌های با کمتر از سه نمونه مقدماتی‌اند.</p>
+   <div class="columns">
+    <section class="card"><h2>موضوع‌ها</h2><div id="analyticsTopics"></div></section>
+    <section class="card"><h2>ساعت انتشار در تهران</h2><div id="analyticsHours"></div></section>
+    <section class="card"><h2>نوع محتوا</h2><div id="analyticsKinds"></div></section>
+    <section class="card"><h2>مدل ثبت‌شده برای پست</h2><div id="analyticsModels"></div></section>
+   </div>
+   <section class="card"><h2>پربازدیدترین پست‌های هفت روز اخیر</h2><p>بازدید فعلی بدون محدودیت سن پست</p><div id="analyticsPosts"></div></section>
+  </div>
+  <div id="editorial" data-screen hidden>
+   <h1 class="heading">حافظه و یادگیری</h1>
+   <div class="columns">
+    <section class="card"><h2>سبک نوشتن</h2><div id="memory"></div>
+     <p>اندازهٔ متن و تعداد سطرها با شش ویرایش منتشرشده یا دست‌کم دوازده پست قابل مقایسه و شش نمونهٔ بالاتر از میانه تنظیم می‌شوند.</p>
+     <a id="patch" href="/api/style-patch" download hidden>دریافت تغییر پیشنهادی کد سبک</a>
+    </section>
+    <section class="card"><h2>منابع یادگیری</h2><div id="learningStatus"></div>
+     <p>تشخیص شباهت در خود ربات انجام می‌شود. از نمونه‌های گروه فقط آمار ساختاری افراد رضایت‌داده وارد راهنمای نگارش می‌شود.</p>
+    </section>
+   </div>
+   <section class="card"><h2>پاسخ‌دهی مدل‌ها</h2><p>خروجی معتبر از کل تلاش‌ها و زمان آخرین پاسخ ثبت‌شده</p><div id="modelHealth"></div></section>
+  </div>
+  <div id="connections" data-screen hidden>
+   <h1 class="heading">اتصال‌ها</h1>
+   <section class="card"><div class="row"><h2>نسخهٔ پشتیبان پایگاه داده</h2><button id="replicaRefresh">همگام‌سازی فوری</button></div>
+    <p>دادهٔ اصلی در D1 است. نسخهٔ SQLite روی سرور فقط خواندنی است.</p><div id="replicaStatus"></div>
+   </section>
+   <section class="card" id="telegram">
+    <div class="row"><h2>حساب دوم تلگرام</h2><span class="pill" id="tgState">در حال بررسی</span></div>
+    <p>برای دریافت آمار کانال خودتان و مشاهدهٔ موردی پست‌های عمومی مجاز از حساب مدیر دوم استفاده کنید.</p>
+    <form id="tgForm"><div class="columns"><label>API ID<input name="api_id" dir="ltr" inputmode="numeric" required autocomplete="off"></label><label>API Hash<input name="api_hash" dir="ltr" type="password" required autocomplete="off"></label></div><button type="submit" class="primary">ایجاد کد ورود</button></form>
+    <div id="qrBox" hidden><h3>با حساب دوم اسکن کنید</h3><p dir="ltr">Settings → Devices → Link Desktop Device</p><img id="qr" alt="کد QR ورود تلگرام"></div>
+    <form id="tgPassword" hidden><label>رمز دومرحله‌ای تلگرام<input type="password" required name="password" autocomplete="off"></label><button class="primary">تأیید</button></form>
+    <form id="viewForm" hidden><label>پیوند یک پست مجاز<input name="link" type="url" placeholder="https://t.me/channel/123" required dir="ltr"></label><label><input class="check" type="checkbox" name="authorized" required> اجازهٔ مشاهدهٔ این پست را دارم.</label><button class="primary">مشاهدهٔ پست</button></form>
+    <pre id="post" hidden></pre><button id="disconnect" hidden>قطع اتصال حساب</button>
+   </section>
+  </div>
+ </div>
+ <div id="notice" role="status" aria-live="polite"></div>
+</main>
+<footer>SendPost · تحریریهٔ خصوصی</footer>
+</body></html>

@@ -1,6 +1,14 @@
-{"name":"sendpost-editorial","private":true,"version":"0.1.32","type":"module","engines":{"node":">=22.18"},"scripts":{"test":"node --test tests/*.test.js","check":"node --check src/index.js && node --check src/schedule.js && node --check src/worker.js && node --check src/cover.js"}}
-
-
-
-
-
+{
+  "name": "sendpost-editorial",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "check": "node --check src/index.js && node --check src/schedule.js && node --check src/worker.js && node --check src/cover.js && node --check src/metrics.js && node --check src/memory.js && node --check src/style-policy.js && node --check panel/app.js && node --check scripts/runtime-smoke.cjs",
+    "test:runtime": "node scripts/runtime-smoke.cjs"
+  }
+}

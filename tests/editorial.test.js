@@ -38,6 +38,7 @@ function fixture(opts={}) {
  if(url.endsWith('/getFile')) return Response.json({ok:true,result:{file_path:payload.file_id.startsWith('fake_photo')?'photos/test.jpg':'music/test.mp3',file_size:5}});
  if(url.includes('/file/bot'))return new Response(Uint8Array.of(73,68,51,0,0));
  if(url.endsWith('/getChatMember'))return Response.json({ok:true,result:{status:opts.groupAdmin===false?'member':'administrator',user:{id:payload.user_id}}});
+ if(url.endsWith('/getChat')&&opts.badDestination)return Response.json({ok:true,result:{type:'group',id:123}});
  if(url.endsWith('/getChat')) return Response.json({ok:true,result:{id:-1001234567890,type:'channel'}});
  if(url.endsWith('/createChatInviteLink'))return Response.json({ok:true,result:{invite_link:opts.invalidInvite?'https://example.com/unsafe':'https://t.me/+PrivateInvite_Test123',is_primary:false,is_revoked:false,creates_join_request:false}});
  if(payload.chat_id===env.TELEGRAM_CHANNEL_ID&&opts.fail) throw Error('secret should never leak');
@@ -1028,4 +1029,150 @@ test('historically reliable writer recovers after single transport timeout, with
  await f.worker.scheduled({scheduledTime:at},f.env);
  assert.deepEqual(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).map(c=>c.payload.model),['gemini-4-hydrogen','gpt-6-luna']);
  assert.equal(f.publicCalls().length,1);
+});
+
+async function panelApi(f,path,data){
+ const token='panel_test_012345678901234567890123456789';
+ f.env.PANEL_TOKEN_SHA256=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
+ return f.worker.fetch(new Request('https://worker.test/panel-api/'+path,{method:data?'POST':'GET',headers:{Authorization:'Bearer '+token},body:data?JSON.stringify(data):undefined}),f.env);
+}
+test('one ingestion query for 60 known posts, one immutable snapshot, nullable signals and strict duplicate handling',async()=>{
+ const f=fixture(),stamp=now-25*3600000;
+ const rows=Array.from({length:60},(_,i)=>({message_id:10+i,posted_at:stamp,views:10+i,reactions:null,forwards:0}));
+ for(const r of rows)f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated,message_id) VALUES(?,?,'life','sent',?,?,?)").run(body,'f'+r.message_id,stamp,stamp,r.message_id);
+ const prepare=f.env.DB.prepare;let n=0;f.env.DB.prepare=q=>{n++;return prepare(q);};
+ const res=await panelApi(f,'analytics/ingest',{rows});assert.equal(res.status,200);
+ assert.equal((await res.json()).accepted,60);assert.equal(n,1);
+ assert.equal(f.db.prepare("SELECT COUNT(*) n FROM post_metrics WHERE reactions IS NULL").get().n,120);
+ assert.equal((await panelApi(f,'analytics/ingest',{rows:[rows[0],rows[0]]})).status,400);
+ assert.equal((await panelApi(f,'analytics/ingest',{rows:[{...rows[0],posted_at:now-12345}]})).status,200);
+ assert.equal(f.db.prepare("SELECT posted_at FROM post_metrics WHERE horizon='latest' AND post_id=1").get().posted_at,stamp);
+});
+test('unmeasured 24 hour posts have priority over new messages in collection',async()=>{
+ const f=fixture();
+ for(let i=0;i<=60;i++){
+  const t=i?now-i*60000:now-25*3600000;
+  f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated,message_id) VALUES(?,?,'life','sent',?,?,?)").run(body,'p'+i,t,t,100+i);
+ }
+ const {targets}=await (await panelApi(f,'analytics/targets')).json();
+ assert.equal(targets.length,60);assert.equal(targets[0].message_id,100);
+});
+test('earlier posts stay local, a punctuation or one-word variation cannot be published again',async()=>{
+ const f=fixture({body:body.replace('خەوندا','هەوردا')});
+ f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated,model_id) VALUES(?,?,'nature','sent',?,?,'gpt-6-luna')").run(body,'old',now,now);
+ f.db.exec('UPDATE settings SET auto_publish=1');await f.worker.scheduled({scheduledTime:now},f.env);
+ assert.ok(!JSON.stringify(f.calls).includes('خەوندا'));assert.equal(f.publicCalls().length,0);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM posts').get().n,1);
+});
+test('a review can fix a near copy before the final duplicate check',async()=>{
+ const revised='کە شەو دادەهات، کلیلەکەی لەسەر مێز دادەنا.\nچاوەڕێی دەنگی دەرگاکە بووم.';
+ const f=fixture({review:true,modelResponse:(_,i)=>Response.json({choices:[{message:{content:i===1?body:revised}}]})});
+ f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated,model_id) VALUES(?,?,'life','sent',?,?,'gpt-6-luna')").run(body,'old',now,now);
+ await f.send('/draft life');
+ const ai=f.calls.filter(c=>c.url.endsWith('/chat/completions'));assert.equal(ai.length,2);
+ assert.match(ai[1].payload.messages[0].content,/near duplicate/i);
+ assert.equal(f.db.prepare("SELECT body FROM posts WHERE state='draft'").get().body,revised);
+});
+test('human edit supersedes a draft atomically, old approvals fail and preview remains private',async()=>{
+ const f=fixture();await f.send('/draft');
+ assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='✏️ دەستکاری #1'));
+ const edited='بەیانییەکی جوانە،\nدەرگاکە بۆت کراوەیە.';
+ await f.send('/edit 1 '+edited,{owner:88,chat:88});await f.send('/edit 1 '+edited+' @fakechannel');
+ assert.equal(f.db.prepare("SELECT COUNT(*) n FROM posts").get().n,1);
+ await Promise.all([f.send('/edit 1 '+edited),f.send('/edit 1 '+edited+' 🌿')]);
+ assert.deepEqual(f.db.prepare("SELECT state FROM posts ORDER BY id").all().map(x=>x.state),['rejected','draft']);
+ await f.send('/approve 1');assert.equal(f.publicCalls().length,0);
+ await f.send('/approve 2');assert.equal(f.publicCalls().length,1);
+ assert.ok(f.publicCalls()[0].payload.text.includes(edited));
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,1);
+});
+test('edit a branded draft by reply, no additional generation or image charge',async()=>{
+ const f=fixture({now:photoTime});await f.send('/photo nature');
+ await f.send('✏️ دەستکاری #1');const prompt=f.calls.at(-1).payload;
+ assert.ok(prompt.reply_markup.force_reply);
+ const edited='گوڵێکی سپی لەناو سەوزاییەکەدا دەبینم.';
+ await f.send(edited,{extra:{reply_to_message:{from:{id:123456,is_bot:true},text:prompt.text}}});
+ await f.send('/approve 2');assert.equal(f.publicCalls().length,1);
+ assert.equal(f.publicCalls()[0].payload.caption,signed(edited));
+ assert.equal(f.db.prepare('SELECT post_id,state FROM image_generation').get().post_id,2);
+ assert.equal(f.db.prepare('SELECT state FROM image_generation').get().state,'sent');
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
+});
+test('draft queue pages fit Telegram, expose older items and Tehran schedule without automatic actions',async()=>{
+ const f=fixture({now:photoTime});
+ for(let i=0;i<12;i++)f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated) VALUES(?,?,'rewrite','draft',?,?)").run('کوردیی سۆرانی '.repeat(53),'f'+i,now,now);
+ await f.send('/queue');assert.ok(f.calls.at(-1).payload.text.length<4096);
+ await f.send('/queue 3');assert.match(f.calls.at(-1).payload.text,/#1\b/);
+ await f.send('/today');assert.match(f.calls.at(-1).payload.text,/تاران/);
+ const s=await (await panelApi(f,'status')).json();assert.equal(s.schedule.length,13);assert.equal(s.schedule[0].kind,'morning');
+ assert.equal(f.publicCalls().length,0);
+});
+test('interrupted model leases expire without destroying a newer pending attempt',async()=>{
+ const f=fixture();f.db.exec('UPDATE settings SET paused=1');
+ for(const [id,t] of [['old',now-301000],['fresh',now-30000]])f.db.prepare("INSERT INTO model_stats(model_id,attempts,last_attempt,last_state) VALUES(?,1,?,'pending')").run(id,t);
+ await f.worker.scheduled({scheduledTime:now},f.env);await f.worker.scheduled({scheduledTime:now},f.env);
+ assert.deepEqual(f.db.prepare('SELECT last_state,failed FROM model_stats ORDER BY model_id').all().map(r=>[r.last_state,r.failed]),[['pending',0],['uncertain',1]]);
+});
+
+test('non-channel destination warns the owner, never a public send or blind retry',async()=>{
+ const f=fixture({badDestination:true});f.db.exec('UPDATE settings SET auto_publish=1');
+ await f.worker.scheduled({scheduledTime:now},f.env);
+ assert.equal(f.publicCalls().length,0);
+ assert.equal(f.calls.at(-1).payload.chat_id,'42');assert.match(f.calls.at(-1).payload.text,/ناسنامە/);
+ assert.equal(f.db.prepare('SELECT state FROM posts').get().state,'draft');
+});
+test('draft job is separate from publisher and rechecks privileges; private prose stays out of job storage',async()=>{
+ const f=fixture();const jobs=[];
+ f.env.SCHEDULER={getByName:name=>({enqueue:async j=>jobs.push({name,j})})};
+ await f.send('/draft life',{id:120});await f.send('/draft life',{id:120});
+ assert.equal(jobs.length,1);assert.equal(jobs[0].name,'draft:120');assert.equal(f.calls.length,1);
+ assert.equal(f.calls[0].payload.text.slice(0,1),'⏳');
+ f.db.exec('UPDATE settings SET auto_publish=1');
+ await f.worker.manual(jobs[0].j,f.env);await f.worker.manual(jobs[0].j,f.env);
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/chat/completions')).length,1);assert.equal(f.publicCalls().length,0);
+ f.db.exec("INSERT INTO editor_access(id,active_id) VALUES(1,'77')");
+ await f.send('/draft life',{owner:77,chat:77,id:121});f.db.exec("DELETE FROM editor_access");
+ const n=f.calls.length;await f.worker.manual(jobs[1].j,f.env);assert.equal(f.calls.length,n);
+ await f.send('دلم برایت تنگ شده');assert.equal(jobs.length,2);
+});
+test('only aggregate counts from six published edits can create a narrow style patch',async()=>{
+ const f=fixture(),insert=f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated) VALUES(?,?,'edited',?,?,?)");
+ const edited='دەرگاکە کراوەیە، تۆ لە کوێیت؟\nئەم شەوەش هەر چاوەڕێم.';
+ for(let i=0;i<7;i++)insert.run(edited,'e'+i,i<5?'sent':'rejected',now,now);
+ assert.equal((await (await panelApi(f,'style-patch')).json()).patch,null);
+ insert.run(edited,'enough','sent',now,now);
+ const {patch}=await (await panelApi(f,'style-patch')).json();
+ assert.match(patch,/\+export const houseStyle = \{"lines":2,"chars":\d+\};/);
+ assert.equal(patch.split('\n').filter(x=>x.startsWith('+')).length,2);assert.doesNotMatch(patch,/دەرگاکە/);
+ await f.send('/draft');const prompt=f.calls.find(c=>c.url.endsWith('/chat/completions')).payload.messages[1].content;
+ assert.match(prompt,/Local house style/);assert.doesNotMatch(prompt,/دەرگاکە/);
+});
+test('human punctuation edits keep the credit, duplicate edits leave other drafts unchanged',async()=>{
+ const f=fixture();await f.send('/draft');await f.send('/edit 1 '+body+'!');
+ assert.equal(f.db.prepare("SELECT body FROM posts WHERE state='draft'").get().body,body+'!');
+ const credit='\n\n✍️ سەرچاوە: نادر ابراهیمی';
+ f.db.prepare("INSERT INTO posts(body,fingerprint,category,state,created,updated) VALUES(?,?,'rewrite','draft',?,?)").run('بەیانی باش'+credit,'f3',now,now);
+ await f.send('/edit 3 '+body);assert.equal(f.db.prepare("SELECT state FROM posts WHERE id=3").get().state,'draft');
+ await f.send('/edit 3 ئەوڕۆ ڕۆژێکی جوانە');await f.send('/approve 4');
+ assert.match(f.publicCalls()[0].payload.text,/نادر ابراهیمی/);
+});
+test('channel IDs and isolated promotional lines never reach a reused caption',async()=>{
+ const f=fixture();
+ await f.send(body+'\n@foreignchannel\nhttps://t.me/foreignchannel\nکەناڵی خۆزگە',{extra:{forward_origin:{type:'channel',chat:{type:'channel',title:'کەناڵی خۆزگە',username:'foreignchannel'},message_id:80}}});
+ await f.send('/reuse 1');await f.send('/approve 1');
+ assert.equal(f.publicCalls()[0].payload.text,signed(body));
+});
+test('out-of-order model completions count both calls without overwriting the newest decision',async()=>{
+ let release,started;const ready=new Promise(r=>started=r);
+ const f=fixture({catalog:[{id:'gpt-6-luna',type:'chat'}],modelResponse:async(p,i)=>{
+  if(i===1){started();await new Promise(r=>release=r);return Response.json({choices:[{message:{content:body}}]});}
+  return Response.json({}, {status:429});
+ }});
+ const older=f.send('/draft life',{id:51});await ready;
+ // A second in-flight selection can occur before the first reservation is visible.
+ f.db.exec("UPDATE model_stats SET last_attempt=last_attempt-130000");
+ await f.send('/draft nature',{id:52});release();await older;
+ const stats=f.db.prepare('SELECT * FROM model_stats').get();
+ assert.equal(stats.last_state,'rate_limited');assert.equal(stats.failed,1);assert.equal(stats.valid,1);
+ assert.ok(stats.cooldown_until>now);
 });
