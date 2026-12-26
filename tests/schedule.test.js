@@ -26,12 +26,14 @@ test('five varied daylight slots without midnight activity',async()=>{
  assert.equal(nextDraftTime(a.at(-1)),b[0]);
 });
 
-test('new plan offers ten normal posts including four photos plus three music slots, all daylight',async()=>{
+test('new plan offers ten normal posts including two single photos and one two-photo album plus three music slots, all daylight',async()=>{
  const {slotKind}=await import('../src/schedule.js');
  const slots=dailySlots(Date.UTC(2026,11,26,5));
  assert.equal(slots.length,13);
- assert.equal(slots.filter(s=>slotKind(s)==='photo').length,4);
- assert.equal(slots.filter(s=>slotKind(s)==='text').length,6);
+ assert.equal(slots.filter(s=>slotKind(s)==='photo').length,2);
+ assert.equal(slots.filter(s=>slotKind(s)==='album').length,1);
+ assert.equal(slots.filter(s=>slotKind(s)==='text').length,7);
+ assert.equal(slotKind(slots[0]),'photo');
  assert.equal(slots.filter(s=>slotKind(s)==='music').length,3);
  assert.ok(slots.every(s=>{const h=new Date(s+12600000).getUTCHours();return h>=9&&h<24;}));
 });
