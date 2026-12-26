@@ -152,11 +152,11 @@ function parseVejin(html){
  return {author,book,title,form,lines};
 }
 const home='🏠 سەرەکی';
-const adButton='📣 ڕیکلام';
-const menuRows=[['✍️ پۆستی نوێ','🎨 بابەتەکان'],['📋 ڕەشنووسەکان','📊 دۆخ'],['📚 سەرچاوەکان','🎵 مۆسیقا','🖼 وێنە'],[vejinMenu,'📚 نموونەگیریی گرووپ'],[adButton],['📈 ئاماری پۆستەکان',modelsButton],['⏯ بڵاوکردنەوەی خۆکار','⏸ وەستاندن','▶️ دەستپێکردنەوە'],['👤 بەڕێوەبەر','ℹ️ ڕێنمایی']];
-const editorRows=[['✍️ پۆستی نوێ','🎨 بابەتەکان'],['📋 ڕەشنووسەکان','📊 دۆخ'],['📚 سەرچاوەکان','🎵 مۆسیقا'],[vejinMenu,adButton],['ℹ️ ڕێنمایی']];
+const adButton='📣 ڕیکلام',postMenu='✍️ پۆستەکان',mediaMenu='🖼 میدیا',statsMenu='📊 ئامار',settingsMenu='⚙️ ڕێکخستنەکان';
+const menuRows=[[postMenu,mediaMenu],['📚 سەرچاوەکان',adButton],[statsMenu,settingsMenu]];
+const editorRows=[[postMenu,mediaMenu],['📚 سەرچاوەکان',adButton],[statsMenu,'ℹ️ ڕێنمایی']];
 const keyboard=rows=>({keyboard:rows.map(row=>row.map(text=>({text}))),resize_keyboard:true,is_persistent:true});
-const homeText='🌿 بەخێربێیت بۆ ئاوێنەی ژیان\n\nبە دوگمەکان پۆست دروست بکە، ڕەشنووسەکان ببینە، سەرچاوە زیاد بکە و بڵاوکردنەوە بەڕێوە ببە. دەقی فارسی ڕاستەوخۆ بنێرە بۆ داڕشتنەوە بە کوردی.\nڕۆژانە ١٠ پۆست (٢ وێنەی تاک و ئەلبوومێکی دوو وێنەیی) و تا ٣ مۆسیقا لە کاتە جیاوازەکان، لە ٩ی بەیانی تا ١٢ی شەو.';
+const homeText='🌿 بەخێربێیت بۆ ئاوێنەی ژیان\n\nبەشێک هەڵبژێرە. دەتوانیت دەقی فارسیش بۆ داڕشتنەوە بە کوردی ڕاستەوخۆ بنێریت.';
 const buttons=(text,rows)=>({text,rows:[...rows,[home]]});
 const states={draft:'ڕەشنووس',sent:'بڵاوکراوە',rejected:'ڕەتکراوە',sending:'لە ناردندایە',uncertain:'ناڕوون'};
 const commandLabels={
@@ -200,7 +200,7 @@ function parsePersianInput(input){
 }
 const editorAllowed=message=>{
  const v=message.trim();
- if(parsePersianInput(v)||cleanHandle(v)||vejinPage(v)||vejinHome(v)||[adButton,vejinMenu,home,'ℹ️ ڕێنمایی','🎨 بابەتەکان','🎵 مۆسیقا','➕ زیادکردنی سەرچاوە','🌐 بینینی کەناڵەکان'].includes(v))return true;
+ if(parsePersianInput(v)||cleanHandle(v)||vejinPage(v)||vejinHome(v)||[adButton,postMenu,mediaMenu,statsMenu,vejinMenu,home,'ℹ️ ڕێنمایی','🎨 بابەتەکان','🎵 مۆسیقا','➕ زیادکردنی سەرچاوە','🌐 بینینی کەناڵەکان'].includes(v))return true;
  return /^\/(?:start|draft|queue|approve|reject|status|sources|source|examples|reuse|preview|repair_audio|queue_audio)(?:\s|$)/u.test(normalizeCommand(v));
 };
 const soraniText=text=>typeof text==='string'&&/[ەێڕۆڵڤ]/u.test(text)&&[...text.matchAll(/\p{L}/gu)].every(([letter])=>letter==='ـ'||/\p{Script=Arabic}/u.test(letter));
@@ -1231,6 +1231,11 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
  async function command(e,message,updateId,time,sender=e.TELEGRAM_OWNER_ID,role='owner'){
   message=message.trim();
   if(message===adButton)return promoCard(e,time);
+  if(message===postMenu)return buttons('✍️ بەڕێوەبردنی پۆستەکان',[['✍️ پۆستی نوێ','🎨 بابەتەکان'],['📋 ڕەشنووسەکان']]);
+  if(message===mediaMenu)return buttons('🖼 وێنە و مۆسیقا؛ فایلی خۆت بنێرە یان بەشێک هەڵبژێرە.',role==='owner'?[['🖼 وێنە','🎵 مۆسیقا']]:[['🎵 مۆسیقا']]);
+  if(message===statsMenu)return buttons('📊 دۆخ و ئامار',role==='owner'?[['📊 دۆخ','📈 ئاماری پۆستەکان'],[modelsButton]]:[['📊 دۆخ']]);
+  if(message===settingsMenu&&role==='owner')return buttons('⚙️ ڕێکخستن و بەڕێوەبردن',[['⏯ بڵاوکردنەوەی خۆکار'],['⏸ وەستاندن','▶️ دەستپێکردنەوە'],['👤 بەڕێوەبەر','ℹ️ ڕێنمایی']]);
+
   if(message===modelsButton){
    try{
     const c=await modelCatalogueStatus(e,time);
@@ -1277,7 +1282,8 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
    const page=await readVejin(e,literaryUrl,time);
    return {text:page?'📖 '+page.title+'\nشاعیر: '+page.author+'\nکتێب: '+(page.book||'—')+'\nقاڵب: '+page.form+'\nژمارەی نیوەدێڕ: '+page.lines+'\nدەقی ئەسڵی لە سەرچاوەکە بخوێنەوە.':'⚠️ خوێندنەوەی دەق سەرکەوتوو نەبوو یان چاوەڕوانی ٥ خولەک بکە؛ بەستەرەکە بکەرەوە.',inlineRows:[[{text:'📖 دەقی ئەسڵی',url:literaryUrl}]]};
   }
-  if(message===home||message==='/start'||message==='ℹ️ ڕێنمایی')return homeText;
+  if(message===home||message==='/start')return homeText;
+  if(message==='ℹ️ ڕێنمایی')return '🌿 ڕێنمایی ئاوێنەی ژیان\nپۆست و ڕەشنووس لە بەشی پۆستەکان، وێنە و مۆسیقا لە میدیا، و سەرچاوە و ئامار لە بەشەکانی خۆیان. پۆست بە پشتڕاستکردنەوە بڵاو دەکرێتەوە. ڕۆژانە ١٠ پۆست و تا ٣ مۆسیقا لە ٩ی بەیانی تا ١٢ی شەو.';
   if(message==='🎨 بابەتەکان')return buttons('بابەتی پۆستەکەت هەڵبژێرە:',topicRows);
   if(message==='⏯ بڵاوکردنەوەی خۆکار')return buttons('بڵاوکردنەوەی خۆکار ١٠ پۆست و تا ٣ مۆسیقا ڕۆژانە؛ دۆخەکە هەڵبژێرە:',[['🟢 چالاککردن','⚪ ناچالاککردن']]);
   if(message==='🌐 بینینی کەناڵەکان'){
@@ -1300,7 +1306,7 @@ export function createWorker({now=()=>Date.now(),fetcher=(...a)=>fetch(...a)}={}
   if(cmd==='/source'&&cleanHandle(arg))return registerSource(e,cleanHandle(arg),time);
   if(cmd==='/sources'&&!arg){
    const rows=await all(e,'SELECT s.handle,(SELECT COUNT(*) FROM source_examples x WHERE x.handle=s.handle) n FROM sources s ORDER BY s.updated DESC LIMIT 50');
-   return buttons(rows.length?rows.map(x=>'@'+x.handle+' · '+x.n).join('\n'):'هیچ سەرچاوەیەک نییە.',[['➕ زیادکردنی سەرچاوە','📝 نموونەکان'],['🌐 بینینی کەناڵەکان',vejinMenu]]);
+   return buttons(rows.length?rows.map(x=>'@'+x.handle+' · '+x.n).join('\n'):'هیچ سەرچاوەیەک نییە.',[['➕ زیادکردنی سەرچاوە','📝 نموونەکان'],['🌐 بینینی کەناڵەکان',vejinMenu],...(role==='owner'?[[learningButton]]:[])]);
   }
   if(cmd==='/examples'&&(!arg||cleanHandle(arg))){
    const rows=arg?await all(e,'SELECT id,body,photo_file_id,handle FROM source_examples WHERE handle=? ORDER BY id DESC LIMIT 10',cleanHandle(arg)):await all(e,'SELECT id,body,photo_file_id,handle FROM source_examples ORDER BY id DESC LIMIT 10');

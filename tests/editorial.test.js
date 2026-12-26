@@ -196,7 +196,8 @@ test('long verses use native quote and alternate bold lines without changing wor
 test('owner starts with complete Sorani keyboard and can create and publish by pressing buttons',async()=>{
  const f=fixture(); await f.send('/start');
  const menu=f.calls.at(-1).payload;
- assert.ok(menu.reply_markup.keyboard.flat().some(b=>b.text==='✍️ پۆستی نوێ'));
+ assert.ok(menu.reply_markup.keyboard.flat().some(b=>b.text==='✍️ پۆستەکان'));
+ await f.send('✍️ پۆستەکان');assert.ok(f.calls.at(-1).payload.reply_markup.keyboard.flat().some(b=>b.text==='✍️ پۆستی نوێ'));
  assert.ok(!menu.text.includes('/draft'));
  await f.send('✍️ پۆستی نوێ');
  const draft=f.calls.at(-1).payload;
@@ -986,4 +987,24 @@ test('approved second manager can request ad; invalid invite never yields a card
  assert.ok(f.calls.some(c=>c.url.endsWith('/createChatInviteLink')));
  assert.equal(f.calls.at(-1).payload.chat_id,'77');assert.equal(f.calls.some(c=>c.url.endsWith('/sendPhoto')),false);
  assert.equal(f.publicCalls().length,0);
+});
+test('home is compact, all owner functions remain reachable and submenu returns home',async()=>{
+ const f=fixture();await f.send('/start');
+ const labels=()=>f.calls.at(-1).payload.reply_markup.keyboard.flat().map(b=>b.text);
+ assert.equal(labels().length,6);
+ assert.ok(labels().includes('✍️ پۆستەکان'));assert.ok(labels().includes('📣 ڕیکلام'));
+ await f.send('✍️ پۆستەکان');assert.ok(labels().includes('✍️ پۆستی نوێ'));assert.ok(labels().includes('📋 ڕەشنووسەکان'));
+ await f.send('🏠 سەرەکی');assert.equal(labels().length,6);
+ await f.send('🖼 میدیا');assert.ok(labels().includes('🖼 وێنە'));assert.ok(labels().includes('🎵 مۆسیقا'));
+ await f.send('📊 ئامار');assert.ok(labels().includes('📈 ئاماری پۆستەکان'));assert.ok(labels().includes('🤖 مۆدێلەکان'));
+ await f.send('⚙️ ڕێکخستنەکان');assert.ok(labels().includes('👤 بەڕێوەبەر'));assert.ok(labels().includes('⏯ بڵاوکردنەوەی خۆکار'));
+ await f.send('📚 سەرچاوەکان');assert.ok(labels().includes('📚 نموونەگیریی گرووپ'));
+});
+test('second administrator compact menu does not expose owner-only controls',async()=>{
+ const f=fixture();f.db.prepare("INSERT INTO editor_access(id,handle,active_id) VALUES(1,'editor','77')").run();
+ const send=text=>f.send(text,{owner:77,chat:77,username:'editor'});const labels=()=>f.calls.at(-1).payload.reply_markup.keyboard.flat().map(b=>b.text);
+ await send('/start');assert.equal(labels().length,6);assert.ok(!labels().includes('⚙️ ڕێکخستنەکان'));
+ await send('🖼 میدیا');assert.ok(labels().includes('🎵 مۆسیقا'));assert.ok(!labels().includes('🖼 وێنە'));
+ await send('📊 ئامار');assert.ok(labels().includes('📊 دۆخ'));assert.ok(!labels().includes('🤖 مۆدێلەکان'));
+ await send('📚 سەرچاوەکان');assert.ok(!labels().includes('📚 نموونەگیریی گرووپ'));
 });
