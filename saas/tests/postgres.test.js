@@ -24,6 +24,7 @@ import {createLaunchReadiness,createReadinessSnapshot} from '../admin/readiness.
 import {createAnalyticsService,createAnalyticsRepository} from '../analytics/index.js';
 import {createFinanceReportingService,createFinanceReportingRepository} from '../billing/finance-reporting.js';
 import {createScheduleSubsystem} from '../scheduling/service.js';
+import {localDate} from '../scheduling/planner.js';
 import {createAdminApi} from '../core/admin-api.js';
 import {createNotificationService,createNotificationRepository} from '../notifications/service.js';
 import {createPrivateWeb} from '../core/private-web.js';
@@ -162,7 +163,8 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   const csv=await api({principal:logged.principal,section:'finance-report-csv',method:'GET',query:new URLSearchParams('tenantId=a')});assert.equal(csv.status,200);assert.equal(csv.attachment.contentType,'text/csv; charset=utf-8');
   const cfg=(await api({principal:logged.principal,section:'schedule-config',method:'GET',query:new URLSearchParams('tenantId=a')})).body.items;assert.ok(cfg.some(x=>x.channelId==='-1001'&&x.configured===false&&x.revision===0));
   const configured=await api({principal:logged.principal,section:'schedule-config',method:'POST',body:{tenantId:'a',channelId:'-1001',cadence:2,jitterMinutes:0,enabled:true,expectedRevision:0,quotaTimezone:'Asia/Tehran'}});assert.equal(configured.status,200);
-  const tomorrow=new Date(Date.now()+86400000).toISOString().slice(0,10);const preview=await api({principal:logged.principal,section:'schedule-preview',method:'GET',query:new URLSearchParams({tenantId:'a',day:tomorrow})});assert.equal(preview.status,200);assert.equal(preview.body.planningEnabled,false);assert.equal(preview.body.slots.length,2);
+  // A UTC date may already be today in the quota zone after its midnight.
+  const tomorrow=localDate(Date.now()+86400000,configured.body.quotaTimezone);const preview=await api({principal:logged.principal,section:'schedule-preview',method:'GET',query:new URLSearchParams({tenantId:'a',day:tomorrow})});assert.equal(preview.status,200);assert.equal(preview.body.planningEnabled,false);assert.equal(preview.body.slots.length,2);
   assert.equal((await schedule.planner.planDay('a',{day:tomorrow})).code,'planning_disabled');
   const analytics=createAnalyticsService(createAnalyticsRepository(restricted));const delivery=await analytics.report({tenantId:'a',id:'42',role:'customer'},{timezone:'UTC'});assert.equal(delivery.ok,true);assert.equal(delivery.totals.sent,1);assert.equal(delivery.engagementAvailable,false);
 
