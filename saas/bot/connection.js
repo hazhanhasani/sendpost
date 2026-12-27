@@ -1,6 +1,6 @@
 import {createHmac} from 'node:crypto';
 import {transaction} from '../core/store.js';
-const allowed=new Set(['getMe','getWebhookInfo','setWebhook','getChat','getChatMember','sendMessage','editMessageText','answerCallbackQuery','answerPreCheckoutQuery']);
+const allowed=new Set(['getMe','getWebhookInfo','setWebhook','getChat','getChatMember','sendMessage','editMessageText','answerCallbackQuery','answerPreCheckoutQuery','sendInvoice']);
 const operator='00000000-0000-0000-0000-000000000000'; // deployment actor, never an MFA principal
 const lock="SELECT pg_advisory_xact_lock(hashtext('sendpost.saas.customer-bot.configuration'))";
 const fail=()=>{throw Error('customer_bot_unavailable')};
@@ -19,7 +19,9 @@ export function telegramClient(token,fetcher=globalThis.fetch){
   if(!r.ok||data?.ok!==true){
    if(method==='editMessageText'&&data?.error_code===400&&/message is not modified/i.test(data.description))return true;
    const code=Number.isInteger(data?.error_code)?data.error_code:r.status;
-   throw Object.assign(Error('telegram_rejected'),{status:code,retryAfter:Math.max(1,Math.min(3600,Number(data?.parameters?.retry_after)||1))});
+   const confirmedRejection=!r.ok&&data?.ok===false&&data.error_code===r.status&&r.status>=400&&r.status<500;
+   const retry=data?.parameters?.retry_after;
+   throw Object.assign(Error('telegram_rejected'),{status:code,retryAfter:Math.max(1,Math.min(3600,Number(retry)||1)),confirmedRejection,confirmedRetryAfter:confirmedRejection&&code===429&&Number.isSafeInteger(retry)&&retry>=1&&retry<=86400?retry:null});
   }
   return data.result;
  };
@@ -36,7 +38,7 @@ export function createConnection({pool,configuration,legacyBotId,masterKey,webho
   return {...cfg,call:telegramClient(cfg.token,fetcher)};
  }
  async function current(db=pool,includeOffline=false){
-  const row=(await db.query(`SELECT r.bot_id,r.config_revision,r.observation,r.pending,r.checked_at,r.last_error_at
+  const row=(await db.query(`SELECT r.bot_id,r.config_revision,r.observation,r.pending,r.checked_at,r.last_error_at,extract(epoch from r.activated_at)::text AS release_epoch
     FROM saas_bot_release r JOIN saas_customer_bot_config c USING(singleton) JOIN saas_customer_bot_lifecycle l USING(singleton)
     WHERE r.enabled AND r.bot_id=c.bot_id AND c.revision=r.config_revision AND l.bot_id=c.bot_id AND l.config_revision=c.revision
     AND lower(c.username)='post_airbot' AND c.bot_id<>$1 AND l.state<>'suspended'
@@ -47,7 +49,7 @@ export function createConnection({pool,configuration,legacyBotId,masterKey,webho
  async function active(){
   const binding=await current();if(!binding)return null;
   const cfg=await resolve();
-  return cfg.botId===binding.bot_id&&cfg.revision===binding.config_revision?cfg:null;
+  return cfg.botId===binding.bot_id&&cfg.revision===binding.config_revision?{...cfg,releaseEpoch:binding.release_epoch}:null;
  }
  async function sync({activate=false,expectedRevision,expectedLifecycle,principal=null}={}){
   // No network call on a fresh install, an owner's suspension, or a token rotation.

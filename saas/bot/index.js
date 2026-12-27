@@ -260,7 +260,7 @@ export function createCustomerBot({store,telegram,billing,content,miniApp}){
        await telegram.call('sendInvoice',invoice);return '';
      }
      if(await billing.isEntitled(request)!==true)return 'expired';
-     if(d.checkoutOnly){s.stage='home';s.draft={mode:'draft'};delete s.plans;delete s.existingChannels;return 'paid'}
+     if(d.checkoutOnly||store.saveRequest){s.stage='home';s.draft={mode:'draft'};delete s.plans;delete s.existingChannels;return 'paid'}
      const result=await content.preview({...request,profile:{...d,mode:'draft'}});
      const preview=typeof result==='string'?result:result?.text;
      if(typeof preview!=='string'||!preview.trim())return 'unavailable';

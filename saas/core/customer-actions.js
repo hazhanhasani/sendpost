@@ -19,10 +19,14 @@ export function validateAction(section,b){
  if(section==='drafts')return {channelId:channel(b.channelId),body:str(b.body,4000)};
  if(section==='channels'){let zone=str(b.timezone,128);try{new Intl.DateTimeFormat('en',{timeZone:zone})}catch{invalid()};if(typeof b.paused!=='boolean'||!['draft','approval'].includes(b.publicationMode))invalid();return {channelId:channel(b.channelId),paused:b.paused,timezone:zone,quietStart:clock(b.quietStart),quietEnd:clock(b.quietEnd),publicationMode:b.publicationMode}}
  if(section==='schedule'){
-  const allowed=['postId','channelId','scheduledAt','expiresAt'];if(Object.keys(b).some(k=>!allowed.includes(k)))invalid();
+  const allowed=['postId','channelId','scheduledAt','expiresAt','publicationConsent','publicationRevision','approvedBody'];if(Object.keys(b).some(k=>!allowed.includes(k)))invalid();
   const postId=str(b.postId,128);if(!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(postId))invalid();const t=b.scheduledAt,e=b.expiresAt;
   const iso=x=>typeof x==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(x)&&Number.isFinite(Date.parse(x));
-  if(!iso(t)||!iso(e)||Date.parse(e)<=Date.parse(t))invalid();return {postId,channelId:channel(b.channelId),scheduledAt:t,expiresAt:e}
+  if(!iso(t)||!iso(e)||Date.parse(e)<=Date.parse(t))invalid();
+  const consentFields=['publicationConsent','publicationRevision','approvedBody'];
+  const provided=consentFields.some(k=>Object.hasOwn(b,k));
+  if(provided&&(b.publicationConsent!==true||!Number.isSafeInteger(b.publicationRevision)||b.publicationRevision<1||b.publicationRevision>=2147483647||typeof b.approvedBody!=='string'||!b.approvedBody.trim()||b.approvedBody.length>4096))invalid();
+  return {postId,channelId:channel(b.channelId),scheduledAt:t,expiresAt:e,...(provided?{publicationConsent:true,publicationRevision:b.publicationRevision,approvedBody:b.approvedBody}:{})}
  }
  if(section==='source-consent'||section==='source-revoke'){
   const keys=section==='source-consent'?['channelId','sourceId','consent','rights','evidence','expiresAt','maxAgeHours']:['channelId','sourceId'];

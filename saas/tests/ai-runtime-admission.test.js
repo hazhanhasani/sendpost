@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {PGlite} from '@electric-sql/pglite';
+import {readFile} from 'node:fs/promises';
+import {createAdminAuth} from '../admin/auth.js';
+import {createCommercialCredentialAdmin} from '../ai/commercial-credentials.js';
+import {createAIRuntimeAdmission,readAIRuntime} from '../ai/runtime-admission.js';
+const mkModels=()=>['writer','editor'].map(id=>({id,type:'chat',context_window:20000,pricing:{input_per_1k:0.000001,output_per_1k:0.000001}}));
+test('actual PostgreSQL owner activation requires current authenticated catalog, commercial permission, distinct priced models and positive spend ceiling',async()=>{
+ const db=new PGlite(),masterKey=Buffer.alloc(32,7);let at=Date.parse('2026-12-27T18:00:00Z');
+ const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.affectedRows??r.rows.length};};
+ const pool={query,connect:async()=>({query,release(){}})};
+ const ownerId='11111111-1111-4111-8111-111111111111',adminId='11111111-1111-4111-8111-111111111112';
+ try{
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../ai/migrations/0001-ai.sql','../admin/migrations/0001-admin.sql','../ai/draft-migrations/0001-drafts.sql','../ai/credential-migrations/0001-commercial-provider.sql','../ai/credential-migrations/0002-runtime-admission.sql'])await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
+  await query("INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES($1,'owner','super_admin','unused','unused',true),($2,'admin','administrator','unused','unused',true)",[ownerId,adminId]);
+  const auth=createAdminAuth({transaction:fn=>fn({getSession:async()=>({id:ownerId,role:'super_admin',username:'owner'})})},{masterKey});
+  const owner=await auth.authenticate('a'.repeat(43));
+  const service=createAIRuntimeAdmission(pool,{now:()=>at});
+  let requests=0;const keys=createCommercialCredentialAdmin(pool,{masterKey,now:()=>at,catalogFetcher:async(url,options)=>{requests++;assert.equal(url,'https://freemodel.in/v1/models');assert.equal(options.method,'GET');return Response.json({object:'list',data:mkModels()})}});
+  const cfg={principal:owner,providerId:'freemodel',secret:'synthetic-fixture-key',expectedRevision:0,confirmDedicated:true};
+  const activation={action:'activate',expectedRevision:0,expectedCredentialRevision:1,permissionReference:'Written commercial consent ticket fixture',permissionExpiresOn:'2027-01-31',dailyMicrousd:100000,monthlyMicrousd:1000000,confirmPermission:true,confirmSpend:true};
+  assert.equal((await service.status(owner)).enabled,false);
+  await assert.rejects(service.mutate({id:ownerId,role:'super_admin'},activation),/permission_denied/);
+  await keys.configure(cfg);
+  await assert.rejects(service.mutate(owner,activation),/catalog_unavailable/);
+  await keys.inspectCatalog({principal:owner,providerId:'freemodel',expectedRevision:1,confirm:true});assert.equal(requests,1);
+  await assert.rejects(service.mutate(owner,activation),/model_pair_unavailable/);
+  await db.exec("INSERT INTO saas_ai_models(id,provider_id,enabled,roles,priority,input_microusd_per_million_tokens,output_microusd_per_million_tokens,timeout_ms) VALUES('writer','freemodel',true,ARRAY['writer'],1,1000,1000,1000),('editor','freemodel',true,ARRAY['editor'],2,1000,1000,1000)");
+  await assert.rejects(service.mutate(owner,{...activation,confirmPermission:false}),/explicit_confirmation_required/);
+  await assert.rejects(service.mutate(owner,{...activation,dailyMicrousd:0}),/invalid_runtime_configuration/);
+  const started=await service.mutate(owner,activation);assert.equal(started.enabled,true);assert.equal(started.revision,1);
+  assert.equal((await readAIRuntime(db,at)).enabled,true);assert.equal(requests,1);
+  await db.query("UPDATE saas_ai_models SET input_microusd_per_million_tokens=1 WHERE id='writer'");assert.equal((await service.status(owner)).enabled,false);
+  await db.query("UPDATE saas_ai_models SET input_microusd_per_million_tokens=1000 WHERE id='writer'");
+  at+=86400001;assert.equal((await service.status(owner)).enabled,false);at-=86400001;
+  await keys.configure({...cfg,secret:'synthetic-rotated-key',expectedRevision:1});assert.equal((await service.status(owner)).enabled,false);
+  assert.ok(!JSON.stringify(await service.status(owner)).includes('synthetic-'));
+  assert.equal((await db.query("SELECT enabled FROM saas_feature_flags WHERE name='ai_inference'")).rows[0].enabled,false);
+ }finally{await db.close()}
+});

@@ -60,7 +60,7 @@ test('optional plan media caps are explicit and security bounded, never inferred
 test('readiness, financial reporting and schedule control reject fabricated principals',async()=>{
  const api=createAdminApi({}, {}, null,null,null,null,null,null,null,null,null,null,{status:async()=>{throw Error('must not call')}},{adminReport:async()=>{throw Error('must not call')}},{admin:{preview:async()=>{throw Error('must not call')}}});
  const fake={role:'super_admin',id:'fake'};
- for(const section of ['readiness','finance-report','finance-report-csv','schedule-config','schedule-preview'])assert.equal((await api({principal:fake,section,method:'GET'})).status,403);
+ for(const section of ['readiness','finance-report','finance-report-csv','schedule-config','schedule-preview','schedule-runtime'])assert.equal((await api({principal:fake,section,method:'GET'})).status,403);
 });
 test('provider catalog is owner-only explicitly confirmed POST with current revision; secret errors are sanitized',async()=>{
  const seen=[];const service={inspectCatalog:async x=>{seen.push(x);return {providerId:x.providerId,revision:x.expectedRevision,catalogVerified:true,inferenceVerified:false,models:[]}}};

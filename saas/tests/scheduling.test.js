@@ -23,7 +23,7 @@ test('real PostgreSQL staging plan uses quota day, excludes expiry, respects RLS
  const scope=async(t,fn)=>{await db.exec('BEGIN');try{await db.query("SELECT set_config('app.tenant_id',$1,true)",[t]);const v=await fn();await db.exec('COMMIT');return v}catch(e){await db.exec('ROLLBACK');throw e}};
  let now=Date.parse('2026-12-27T00:00:00Z');
  try{
- for(const p of ['../migrations/0001-core.sql','../billing/001_billing.sql','../queue/migrations/0001-queue.sql','../admin/migrations/0001-admin.sql','../scheduling/migrations/0001-scheduling.sql'])await db.exec(await readFile(new URL(p,import.meta.url),'utf8'));
+ for(const p of ['../migrations/0001-core.sql','../billing/001_billing.sql','../queue/migrations/0001-queue.sql','../admin/migrations/0001-admin.sql','../scheduling/migrations/0001-scheduling.sql','../scheduling/migrations/0002-planning-runtime.sql'])await db.exec(await readFile(new URL(p,import.meta.url),'utf8'));
  await db.exec("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B'); INSERT INTO saas_users(id,display_name) VALUES ('1','A'),('2','B'); INSERT INTO saas_members(tenant_id,user_id,role) VALUES ('a','1','customer'),('b','2','customer'); INSERT INTO billing_plans(id,name,active) VALUES ('p','Test',true); INSERT INTO billing_plan_versions(id,plan_id,name,amount,currency,duration_days,limits) VALUES ('v','p','Test',1,'XTR',30,'{\"posts\":4,\"channels\":2,\"postTypes\":[\"text\"]}')");
  const plan=JSON.stringify({posts:4,channels:2,postTypes:['text']});
  for(const [t,i,ch] of [['a','1','-1001'],['b','2','-1002']]){
@@ -33,9 +33,12 @@ test('real PostgreSQL staging plan uses quota day, excludes expiry, respects RLS
   await db.query("INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES($1,$2,$3,'p','v',$4,'2026-12-01','2026-12-27T16:00:00Z')",[sub,o,t,plan]);
   await db.query("INSERT INTO saas_channels(tenant_id,id,title,verified,paused,time_zone,quiet_start,quiet_end,publication_mode) VALUES($1,$2,'test',true,false,'Asia/Tehran','00:00','09:00','draft')",[t,ch]);
  }
- await db.exec("INSERT INTO saas_channels(tenant_id,id,title,verified,paused,time_zone,quiet_start,quiet_end) VALUES('a','-1003','second',true,false,'UTC','22:00','08:00'); CREATE ROLE schedule_runtime NOSUPERUSER NOBYPASSRLS; GRANT USAGE ON SCHEMA public TO schedule_runtime; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO schedule_runtime; GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO schedule_runtime; SET ROLE schedule_runtime");
+ await db.exec("INSERT INTO saas_feature_flags(name,enabled) VALUES('customer_maintenance',false); INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES('00000000-0000-4000-8000-111111111111','owner','super_admin','unused','unused',true),('00000000-0000-4000-8000-222222222222','admin','administrator','unused','unused',true); INSERT INTO saas_channels(tenant_id,id,title,verified,paused,time_zone,quiet_start,quiet_end) VALUES('a','-1003','second',true,false,'UTC','22:00','08:00'); CREATE ROLE schedule_runtime NOSUPERUSER NOBYPASSRLS; GRANT USAGE ON SCHEMA public TO schedule_runtime; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO schedule_runtime; GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO schedule_runtime; SET ROLE schedule_runtime");
  const a={id:'1',tenantId:'a',role:'customer'},b={id:'2',tenantId:'b',role:'customer'};
- const dis=createScheduleSubsystem(pool,{now:()=>now}),ena=createScheduleSubsystem(pool,{now:()=>now,planningEnabled:true});
+ const dis=createScheduleSubsystem(pool,{now:()=>now}),ena=createScheduleSubsystem(pool,{now:()=>now,planningEnabled:true,tenantBatch:1});
+ const {createAdminAuth}=await import('../admin/auth.js');
+ const make=(id,role)=>createAdminAuth({transaction:fn=>fn({getSession:async()=>({admin_id:id,username:'fixture',role})})},{masterKey:Buffer.alloc(32,7)}).authenticate('a'.repeat(43));
+ const owner=await make('00000000-0000-4000-8000-111111111111','super_admin'),administrator=await make('00000000-0000-4000-8000-222222222222','administrator');
  const request={channelId:'-1001',cadence:3,jitterMinutes:10,enabled:true,expectedRevision:0,quotaTimezone:'Asia/Tehran'};
  assert.equal((await dis.customer.preview(a,{day:'2026-12-27'})).ok,false);assert.equal((await dis.admin.configure({role:'super_admin',id:'00000000-0000-4000-8000-111111111111'},'a',request)).ok,false);
  assert.equal((await dis.customer.configure(b,request)).ok,false);
@@ -50,13 +53,42 @@ test('real PostgreSQL staging plan uses quota day, excludes expiry, respects RLS
  assert.equal((await dis.planner.planDay('a',{day:'2026-12-27'})).ok,false);
  assert.equal((await ena.planner.planDay('a',{day:'2026-12-27'})).ok,false);
  await db.query("UPDATE saas_feature_flags SET enabled=true WHERE name='schedule_planning'");
+ assert.equal((await ena.planner.planDay('a',{day:'2026-12-27'})).ok,false);
+ assert.equal((await ena.worker.tick()).attempted,0);
+ const setting={enabled:true,expectedRevision:0,confirm:true};
+ const {createAdminApi}=await import('../core/admin-api.js');const adminApi=createAdminApi({}, {}, null,null,null,null,null,null,null,null,null,null,null,null,ena);
+ assert.equal((await adminApi({principal:administrator,section:'schedule-runtime',method:'POST',body:setting})).status,403);
+ assert.equal((await adminApi({principal:owner,section:'schedule-runtime',method:'GET',query:new URLSearchParams('tenantId=b')})).status,400);
+ assert.equal((await ena.admin.setRuntime(administrator,setting)).code,'permission_denied');
+ assert.equal((await ena.admin.setRuntime({id:owner.id,role:'super_admin'},setting)).code,'permission_denied');
+ assert.equal((await ena.admin.setRuntime(owner,{...setting,confirm:false})).code,'invalid_request');
+ await db.query("UPDATE saas_feature_flags SET enabled=true WHERE name='customer_maintenance'");
+ assert.equal((await ena.admin.setRuntime(owner,setting)).code,'planning_unavailable');
+ await db.query("UPDATE saas_feature_flags SET enabled=false WHERE name='customer_maintenance'");
+ const enabled=await adminApi({principal:owner,section:'schedule-runtime',method:'POST',body:setting});assert.equal(enabled.status,200);assert.equal(enabled.body.enabled,true);
+ assert.equal((await ena.admin.setRuntime(owner,setting)).code,'revision_conflict');
  const saved=await ena.planner.planDay('a',{day:'2026-12-27'});assert.ok(saved.ok&&!saved.duplicate);assert.deepEqual(saved.slots,p.slots);
  assert.equal((await ena.planner.planDay('a',{day:'2026-12-27'})).duplicate,true);
+ const confirmation=await ena.customer.preview(a,{day:'2026-12-27'});assert.equal(confirmation.persistedPlan.matchesPreview,true);assert.equal(confirmation.planningEnabled,true);
+ assert.ok(saved.slots.every(s=>['draft','approval','automatic'].includes(s.publicationMode)));
+ assert.equal((await dis.customer.configure(b,{...request,channelId:'-1002'})).ok,true);
+ assert.deepEqual(await ena.worker.tick(),{enabled:true,attempted:1,planned:0,failed:0});
+ const resumed=createScheduleSubsystem(pool,{now:()=>now,planningEnabled:true,tenantBatch:1});
+ assert.deepEqual(await resumed.worker.tick(),{enabled:true,attempted:1,planned:1,failed:0});
+ assert.ok((await scope('b',()=>db.query('SELECT * FROM saas_schedule_slots'))).rows.length>0);
+ assert.equal((await scope('b',()=>db.query('SELECT * FROM saas_jobs'))).rows.length,0);
+ assert.equal((await ena.admin.status(owner)).lastBatchAt.toISOString(),new Date(now).toISOString());
+ await db.query("UPDATE saas_feature_flags SET enabled=false WHERE name='schedule_planning'");
+ assert.equal((await ena.worker.tick()).attempted,0);
+ assert.equal((await ena.admin.status(owner)).enabled,false);
+ assert.equal((await ena.admin.setRuntime(owner,{...setting,expectedRevision:1})).enabled,true);
  assert.equal((await db.query('SELECT * FROM saas_schedule_slots')).rows.length,0);
- assert.equal((await scope('b',()=>db.query('SELECT * FROM saas_schedule_slots'))).rows.length,0);
+ assert.ok((await scope('b',()=>db.query("SELECT * FROM saas_schedule_slots WHERE tenant_id='a'"))).rows.length===0);
  assert.equal((await scope('a',()=>db.query('SELECT * FROM saas_jobs'))).rows.length,0);
  assert.equal((await dis.customer.configure(a,{...request,expectedRevision:1,cadence:2})).ok,true);
  assert.equal((await ena.planner.planDay('a',{day:'2026-12-27'})).ok,false);
+ assert.equal((await ena.customer.preview(a,{day:'2026-12-27'})).persistedPlan.matchesPreview,false);
+ assert.equal((await ena.admin.setRuntime(owner,{enabled:false,expectedRevision:2,confirm:true})).enabled,false);
  now=Date.parse('2026-12-27T16:00:00Z');assert.equal((await dis.customer.preview(a,{day:'2026-12-27'})).ok,false);
  }finally{await db.close()}
 });

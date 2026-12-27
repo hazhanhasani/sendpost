@@ -1,6 +1,7 @@
-import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto';
+import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
 import {nearCopy} from '../../src/memory.js';
 import {validateNarrative} from './content-profile.js';
+import {boundAttemptId,modelFingerprint} from './attempt-policy.js';
 
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const safeChannel=x=>typeof x==='string'&&/^-?[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
@@ -112,7 +113,6 @@ export function decryptProviderKey(key,context,sealed){
  cipher.setAAD(aad(context));cipher.setAuthTag(buf.subarray(12,28));
  return Buffer.concat([cipher.update(buf.subarray(28)),cipher.final()]).toString('utf8');
 }
-const attemptKey=(t,c,j,phase,id)=>createHash('sha256').update(JSON.stringify([t,c,j,phase,id])).digest('hex');
 const unitCost=m=>m.inputMicrousdPerMillionTokens+m.outputMicrousdPerMillionTokens;
 const rank=(a,b)=>(b.reliability-a.reliability)||a.priority-b.priority||a.latency-b.latency||unitCost(a)-unitCost(b)||a.id.localeCompare(b.id);
 function withTimeout(fn,time){
@@ -162,11 +162,12 @@ export function createGateway({catalog,budget,state,transport,now=()=>Date.now()
     const inputBound=Buffer.byteLength(JSON.stringify(messages),'utf8')+512;
     const maxTokens=inputBound+policy.maxOutputTokens;
     const maxMicrousd=cost(inputBound,model.inputMicrousdPerMillionTokens)+cost(policy.maxOutputTokens,model.outputMicrousdPerMillionTokens);
-    const attemptId=attemptKey(tenantId,channelId,jobId,phase,model.id);
-    const r=await budget.reserve({tenantId,channelId,jobId,attemptId,modelId:model.id,providerId:model.providerId,maxTokens,maxMicrousd});
+    const modelConfig=modelFingerprint(model),attemptId=boundAttemptId(tenantId,channelId,jobId,phase,model.id,modelConfig);
+    if(!attemptId||!model.roles.includes(phase))return fail('invalid_catalog');
+    const r=await budget.reserve({tenantId,channelId,jobId,attemptId,modelId:model.id,providerId:model.providerId,maxTokens,maxMicrousd,phase,modelConfig});
     if(r?.granted!==true||!safeId(r.reservationId))return fail('budget_or_duplicate');
     const start=now();let res;
-    try{res=await withTimeout(signal=>transport.complete({tenantId,channelId,jobId,reservationId:r.reservationId,inputTokenBound:inputBound,model:{id:model.id,providerId:model.providerId},messages,maxOutputTokens:policy.maxOutputTokens,signal}),model.timeoutMs)}
+    try{res=await withTimeout(signal=>transport.complete({tenantId,channelId,jobId,reservationId:r.reservationId,inputTokenBound:inputBound,phase,modelConfig,model:{id:model.id,providerId:model.providerId},messages,maxOutputTokens:policy.maxOutputTokens,signal}),model.timeoutMs)}
     catch{res=null}
     const elapsed=Math.max(0,now()-start);
     const status=res?.status;

@@ -12,12 +12,12 @@ export function createPublisher({enabled=false,repo,telegram}){
   if(job.tenantId!==tenantId||job.id!==jobId||job.kind!=='text'||typeof job.body!=='string'||!job.body.trim()){
     await settle({state:'failed',errorCode:'invalid_job'});return false
   }
-  let permitted=false;try{permitted=await telegram.verify(job.channelId,job.actorId)}catch{}
+  let permitted=false;try{permitted=await telegram.verify(job.channelId,job.actorId,job.publicationRevision,job.body)}catch{}
   if(!permitted){await settle({state:'failed',errorCode:'channel_permission'});return false}
   // A false authorization could mean another process consumed the fence.
   // Leave the reservation for conservative expiry rather than release it.
   if(await repo.authorizeSend(tenantId,jobId,leaseToken)!==true)return false;
-  let result;try{result=await telegram.send(job.channelId,job.body)}catch{result={state:'uncertain',errorCode:'delivery_unconfirmed'}}
+  let result;try{result=await telegram.send(job.channelId,job.body,permitted)}catch{result={state:'uncertain',errorCode:'delivery_unconfirmed'}}
   const classified=classifyDelivery(result);
   const receipt={...classified,...(['rate_limit','failed'].includes(classified.state)?{rejected:true}:{})};
   const settled=await settle(receipt);return settled===true&&classified.state==='sent';

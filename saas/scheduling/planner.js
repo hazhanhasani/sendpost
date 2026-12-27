@@ -23,9 +23,9 @@ export function calendarMinutes(day,zone,{dedupe=true}={}){
  return out;
 }
 export function dayWindow(day,zone){const a=calendarMinutes(day,zone,{dedupe:false});return a.length?{start:Date.parse(a[0].scheduledAt),end:Date.parse(a.at(-1).scheduledAt)+MIN}:null}
-export function channelSlots({tenantId,channelId,localDay,timezone,quietStart,quietEnd,cadence,jitterMinutes,revision}){
+export function channelSlots({tenantId,channelId,localDay,timezone,quietStart,quietEnd,cadence,jitterMinutes,revision},minutes=calendarMinutes(localDay,timezone)){
  if(!validQuiet(quietStart,quietEnd)||!int(cadence,1,100)||!int(jitterMinutes,0,120)||!int(revision,1,2147483647))return [];
- const open=calendarMinutes(localDay,timezone).filter(x=>!quiet(quietStart,quietEnd,x.wallTime)),n=Math.min(cadence,open.length);
+ const open=minutes.filter(x=>!quiet(quietStart,quietEnd,x.wallTime)),n=Math.min(cadence,open.length);
  if(!n)return [];
  const results=[];
  for(let i=0;i<n;i++){

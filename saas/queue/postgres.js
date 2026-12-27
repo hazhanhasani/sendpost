@@ -42,14 +42,19 @@ async function tenantTx(pool,t,fn){
 }
 const one=async(c,sql,p=[])=>(await c.query(sql,p)).rows[0]??null;
 const lock=(c,t)=>c.query("SELECT pg_advisory_xact_lock(hashtext('sendpost.publication:' || $1))",[t]);
-async function entitlement(c,t,time){
+async function entitlement(c,t,time,strictChannel=null){
  const r=await one(c,`SELECT b.limits FROM billing_subscriptions b JOIN saas_tenants t ON t.id=b.tenant_id
   WHERE b.tenant_id=$1 AND NOT t.disabled AND b.revoked_at IS NULL AND b.starts_at <= $2::timestamptz AND b.ends_at > $2::timestamptz
-  ORDER BY b.starts_at DESC,b.id DESC LIMIT 1`,[t,time]);
+  ORDER BY b.starts_at DESC,b.id DESC LIMIT 1${strictChannel?' FOR SHARE OF b,t':''}`,[t,time]);
+ if(strictChannel){
+  if(!integer(r?.limits?.channels,1,2147483647))return null;
+  const allowed=await c.query('SELECT id FROM saas_channels WHERE tenant_id=$1 ORDER BY created_at,id LIMIT $2 FOR SHARE',[t,r.limits.channels]);
+  if(!allowed.rows.some(x=>x.id===strictChannel))return null;
+ }
  return Array.isArray(r?.limits?.postTypes)&&r.limits.postTypes.includes('text')?publicationLimit(r.limits):null;
 }
-const actorAllowed=async(c,t,id)=>safeActor(id)&&!!await one(c,`SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id
- WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role IN ('customer','channel_manager') AND NOT u.disabled`,[t,id]);
+const actorAllowed=async(c,t,id,strict=false)=>safeActor(id)&&!!await one(c,`SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id
+ WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role IN ('customer','channel_manager') AND NOT u.disabled${strict?' FOR SHARE OF m,u':''}`,[t,id]);
 const channel=async(c,t,id)=>one(c,`SELECT id,verified,paused,time_zone,quiet_start,quiet_end,publication_mode FROM saas_channels
  WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,[t,id]);
 const approvedHash=(p,q)=>p.kind==='text'&&validBody(p.body)&&textHash(p.body)===q.body_sha256;
@@ -57,8 +62,8 @@ async function cancelJob(c,t,j,p,code){
  await c.query("UPDATE saas_jobs SET state='cancelled',lease_until=NULL,last_error_code=$3 WHERE tenant_id=$1 AND id=$2 AND state='queued'",[t,j,code]);
  await c.query("UPDATE saas_posts SET state='cancelled' WHERE tenant_id=$1 AND id=$2 AND state='queued'",[t,p]);
 }
-const existingJob=(c,t,job)=>one(c,`SELECT j.id,j.post_id,j.state,j.scheduled_at,j.attempts,j.lease_until,q.mode,q.approved_by,q.body_sha256,
- q.original_scheduled_at,q.expires_at,q.active_lease_token
+const existingJob=(c,t,job,strict=false)=>one(c,`SELECT j.id,j.post_id,j.state,j.scheduled_at,j.attempts,j.lease_until,q.mode,q.approved_by,q.body_sha256,
+ q.original_scheduled_at,q.expires_at,q.active_lease_token${strict?',q.publication_revision':''}
  FROM saas_jobs j JOIN saas_queue_jobs q ON q.tenant_id=j.tenant_id AND q.job_id=j.id
  WHERE j.tenant_id=$1 AND j.id=$2 FOR UPDATE OF j,q`,[t,job]);
 const postRow=(c,t,id)=>one(c,"SELECT id,channel_id,kind,body,state,source_metadata FROM saas_posts WHERE tenant_id=$1 AND id=$2 FOR UPDATE",[t,id]);
@@ -68,7 +73,9 @@ function priorMatches(attempt,outcome){
   &&((outcome.state!=='rate_limit')||attempt.retry_after_seconds===outcome.retryAfterSeconds);
 }
 /** Only call with tenant identity authenticated by the application; automatic enqueue is worker-only. */
-export function createQueueRepository(pool,{now=()=>Date.now(),leaseMs=120000,maxAttempts=5}={}){
+export function createQueueRepository(pool,{now=()=>Date.now(),leaseMs=120000,maxAttempts=5,manualPublication=null}={}){
+ const strict=manualPublication!==null;
+ if(strict&&typeof manualPublication.current!=='function')throw Error('invalid_publication_gate');
  if(!integer(leaseMs,1000,600000)||!integer(maxAttempts,1,20))throw new Error('invalid_queue_config');
  const tx=(t,fn)=>tenantTx(pool,t,fn);
  async function settle(c,t,j,attempt,outcome,time){
@@ -117,29 +124,33 @@ export function createQueueRepository(pool,{now=()=>Date.now(),leaseMs=120000,ma
    if(!safeId(t)||!safeChannel(cid)||!safeId(pid)||!['manual','automatic'].includes(mode)||
     (mode==='manual'?!safeActor(actorId):actorId!=null)||!Number.isFinite(scheduled)||!Number.isFinite(expires)||
     expires<=scheduled||expires<=time||expires-time>maxScheduleSpan)return rejected('invalid_queue_request');
+   if(strict&&(mode!=='manual'||arg.publicationConsent!==true||!integer(arg.publicationRevision,1,2147483646)||!validBody(arg.approvedBody)))return rejected('publication_consent_required');
    return tx(t,async c=>{
     await lock(c,t);
-    if(mode==='manual'&&!await actorAllowed(c,t,actorId))return rejected('permission_denied');
+    const admission=strict?await manualPublication.current(c,true):null;
+    if(strict&&admission?.revision!==arg.publicationRevision)return rejected('publication_disabled');
+    if(mode==='manual'&&!await actorAllowed(c,t,actorId,strict))return rejected('permission_denied');
     const p=await postRow(c,t,pid);if(!p||p.channel_id!==cid||p.kind!=='text'||!validBody(p.body))return rejected('invalid_post');
+    if(strict&&p.body!==arg.approvedBody)return rejected('approval_changed');
     if(!await verifyDraftSources(c,{tenantId:t,channelId:cid,metadata:p.source_metadata,time}))return rejected('source_permission_changed');
     const ch=await channel(c,t,cid);
-    if(!ch||!ch.verified||!validZone(ch.time_zone)||!modes(mode,ch.publication_mode))return rejected('channel_unavailable');
-    const id=jobIdentity(t,pid),previous=await existingJob(c,t,id);
+    if(!ch||!ch.verified||!validZone(ch.time_zone)||!modes(mode,ch.publication_mode)||strict&&(ch.paused||ch.publication_mode!=='approval'))return rejected('channel_unavailable');
+    const id=jobIdentity(t,pid),previous=await existingJob(c,t,id,strict);
     if(previous){
-     if(previous.mode!==mode||previous.approved_by!==(actorId??null)||!sameInstant(previous.original_scheduled_at,scheduled)||
+     if(strict&&previous.publication_revision!==admission.revision||previous.mode!==mode||previous.approved_by!==(actorId??null)||!sameInstant(previous.original_scheduled_at,scheduled)||
       !sameInstant(previous.expires_at,expires)||!approvedHash(p,previous))return rejected('job_conflict');
      return {ok:true,jobId:id,state:previous.state,duplicate:true};
     }
     if(!['approved',...(mode==='manual'?['draft']:[])].includes(p.state))return rejected('not_approved');
-    if(!await entitlement(c,t,iso(time)))return rejected('subscription_unavailable');
+    if(!await entitlement(c,t,iso(time),strict?cid:null))return rejected('subscription_unavailable');
     if(!openSlot(ch,scheduled))return rejected('quiet_hours');
     // Keep a single immutable quota timezone to prevent customers rotating channel zones.
     await c.query('INSERT INTO saas_queue_tenants(tenant_id,quota_timezone,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[t,ch.time_zone,iso(time)]);
     const inserted=await c.query(`INSERT INTO saas_jobs(tenant_id,post_id,id,scheduled_at,state) VALUES($1,$2,$3,$4,'queued')
      ON CONFLICT DO NOTHING RETURNING id`,[t,pid,id,iso(scheduled)]);
     if(!inserted.rows.length)return rejected('job_conflict');
-    await c.query(`INSERT INTO saas_queue_jobs(tenant_id,job_id,mode,approved_by,body_sha256,original_scheduled_at,expires_at,created_at)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[t,id,mode,actorId??null,textHash(p.body),iso(scheduled),iso(expires),iso(time)]);
+    await c.query(`INSERT INTO saas_queue_jobs(tenant_id,job_id,mode,approved_by,body_sha256,original_scheduled_at,expires_at,created_at${strict?',publication_revision':''})
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8${strict?',$9':''})`,[t,id,mode,actorId??null,textHash(p.body),iso(scheduled),iso(expires),iso(time),...(strict?[admission.revision]:[])]);
     await c.query("UPDATE saas_posts SET state='queued',scheduled_at=$3 WHERE tenant_id=$1 AND id=$2",[t,pid,iso(scheduled)]);
     return {ok:true,jobId:id,state:'queued',duplicate:false};
    })
@@ -163,19 +174,21 @@ export function createQueueRepository(pool,{now=()=>Date.now(),leaseMs=120000,ma
    if(!safeId(t)||!safeId(id))return null;
    return tx(t,async c=>{
     await lock(c,t);
-    const time=now(),j=await existingJob(c,t,id);
+    const time=now(),j=await existingJob(c,t,id,strict);
     if(!j||j.state!=='queued'||new Date(j.scheduled_at).getTime()>time)return null;
     if(new Date(j.expires_at).getTime()<=time){await cancelJob(c,t,id,j.post_id,'schedule_expired');return null}
     if(j.attempts>=maxAttempts){await cancelJob(c,t,id,j.post_id,'attempt_limit');return null}
+    const admitted=strict?await manualPublication.current(c,true):null;
+    if(strict){if(!admitted)return null;if(j.mode!=='manual'||j.publication_revision!==admitted.revision){await cancelJob(c,t,id,j.post_id,'publication_admission_changed');return null}}
     if(!await one(c,"SELECT 1 FROM saas_feature_flags WHERE name='customer_publish' AND enabled"))return null;
-    const cap=await entitlement(c,t,iso(time));if(!cap)return null;
     const p=await postRow(c,t,j.post_id);
     if(!p||p.state!=='queued'||!approvedHash(p,j)){await cancelJob(c,t,id,j.post_id,'approval_invalid');return null}
+    const cap=await entitlement(c,t,iso(time),strict?p.channel_id:null);if(!cap)return null;
     if(!await verifyDraftSources(c,{tenantId:t,channelId:p.channel_id,metadata:p.source_metadata,time})){await cancelJob(c,t,id,j.post_id,'source_permission_changed');return null}
     const actorId=j.mode==='manual'?j.approved_by:(await one(c,"SELECT m.user_id FROM saas_members m JOIN saas_users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.role='customer' AND NOT u.disabled ORDER BY m.user_id LIMIT 1",[t]))?.user_id;
-    if(!await actorAllowed(c,t,actorId)){await cancelJob(c,t,id,j.post_id,'permission_revoked');return null}
+    if(!await actorAllowed(c,t,actorId,strict)){await cancelJob(c,t,id,j.post_id,'permission_revoked');return null}
     const ch=await channel(c,t,p.channel_id);
-    if(!ch||!ch.verified||ch.paused||!modes(j.mode,ch.publication_mode)||!openSlot(ch,time))return null;
+    if(!ch||!ch.verified||ch.paused||!modes(j.mode,ch.publication_mode)||strict&&ch.publication_mode!=='approval'||!openSlot(ch,time))return null;
     const setting=await one(c,"SELECT quota_timezone FROM saas_queue_tenants WHERE tenant_id=$1",[t]);
     if(!validZone(setting?.quota_timezone))return null;
     const day=localDay(new Date(time),setting.quota_timezone);
@@ -189,22 +202,24 @@ export function createQueueRepository(pool,{now=()=>Date.now(),leaseMs=120000,ma
     await c.query("UPDATE saas_queue_jobs SET active_lease_token=$3 WHERE tenant_id=$1 AND job_id=$2",[t,id,token]);
     await c.query("UPDATE saas_jobs SET state='sending',lease_until=$3,attempts=attempts+1,last_error_code=NULL WHERE tenant_id=$1 AND id=$2",[t,id,lease]);
     await c.query("UPDATE saas_posts SET state='sending' WHERE tenant_id=$1 AND id=$2",[t,p.id]);
-    return {tenantId:t,id,channelId:p.channel_id,kind:p.kind,body:p.body,leaseToken:token,actorId};
+    return {tenantId:t,id,channelId:p.channel_id,kind:p.kind,body:p.body,leaseToken:token,actorId,...(strict?{publicationRevision:admitted.revision}:{})};
    })
   },
   async authorizeSend(t,id,token){
    if(!safeId(t)||!safeId(id)||!validToken(token))return false;
    return tx(t,async c=>{
-    await lock(c,t);const time=now(),j=await existingJob(c,t,id);
+    await lock(c,t);const time=now(),j=await existingJob(c,t,id,strict);
     if(!j||j.state!=='sending'||j.active_lease_token!==token||new Date(j.expires_at).getTime()<=time||new Date(j.lease_until).getTime()<=time)return false;
     const a=await one(c,`SELECT send_authorized_at,outcome,verified_actor_id FROM saas_queue_attempts WHERE tenant_id=$1 AND job_id=$2 AND lease_token=$3::uuid FOR UPDATE`,[t,id,token]);
     if(!a||a.outcome!=='pending'||a.send_authorized_at)return false;
+    const admitted=strict?await manualPublication.current(c,true):null;
+    if(strict&&(!admitted||j.mode!=='manual'||j.publication_revision!==admitted.revision))return false;
     if(!await one(c,"SELECT 1 FROM saas_feature_flags WHERE name='customer_publish' AND enabled"))return false;
-    const cap=await entitlement(c,t,iso(time));if(!cap)return false;
     const p=await postRow(c,t,j.post_id);
-    if(!p||p.state!=='sending'||!approvedHash(p,j)||!await actorAllowed(c,t,a.verified_actor_id)||j.mode==='manual'&&j.approved_by!==a.verified_actor_id)return false;
+    if(!p||p.state!=='sending'||!approvedHash(p,j)||!await actorAllowed(c,t,a.verified_actor_id,strict)||j.mode==='manual'&&j.approved_by!==a.verified_actor_id)return false;
+    const cap=await entitlement(c,t,iso(time),strict?p.channel_id:null);if(!cap)return false;
     if(!await verifyDraftSources(c,{tenantId:t,channelId:p.channel_id,metadata:p.source_metadata,time}))return false;
-    const ch=await channel(c,t,p.channel_id);if(!ch||!ch.verified||ch.paused||!modes(j.mode,ch.publication_mode)||!openSlot(ch,time))return false;
+    const ch=await channel(c,t,p.channel_id);if(!ch||!ch.verified||ch.paused||!modes(j.mode,ch.publication_mode)||strict&&ch.publication_mode!=='approval'||!openSlot(ch,time))return false;
     const setting=await one(c,'SELECT quota_timezone FROM saas_queue_tenants WHERE tenant_id=$1',[t]);if(!validZone(setting?.quota_timezone))return false;
     const day=localDay(new Date(time),setting.quota_timezone);
     const used=await one(c,`SELECT COALESCE(SUM(pending::bigint+CASE WHEN day=$2::date THEN published::bigint+uncertain::bigint ELSE 0 END),0) AS total FROM saas_usage WHERE tenant_id=$1`,[t,day]);

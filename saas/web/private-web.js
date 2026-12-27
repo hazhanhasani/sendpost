@@ -169,16 +169,46 @@ export function renderSafety(data,{lang,send,read,reload}){
   row.append(b);
  }
  card.append(box('p','',controls),row,note);
+ const sourceRead=read();
+ const sourceRow=box('div','web-row'),sourceLabel=box('div','web-grow'),sourceTitle=box('strong'),sourceDetail=box('div','web-hint');
+ const sourceToggle=button(pick('گردآوری منابع مجاز','کۆکردنەوەی سەرچاوە ڕێپێدراوەکان','Authorized source collection'),false,'secondary');
+ sourceToggle.disabled=true;sourceRow.hidden=true;sourceLabel.append(sourceTitle,sourceDetail);sourceRow.append(sourceLabel,sourceToggle);card.append(sourceRow);
+ sourceRead.then(({sourceRuntime:s})=>{
+  if(!s||!Number.isSafeInteger(s.revision)||s.revision<1||typeof s.enabled!=='boolean')return;
+  sourceRow.hidden=false;sourceTitle.textContent=s.enabled?pick('گردآوری مجاز روشن','کۆکردنەوە چالاکە','Authorized collection enabled'):pick('گردآوری خاموش','کۆکردنەوە ناچالاکە','Collection disabled');
+  const cert=s.certifiedUntil?new Date(s.certifiedUntil).toLocaleString(lang):'—';
+  const last=s.lastSuccessfulAt?new Date(s.lastSuccessfulAt).toLocaleString(lang):'—';
+  sourceDetail.textContent=pick('اعتبار مجوز تا: ','مۆڵەت تا: ','Certification until: ')+cert+' · '+pick('آخرین دریافت محتوای تازه: ','دوا وەرگرتنی ناوەڕۆکی نوێ: ','Last fresh retrieval: ')+last;
+  sourceToggle.textContent=s.enabled?pick('توقف گردآوری','وەستاندنی کۆکردنەوە','Stop collection'):pick('فعال‌سازی ۳۰ روزه منابع مجاز','چالاککردن بۆ ٣٠ ڕۆژ','Certify public sources for 30 days');
+  sourceToggle.disabled=false;
+  sourceToggle.onclick=async()=>{
+   const prompt=s.enabled?pick('گردآوری جدید متوقف شود؟','کۆکردنەوەی نوێ بوەستێت؟','Stop new retrievals?'):pick('تأیید می‌کنید تنها منابع متنی عمومی RSS/وب با مجوز معتبر و رضایت ثبت‌شده و بررسی مدیر گردآوری شوند؟ بدون تلگرام، رسانه، تولید پولی یا انتشار خودکار.','دڵنیایت تەنها سەرچاوە دەقییە گشتییە مۆڵەتپێدراوەکان کۆبکرێنەوە؟ بێ تێلێگرام و میدیا و بڵاوکردنەوە.','Confirm that only reviewed, consented, licensed public RSS/web text may be collected? No Telegram, media, paid generation or publishing.');
+   if(!globalThis.confirm(prompt))return;
+   sourceToggle.disabled=true;
+   try{if(!(await send({action:s.enabled?'source_refresh_off':'source_refresh_on',expectedRevision:s.revision,confirm:true,confirmLicensed:!s.enabled}))?.ok)throw Error();reload()}
+   catch{note.textContent=webText(lang,'error');sourceToggle.disabled=false}
+  };
+ }).catch(()=>{});
+
+ const pub=box('div','web-row'),pubState=box('div','web-hint'),enable=button(pick('فعال‌سازی انتشار دستی متن','چالاککردنی بڵاوکردنەوەی دەقی بە دەست','Enable manual text publishing'),false,'secondary');
+ enable.disabled=true;pub.append(pubState,enable);card.append(pub);
  const backup=box('div','web-row'),request=button(pick('درخواست پشتیبان و آزمون بازیابی','داوای پاشەکەوت و تاقیکردنەوە','Request backup and restore check'),false,'secondary');
  const label=box('div','web-grow'),last=box('strong'),state=box('div','web-hint');
  label.append(last,state);backup.append(label,request);request.disabled=true;card.append(backup);
- read().then(({backup:b})=>{
+ sourceRead.then(({backup:b,textPublication:g})=>{
+  pubState.textContent=g?.active===true?pick('انتشار دستی متن فعال است.','بڵاوکردنەوەی دەق بە دەست چالاکە.','Manual text publishing enabled.'):pick('انتشار دستی متن غیرفعال است.','بڵاوکردنەوەی دەق بە دەست ناچالاکە.','Manual text publishing disabled.');
+  if(g?.available===true&&g.active===false&&Number.isSafeInteger(g.revision)&&g.revision>=0&&Number.isSafeInteger(g.botRevision)&&g.botRevision>0&&typeof g.botEpoch==='string'&&/^[0-9]+(?:\.\d+)?$/.test(g.botEpoch)){
+   enable.disabled=false;enable.onclick=async()=>{
+    if(!globalThis.confirm(pick('از این پس فقط متن‌هایی که مشتری صریحاً برای انتشار تأیید کند ارسال می‌شوند؛ صف قبلی مجاز نیست. ادامه؟','تەنها ئەو دەقانەی کڕیار بە ڕوونی پەسەندیان دەکات دەنێردرێن؛ ڕیزی پێشوو ڕێپێدراو نییە. بەردەوام بیت؟','Only newly approved customer text can be sent. Older queued jobs cannot publish. Enable?')))return;
+    enable.disabled=true;try{if(!(await send({action:'enable_text_publication',expectedRevision:g.revision,botRevision:g.botRevision,botEpoch:g.botEpoch,confirm:true}))?.ok)throw Error();reload()}catch{note.textContent=webText(lang,'error');enable.disabled=false}
+   };
+  }
   const result=b.last_success?new Date(b.last_success).toLocaleString(lang):'—';
   last.textContent=pick('آخرین بازیابی تأییدشده','دوا گەڕاندنەوەی پشتڕاستکراو','Last verified restore')+' · '+result;
   const labels={checking:pick('در حال آزمایش','لە تاقیکردنەوەدایە','Checking'),failed:pick('آخرین تلاش ناموفق بود','دوا هەوڵ سەرکەوتوو نەبوو','Last check failed'),pending:pick('آزمایش نشده','تاقی نەکراوەتەوە','No verified run'),verified:pick('تأیید شده','پشتڕاست کرا','Verified')};
   state.textContent=b.requested_at?pick('در صف','لە ڕیزدایە','Queued'):labels[b.state];
   request.disabled=!!b.requested_at||b.state==='checking';
- }).catch(()=>{state.textContent=webText(lang,'error')});
+ }).catch(()=>{state.textContent=webText(lang,'error');pubState.textContent=webText(lang,'error')});
  request.onclick=async()=>{
   if(!globalThis.confirm(request.textContent+'?'))return;
   request.disabled=true;

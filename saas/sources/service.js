@@ -68,7 +68,9 @@ export function createSourceService(repo,{transport,clock=()=>Date.now()}={}){
     const url=normalizeSourceUrl(row.uri);
     const response=await transport.get(url);
     if(response.url!==url)fail('invalid_source_url');
-    const samples=parseSource({kind:row.kind,text:response.text,contentType:response.contentType,url,time,maxAgeHours:row.maxAgeHours});
+    let samples=parseSource({kind:row.kind,text:response.text,contentType:response.contentType,url,time,maxAgeHours:row.maxAgeHours});
+    // Certified network collection stores only short, timestamped excerpts.
+    if(input.runtimeRevision!==undefined)samples=samples.filter(item=>item.freshness==='fresh').map(item=>({...item,summary:Array.from(item.summary).slice(0,240).join(''),referenceUrl:item.referenceUrl?.includes('?')?url:item.referenceUrl}));
     return await persist(input,row,samples,now());
    }catch(error){return {status:'failed',code:safeFailure(error)}}
   },

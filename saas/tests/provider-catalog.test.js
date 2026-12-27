@@ -15,7 +15,7 @@ test('actual PostgreSQL owner credential read-only catalogue, fixed GET and no m
  const {PGlite}=await import(process.env.CREDENTIAL_TEST_PGLITE_MODULE);const {readFile}=await import('node:fs/promises');const {createAdminAuth}=await import('../admin/auth.js');
  const db=new PGlite(),pool={async connect(){return {async query(sql,params=[]){const r=await db.query(sql,params);return {...r,rowCount:r.affectedRows??r.rows.length}},release(){}}}};
  try{
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../ai/migrations/0001-ai.sql','../admin/migrations/0001-admin.sql','../ai/credential-migrations/0001-commercial-provider.sql'])await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../ai/migrations/0001-ai.sql','../admin/migrations/0001-admin.sql','../ai/draft-migrations/0001-drafts.sql','../ai/credential-migrations/0001-commercial-provider.sql','../ai/credential-migrations/0002-runtime-admission.sql'])await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
   const principalId='11111111-1111-4111-8111-111111111111',key=Buffer.alloc(32,7),secret='synthetic-key-123';
   await db.query("INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES($1,'owner','super_admin','fixture','fixture',true)",[principalId]);
   await db.exec("CREATE ROLE catalog_runtime NOSUPERUSER NOBYPASSRLS; GRANT USAGE ON SCHEMA public TO catalog_runtime; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO catalog_runtime; GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO catalog_runtime; SET ROLE catalog_runtime");

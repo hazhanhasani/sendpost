@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {parseMediaRuntimeConfig,createMediaRuntimeController} from '../media/runtime.js';
+import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {createAdminAuth} from '../admin/auth.js';
+import {createPrivateMediaStorage} from '../media/index.js';
+import {createMediaQuarantine} from '../media/quarantine.js';
+import {PGlite} from '@electric-sql/pglite';
+const now=Date.now(),policy={timeoutMs:30000,maxConcurrent:1,maxFileBytes:1048576,maxPixels:1000,maxDecodedPixels:1000,maxFrames:1,maxDurationMs:5000,maxAudioSamples:100000,maxAudioChannels:2,maxSampleRate:48000,maxStreams:1,maxTextChars:1000,maxDefinitionAgeMs:48*3600000,maxPages:1};
+const config={version:2,admissionEnabled:true,maxDiskBytes:4294967296,minFreeBytes:8589934592,maxFileBytes:1048576,maxTenantBytes:1048576,maxTenantAssets:10,backupRestoreVerifiedAt:new Date(now-1000).toISOString(),backupRestoreEvidenceSha256:'1234567890abcdef'.repeat(4),scannerVersion:'1.4.6',decoderVersion:'5.1.9-0-deb12u1',policy,budget:{maxFileBytes:1048576,requestTimeoutMs:25000,handshakeTimeoutMs:2000}};
+test('host review config required and bounded; no path or unverified backup shortcuts',()=>{
+ assert.equal(parseMediaRuntimeConfig(config,now).maxFileBytes,1048576);
+ for(const c of [{...config,version:1},{...config,admissionEnabled:false},{...config,root:'/tmp'},{...config,maxFileBytes:2097152},{...config,minFreeBytes:0},{...config,backupRestoreVerifiedAt:new Date(now-31*86400000).toISOString()},{...config,policy:{...policy,maxConcurrent:2}},{...config,budget:{...config.budget,maxFileBytes:2097152}}])assert.throws(()=>parseMediaRuntimeConfig(c,now));
+});
+test('owner-only certification gate, actual encrypted storage and tenant-bound upload/read; no activation on startup or uncertified scan',async t=>{
+ const db=new PGlite(),root=await mkdtemp(join(tmpdir(),'sendpost-media-runtime-'));t.after(async()=>{await db.close();await rm(root,{recursive:true,force:true})});
+ for(const p of ['migrations/0001-core.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','media/migrations/0001-media.sql','media/migrations/0002-media-validation.sql','media/admission-migrations/0001-admission.sql'])await db.exec(await readFile(new URL('../'+p,import.meta.url),'utf8'));
+ const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.rows.length||r.affectedRows||0}},pool={connect:async()=>({query,release(){}}),query};
+ const ownerId=randomUUID();await query("INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES($1,'owner','super_admin','unused','unused',true)",[ownerId]);
+ const owner=await createAdminAuth({transaction:fn=>fn({getSession:async()=>({admin_id:ownerId,username:'owner',role:'super_admin'})})},{masterKey:Buffer.alloc(32,7)}).authenticate('a'.repeat(43));
+ await query("INSERT INTO saas_tenants(id,name) VALUES('t1','Fixture'),('t2','Other')");await query("INSERT INTO saas_users(id,display_name) VALUES('1234','Fixture'),('5678','Other')");await query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES('t1','1234','customer'),('t2','5678','customer')");
+ const limits={maxFileBytes:64,maxTenantBytes:128,maxTenantAssets:1};const plan={channels:1,posts:3,postTypes:['file'],media:limits};
+ await query("INSERT INTO billing_plans(id,name,active) VALUES('p','Fixture',true)");await query("INSERT INTO billing_plan_versions(id,plan_id,name,amount,currency,duration_days,limits) VALUES('v','p','Fixture',1,'XTR',30,$1)",[plan]);
+ for(const [tenant,user,ch] of [['t1','1234','-10012345'],['t2','5678','-10012346']]){const order=randomUUID();await query("INSERT INTO billing_orders(id,tenant_id,payer_id,plan_id,plan_version_id,name,limits,amount,currency,duration_days,state,created_at,expires_at) VALUES($1,$2,$3,'p','v','Fixture',$4,1,'XTR',30,'paid',now()-interval '1 day',now()+interval '1 day')",[order,tenant,user,plan]);await query("INSERT INTO billing_payments(charge_id,order_id,tenant_id,payer_id,amount,currency,paid_at) VALUES($1,$2,$3,$4,1,'XTR',now())",['fixture-'+user,order,tenant,user]);await query("INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES($1,$2,$3,'p','v',$4,now()-interval '1 day',now()+interval '1 day')",[randomUUID(),order,tenant,plan]);await query("INSERT INTO saas_channels(tenant_id,id,title,verified) VALUES($1,$2,'Fixture',true)",[tenant,ch]);}
+ const storage=await createPrivateMediaStorage({root,masterKey:Buffer.alloc(32,44),maxDiskBytes:4096,minFreeBytes:0});let scannerWorks=false,available=true;
+ const quarantine=createMediaQuarantine({policy,scanner:{id:'fixture',version:'1',async inspect(x){return {verdict:scannerWorks?(x.bytes.toString().startsWith('X5O!P%')?'infected':'clean'):'unknown',digest:x.sha256,definitionsUpdatedAt:Date.now()-1000}}},decoder:{id:'fixture',version:'1',async inspect(x){return {digest:x.sha256,mime:x.mime,kind:x.kind,fullyDecoded:true,activeContent:false,embeddedFiles:false,privateMetadata:false,trailingBytes:false,metadata:x.kind==='image'?{width:1,height:1,frames:1}:x.kind==='audio'?{durationMs:100,channels:1,sampleRate:8000,streams:1}:{chars:Array.from(x.bytes.toString('utf8')).length}}}}});
+ const runtime=createMediaRuntimeController(pool,{loadCapabilities:async()=>({storage,quarantine,limits:{maxFileBytes:1048576,maxTenantBytes:1048576,maxTenantAssets:10},check:async()=>available})});
+ const user={tenantId:'t1',id:'1234',role:'customer'},other={tenantId:'t2',id:'5678',role:'customer'};
+ const admin=(action,who=owner)=>runtime.admin(who,'POST',{action,confirm:true});
+ assert.equal((await runtime.customerStatus(user)).enabled,false);assert.equal((await admin('enable')).status,409);assert.equal((await admin('verify',{id:ownerId,role:'super_admin'})).status,403);
+ assert.equal((await admin('verify')).status,200);await runtime.waitForCertification();assert.equal((await runtime.admin(owner,'GET')).body.state,'failed');assert.equal((await admin('enable')).status,409);assert.deepEqual(await readdir(root),[]);
+ scannerWorks=true;assert.equal((await admin('verify')).status,200);await runtime.waitForCertification();assert.equal((await runtime.admin(owner,'GET')).body.state,'verified');assert.deepEqual(await readdir(root),[]);
+ assert.equal((await admin('enable')).status,200);const status=await runtime.customerStatus(user);assert.equal(status.enabled,true);assert.equal(status.channels[0].id,'-10012345');assert.equal(status.maxFileBytes,64);
+ const input={requestId:'upload-1',channelId:'-10012345',filename:'note.txt',mime:'text/plain',consent:true,rights:'owner_provided',evidence:'Owner fixture',base64:Buffer.from('test document').toString('base64')};
+ const upload={...input,bytes:Buffer.from(input.base64,'base64')};delete upload.base64;
+ const saved=await runtime.customer.upload(user,upload);assert.equal(saved.ok,true);assert.equal((await runtime.customerStatus(user)).items.length,1);assert.equal((await runtime.customerStatus(other)).items.length,0);
+ const [file]=await readdir(root);assert.equal((await readFile(join(root,file))).includes(upload.bytes),false);
+ assert.equal((await runtime.customer.download(other,{channelId:input.channelId,assetId:saved.asset.id})).ok,false);assert.deepEqual((await runtime.customer.download(user,{channelId:input.channelId,assetId:saved.asset.id})).bytes,upload.bytes);
+ assert.equal((await runtime.customer.upload(user,{...upload,requestId:'upload-2',bytes:Buffer.from('second file')})).ok,false);
+ const restart=createMediaRuntimeController(pool,{loadCapabilities:async()=>({storage,quarantine,limits,check:async()=>true})});assert.equal((await restart.customerStatus(user)).enabled,false);
+ available=false;assert.equal((await runtime.customerStatus(user)).enabled,false);assert.equal((await runtime.customer.download(user,{channelId:input.channelId,assetId:saved.asset.id})).ok,false);
+ assert.equal((await admin('disable')).status,200);assert.equal((await query("SELECT count(*)::int AS n FROM saas_feature_flags WHERE enabled")).rows[0].n,0);assert.equal((await query('SELECT count(*)::int AS n FROM saas_jobs')).rows[0].n,0);
+});

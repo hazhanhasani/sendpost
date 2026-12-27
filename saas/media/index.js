@@ -58,7 +58,7 @@ export async function createPrivateMediaStorage({root,masterKey,maxDiskBytes,min
  function path(id){if(!assetId(id))throw Error('invalid_media_id');return join(root,id+'.spm')}
  async function checkedFile(p){const s=await lstat(p);if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||s.uid!==process.getuid()||(s.mode&0o777)!==0o600)throw Error('unsafe_media_file');return s}
  async function capacity(bytes){
-  await checkRoot();let used=0;for(const name of await readdir(root)){if(!/^(?:[a-f0-9-]{36}\.spm|\.pending-[a-f0-9-]{36})$/.test(name))throw Error('unsafe_media_file');const s=await checkedFile(join(root,name));used+=s.size;if(used>maxDiskBytes)return false;}
+  await checkRoot();const names=await readdir(root);if(names.length>=10000)return false;let used=0;for(const name of names){if(!/^(?:[a-f0-9-]{36}\.spm|\.pending-[a-f0-9-]{36})$/.test(name))throw Error('unsafe_media_file');const s=await checkedFile(join(root,name));used+=s.size;if(used>maxDiskBytes)return false;}
   const fs=await statfs(root,{bigint:true});return used+bytes<=maxDiskBytes&&fs.bavail*fs.bsize>=BigInt(minFreeBytes)+BigInt(bytes);
  }
  const digest=(r,b)=>createHmac('sha256',digestKey).update(JSON.stringify([r.tenantId,r.channelId])+'\0').update(b).digest('hex');

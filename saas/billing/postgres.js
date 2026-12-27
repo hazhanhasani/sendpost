@@ -3,11 +3,11 @@ import {randomUUID} from 'node:crypto';
 /** pg Pool or a compatible implementation. All inputs parameterized; no live payment API here. */
 export function createBillingRepository(pool) {
   return {async transaction(fn) {
-    const db=await pool.connect();
+    const scoped=pool.scoped; const db=scoped??await pool.connect();
     const q=(sql,params=[])=>db.query(sql,params);
     const one=async(...args)=>(await q(...args)).rows[0]??null;
     try {
-      await q('BEGIN');
+      if(!scoped)await q('BEGIN');
       const tx={
         getPlan:id=>one(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits
           FROM billing_plans p JOIN billing_plan_versions v ON v.id=p.current_version_id AND v.plan_id=p.id WHERE p.id=$1 AND p.active AND v.currency='XTR' AND v.amount>0`,[id]),
@@ -54,8 +54,8 @@ export function createBillingRepository(pool) {
         },
         listPlans:async()=> (await q(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits FROM billing_plans p JOIN billing_plan_versions v ON v.plan_id=p.id AND p.current_version_id=v.id WHERE p.active AND v.currency='XTR' AND v.amount>0 ORDER BY v.amount,p.id`)).rows,
       };
-      const result=await fn(tx);await q('COMMIT');return result;
-    } catch (e) {try{await q('ROLLBACK');}catch{} throw e;} finally {db.release();}
+      const result=await fn(tx);if(!scoped)await q('COMMIT');return result;
+    } catch (e) {if(!scoped){try{await q('ROLLBACK');}catch{}} throw e;} finally {if(!scoped)db.release();}
   }};
 }
 
