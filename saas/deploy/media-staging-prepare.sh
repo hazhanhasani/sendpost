@@ -11,7 +11,7 @@ sha="$1"; host="$2"; owner="$3"
 [[ "$(sha256sum /etc/machine-id | cut -d' ' -f1)" == "$host" ]] || die
 project=sendpost-subscription-staging; api="$project-api-1"; worker="$project-worker-1"
 pg="$project-postgres-1"; redis="$project-redis-1"
-private=/opt/sendpost-subscription-media; objects="$private/objects"; volume=sendpost-subscription-stage-media
+private=/opt/sendpost-subscription-media; objects="$private/objects"; protected="$private/protected"
 scriptdir="$(dirname "$(realpath "$0")")"; root="$(realpath "$scriptdir/../..")"
 [[ "$root" == /opt/sendpost-subscription-releases/"$sha" && "$scriptdir" == "$root/saas/deploy" ]] || die
 [[ "$(git -C "$root" rev-parse HEAD)" == "$sha" ]] || die
@@ -19,9 +19,9 @@ git -C "$root" -c core.fileMode=false diff --quiet "$sha" -- saas || die
 [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- saas)" ]] || die
 exec 8>/run/lock/sendpost-subscription-staging-upgrade.lock
 flock -n 8 || die
-# Existing private root or volume is never overwritten, reused or removed.
+# Existing private root or legacy named volume is never overwritten, reused or removed.
 [[ ! -e "$private" && ! -L "$private" && "$(realpath /opt)" == /opt && "$(stat -c '%u:%a' /opt)" == 0:755 ]] || die
-existing="$(docker volume ls --filter name=^"$volume"$ --format '{{.Name}}')" || die
+existing="$(docker volume ls --filter name=^sendpost-subscription-stage-media$ --format '{{.Name}}')" || die
 [[ -z "$existing" ]] || die
 for c in "$api" "$worker" "$pg" "$redis"; do
  [[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$c")" == "$project" ]] || die
@@ -50,15 +50,33 @@ python3 "$scriptdir/media-staging-guard.py" capacity "$available" "$total" || di
 # No existing directory can be overwritten; retain created artifacts if a later check fails.
 mkdir -m 0700 "$private"
 install -d -o 10001 -g 10001 -m 0700 "$objects"
+# Underlying mountpoint is deliberately inaccessible to service UID even if the
+# protected bind is lost on reboot. Never allow writes to this fallback directory.
+install -d -o 0 -g 0 -m 0000 "$protected"
+[[ "$(stat -c '%u:%a' "$protected")" == 0:0 ]] || die
+[[ -z "$(findmnt -rn -M "$protected" -o TARGET)" ]] || die
+mounted=0; finished=0
+cleanup_mount(){
+ if [[ "$mounted" == 1 && "$finished" == 0 ]]; then
+  # Only undo the mount made by this invocation, and only if source inode still matches.
+  if [[ "$(stat -c '%d:%i' "$objects")" == "$(stat -c '%d:%i' "$protected")" ]]; then
+   umount "$protected" || printf '%s\n' 'Temporary mount retained for manual inspection' >&2
+  fi
+ fi
+}
+trap cleanup_mount EXIT
 python3 "$scriptdir/media-staging-guard.py" config > "$private/config.json"
 python3 -c 'import secrets; print(secrets.token_hex(32))' > "$private/media_master_key"
 chmod 0444 "$private/config.json" "$private/media_master_key"
-# Local-driver bind options are requested, not assumed effective. Never attach to a live service.
-docker volume create --driver local --label sendpost.scope=subscription-stage-media --opt type=none --opt device="$objects" --opt o=bind,nodev,nosuid,noexec "$volume" >/dev/null
-docker volume inspect "$volume" > "$private/volume-inspect.json"
-chmod 0600 "$private/volume-inspect.json"
-python3 "$scriptdir/media-staging-guard.py" volume "$private/volume-inspect.json" || die
+# Actual Docker lab proved local driver's bind options were stripped in the
+# container namespace. Establish host protection explicitly before direct bind.
+mount --bind "$objects" "$protected" || die
+mounted=1
+mount -o remount,bind,rw,nodev,nosuid,noexec "$protected" || die
+[[ "$(stat -c '%d:%i' "$objects")" == "$(stat -c '%d:%i' "$protected")" ]] || die
+python3 "$scriptdir/media-staging-guard.py" mount-options "$(findmnt -rn -M "$protected" -o OPTIONS)" || die
 # Disposable, networkless, read-only-root probe; no app start or media key mount.
 # Requires actual protected mount flags, canonical owned directory and real reserve.
-docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 32 --memory 128m --memory-swap 128m --cpus .25 --mount type=volume,source="$volume",target=/var/lib/sendpost/media,volume-nocopy --entrypoint node "$image" --input-type=module -e "import {inspectMediaLaunchReadiness} from '/app/saas/media/launch-readiness.js';const x=await inspectMediaLaunchReadiness({maxDiskBytes:4294967296,minFreeBytes:8589934592});if(x.volume.state!=='observable'||x.capacity.state!=='reserve_observed'||x.productionReady!==false)process.exit(1);console.log('protected empty storage mount observed; admission disabled')" || die
-printf '%s\n' 'Private empty media volume prepared. No live mounts, service restarts, scans or customer ingestion enabled.'
+docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 32 --memory 128m --memory-swap 128m --cpus .25 --mount type=bind,source="$protected",target=/var/lib/sendpost/media,bind-propagation=rprivate --entrypoint node "$image" --input-type=module -e "import {inspectMediaLaunchReadiness} from '/app/saas/media/launch-readiness.js';const x=await inspectMediaLaunchReadiness({maxDiskBytes:4294967296,minFreeBytes:8589934592});if(x.volume.state!=='observable'||x.capacity.state!=='reserve_observed'||x.productionReady!==false)process.exit(1);console.log('protected empty storage mount observed; admission disabled')" || die
+finished=1
+printf '%s\n' 'Private empty protected media directory prepared. No live service mounts, restarts, scans or customer ingestion enabled.'

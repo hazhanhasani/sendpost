@@ -5,9 +5,8 @@ def base():
  return {"name":"sendpost-subscription-staging","services":{"api":{"user":"10001:10001","read_only":True,"environment":{"SAAS_PUBLISH_ENABLED":"false","SAAS_BILLING_ENABLED":"false"},"secrets":[{"source":"existing","target":"/run/secrets/existing"}]},"worker":{},"postgres":{},"redis":{},"migrate":{}},"volumes":{"pgdata":{"name":"existing"}},"secrets":{"existing":{"file":"/private/existing"}}}
 def rendered():
  x=base();a=x["services"]["api"]
- a["volumes"]=[{"type":"volume","source":"commercial_media","target":g.TARGET,"volume":{"nocopy":True}}]
+ a["volumes"]=[{"type":"bind","source":g.PROTECTED,"target":g.TARGET,"bind":{"create_host_path":False,"propagation":"rprivate"}}]
  a["secrets"] += [{"source":n,"target":"/run/secrets/"+n} for n in ("commercial_media_key","commercial_media_config")]
- x["volumes"]["commercial_media"]={"external":True,"name":g.VOLUME}
  x["secrets"].update(commercial_media_key={"file":g.ROOT+"/media_master_key"},commercial_media_config={"file":g.ROOT+"/config.json"})
  return x
 class Guard(unittest.TestCase):
@@ -15,11 +14,10 @@ class Guard(unittest.TestCase):
   self.assertTrue(g.capacity(13*g.GIB,30*g.GIB))
   for f,t in [(12*g.GIB,30*g.GIB),(14*g.GIB,13*g.GIB),(-1,30*g.GIB),(True,1)]:
    with self.assertRaises(ValueError):g.capacity(f,t)
- def test_volume_match(self):
-  v={"Name":g.VOLUME,"Driver":"local","Scope":"local","Options":{"type":"none","device":g.DATA,"o":"bind,nodev,nosuid,noexec"},"Labels":{"sendpost.scope":"subscription-stage-media"}}
-  self.assertTrue(g.volume_info([v]))
-  for k,val in [("Name","legacy"),("Driver","other"),("Options",{"type":"none","device":"/opt/sendpost","o":"bind"}),("Labels",{})]:
-   with self.assertRaises(ValueError):g.volume_info([{**v,k:val}])
+ def test_mount_protection(self):
+  self.assertTrue(g.mount_options("rw,nodev,nosuid,noexec,relatime"))
+  for value in ("rw", "ro,nodev,nosuid,noexec", "rw,nodev,noexec", "rw,nosuid,noexec"):
+   with self.assertRaises(ValueError):g.mount_options(value)
  def test_exact_overlay(self):
   self.assertTrue(g.overlay(base(),rendered()))
   for change in (
@@ -30,7 +28,7 @@ class Guard(unittest.TestCase):
    lambda a:a["services"]["api"]["volumes"][0].update(bind={"propagation":"shared"}),
    lambda a:a["services"]["worker"].update(volumes=[{"target":g.TARGET}]),
    lambda a:a["secrets"]["commercial_media_key"].update(file="/opt/sendpost/token"),
-   lambda a:a["volumes"]["commercial_media"].update(name="legacy"),
+   lambda a:a["services"]["api"]["volumes"][0]["bind"].update(create_host_path=True),
    lambda a:a["services"]["redis"].update(image="new"),
    lambda a:a["services"]["api"].update(ports=[{"published":8080}]),
   ):
