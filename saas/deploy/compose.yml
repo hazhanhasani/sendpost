@@ -16,6 +16,7 @@ x-app: &app
   environment: &app-env
     PORT: "8080"
     NODE_ENV: production
+    SAAS_LEGACY_BOT_ID: "${SAAS_LEGACY_BOT_ID:-}"
     SAAS_PUBLIC_ORIGIN: "${SAAS_PUBLIC_ORIGIN:-}"
     SAAS_PUBLISH_ENABLED: "${SAAS_PUBLISH_ENABLED:-false}"
     SAAS_BILLING_ENABLED: "${SAAS_BILLING_ENABLED:-false}"

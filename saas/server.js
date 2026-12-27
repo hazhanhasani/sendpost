@@ -4,6 +4,7 @@ import {createClient} from 'redis';
 import {createStore} from './core/store.js';
 import {createHandler} from './core/http.js';
 import {createStagingBot} from './core/bot-adapter.js';
+import {createBotConfiguration,createBotConfigurationRepository} from './bot/configuration.js';
 import {createCustomerActions} from './core/customer-actions.js';
 import {createAdminAuth} from './admin/auth.js';
 import {createAdminRepository} from './admin/postgres.js';
@@ -24,7 +25,8 @@ await ready();
 const bot=env.CUSTOMER_BOT_TOKEN&&env.CUSTOMER_WEBHOOK_SECRET?createStagingBot({store,pool,repo,billing,token:env.CUSTOMER_BOT_TOKEN}):null;
 const adminAuth=/^[a-f0-9]{64}$/.test(env.SAAS_MASTER_KEY||'')?createAdminAuth(createAdminRepository(pool),{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex')}):null;
 const adminEnrollment=adminAuth?createAdminEnrollment(createEnrollmentRepository(pool),{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex')}):null;
-const handler=createHandler({store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo),customerActions:createCustomerActions(pool),sessionKey,botToken:env.CUSTOMER_BOT_TOKEN,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,origin:env.SAAS_PUBLIC_ORIGIN,billing});
+const botConfiguration=adminAuth&&env.SAAS_LEGACY_BOT_ID?createBotConfiguration(createBotConfigurationRepository(pool),{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex'),legacyBotId:env.SAAS_LEGACY_BOT_ID}):null;
+const handler=createHandler({store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo,botConfiguration),customerActions:createCustomerActions(pool),sessionKey,botToken:env.CUSTOMER_BOT_TOKEN,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,origin:env.SAAS_PUBLIC_ORIGIN,billing});
 const server=createServer(handler);server.requestTimeout=30000;server.headersTimeout=10000;server.listen(Number(env.PORT||8080),'0.0.0.0',()=>console.log('SendPost Subscription staging API ready'));
 let stopping=false;async function shutdown(){if(stopping)return;stopping=true;server.close();await Promise.allSettled([pool.end(),redis.quit()])}
 process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);

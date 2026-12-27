@@ -30,3 +30,6 @@ Adds customer edit forms and validated actions for draft, account locale, channe
 
 ## Alpha.3–4 same-domain interface
 Commercial and owner panels share the SendPost logo, original violet/blue visual identity, light/dark theme key, Vazirmatn font and RTL navigation. Until an actual authenticated session is verified, use the standalone matching login card (no empty dashboard or misleading metrics). First administrator has expiring single-use enrollment and mandatory TOTP. The owner panel links to the commercial workspace. The public route is operational, but production subscription purchase, live AI generation and automatic channel posting are not enabled. Bot credential provisioning requires a separate authorized customer bot.
+
+## Alpha.5 commercial administrative controls
+Owner-only secure independent Telegram bot credential registration validates getMe, forbids the existing editorial identity by trusted deployment ID/username, stores AES-GCM ciphertext and audit transaction, and returns metadata only. It does not configure webhooks or admit customers. Set SAAS_LEGACY_BOT_ID from the verified owner bot identity in the server configuration; do not copy the existing owner credentials. Plan editor stores immutable versioned terms, no price defaults; inactive by default, payment processing remains disabled. No commercial model budget is inferred from plans.
