@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="fa" dir="rtl" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
+<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#161931">
+<title>SendPost — Secure administrator enrollment</title>
+<link rel="stylesheet" href="/subscription/style.css"><link rel="stylesheet" href="/subscription/setup.css">
+<script type="module" src="/subscription/setup.js"></script>
+</head>
+<body>
+<main class="setup-shell">
+ <header class="brand-bar">
+  <div class="brand"><div class="logo" aria-hidden="true"><svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="sp-mark" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#b39fff"/><stop offset=".45" stop-color="#8470fb"/><stop offset="1" stop-color="#5946df"/></linearGradient></defs><rect width="48" height="48" rx="15" fill="url(#sp-mark)"/><path fill="#d4cbff" d="M17 27l1 11 8-8 12-19z"/><path fill="#fff" d="M8 22q-2 1 0 2l9 3 16-12-13 14 10 7q2 1 2-1l7-23q1-3-2-2Z"/></svg></div><div><strong>SendPost</strong><small>SUBSCRIPTION</small></div></div>
+  <div class="top-controls"><span class="secure-chip" data-copy="secure"></span><select id="language" aria-label="Language"><option value="fa">فارسی</option><option value="ckb">کوردی</option><option value="en">English</option></select></div>
+ </header>
+ <section class="setup-card" aria-labelledby="title">
+  <div class="hero"><span class="eyebrow" data-copy="eyebrow"></span><h1 id="title" data-copy="title">ایجاد حساب مدیر SendPost</h1><p data-copy="intro"></p></div>
+  <form id="setup-form" method="post" action="/subscription/api/auth/enroll" hidden autocomplete="off">
+   <fieldset><legend data-copy="account"></legend>
+    <label for="username" data-copy="username"></label>
+    <input id="username" type="text" maxlength="64" required autocomplete="username" pattern="[A-Za-z0-9_.\-]{1,64}" spellcheck="false" autocapitalize="off" dir="ltr" aria-describedby="username-help">
+    <small id="username-help" class="hint" data-copy="usernameHelp"></small>
+    <div class="password-grid">
+     <div><label for="password" data-copy="password"></label><input id="password" type="password" required autocomplete="new-password" maxlength="256"></div>
+     <div><label for="confirmation" data-copy="confirm"></label><input id="confirmation" type="password" required autocomplete="new-password" maxlength="256"></div>
+    </div>
+    <small class="hint" data-copy="passwordHelp"></small>
+   </fieldset>
+   <fieldset><legend data-copy="auth"></legend><p class="hint" data-copy="authHelp"></p>
+    <div class="key-card"><span class="key-label" data-copy="manual"></span><code id="seed" dir="ltr" aria-live="off"></code><small data-copy="manualNote"></small></div>
+    <label for="otp" data-copy="otp"></label>
+    <input id="otp" class="otp" type="text" required maxlength="6" minlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" dir="ltr">
+    <small class="hint" data-copy="otpHelp"></small>
+   </fieldset>
+   <button id="submit" class="primary" type="submit" disabled data-copy="submit"></button>
+  </form>
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="done" hidden><p id="next" data-copy="next" hidden></p><a class="primary" href="/subscription/" data-copy="open"></a></div>
+ </section>
+ <footer data-copy="privacy"></footer>
+ <noscript>فعال‌سازی حساب مدیر به JavaScript و اتصال HTTPS امن نیاز دارد.</noscript>
+</main>
+</body>
+</html>

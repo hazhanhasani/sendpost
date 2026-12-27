@@ -38,6 +38,7 @@ export function viewsForRole(role) {
  if(![...customerRoles,...adminRoles].includes(key))return [];
  return views.filter(v=>v.roles.includes(key));
 }
+export const canOpenMainPanel=role=>['super admin','administrator'].includes(roleKey(role));
 export const getView=(role,id)=>viewsForRole(role).find(v=>v.id===id);
 export const safeHref=u=>typeof u==='string'&&/^\/subscription\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]*$/.test(u)&&!u.split('/').includes('..')?u:null;
 export const isValidLanguage=l=>['en','fa','ckb'].includes(l);
@@ -119,7 +120,7 @@ const copy={
  ckb:{tag:'بەڕێوەبردنی زیرەکانەی کەناڵ',subtitle:'یاریدەدەری زیرەکی بەڕێوەبردنی کەناڵەکەت',workspace:'شوێنی کار',content:'ناوەڕۆک',reports:'ڕاپۆرت و دارایی',account:'هەژمار',billing:'دارایی',intelligence:'زیرەکی دەستکرد',system:'سیستەم',refresh:'نوێکردنەوە',search:'لەم پەڕەیەدا بگەڕێ…',menu:'مێنیو',overview:'پوختە',session:'پشکنینی دانیشتنی پارێزراو',loading:'زانیارییەکان دەهێنرێن…',empty:'هیچ تۆمارێک نییە',emptyDetail:'هێشتا زانیاری بۆ ئەم بەشە تۆمار نەکراوە.',unavailable:'ئەم تایبەتمەندییە هێشتا بەردەست نییە',unauthorized:'پێویستە بچیتە ژوورەوە',signInDetail:'مینی ئەپی فەرمی بۆتەکە بکەرەوە یان بە دانیشتنێکی پشتڕاستکراو بچۆ ژوورەوە.',forbidden:'مۆڵەتی دەستگەیشتنت بەو بەشە نییە.',network:'زانیارییەکان نەهێنران',tryAgain:'دووبارە هەوڵ بدە',connected:'دانیشتنی پشتڕاستکراو',notConnected:'نەچوویتەتە ژوورەوە',light:'ڕووخساری ڕووناک',dark:'ڕووخساری تاریک',table:'تۆمارەکان',noMatch:'هیچ ئەنجامێک نەدۆزرایەوە',status:'دۆخ',unknown:'نادیار',access:'دەستگەیشتنی پارێزراو',limited:'دەستگەیشتنی سنووردار',dataNotice:'تەنها زانیارییە پشتڕاستکراوەکانی سێرڤەر پیشان دەدرێن.',noMetrics:'هیچ پێوەرێک نەهێنرا',recordCount:'ژمارەی تۆمارەکان',sort:'ڕیزکردن',results:'ئەنجام',activeWorkspace:'شوێنی کاری ئێستا'}
 };
 const localeIndex={en:0,fa:1,ckb:2};
-let lang='fa',theme='dark',session=null,current=null,loadController=null,rendered=null,requestCounter=0,sortKey=null,sortDirection=1;
+let lang='fa',theme='light',session=null,current=null,loadController=null,rendered=null,requestCounter=0,sortKey=null,sortDirection=1;
 const mutationCopy={
  en:{support:'New support ticket',drafts:'Create draft',settings:'Edit account language',channels:'Channel settings',sources:'Register source',subject:'Subject',body:'Draft text',locale:'Content interface language',channelId:'Channel',paused:'Pause publishing',timezone:'Time zone',quietStart:'Quiet hours start',quietEnd:'Quiet hours end',publicationMode:'Publication mode',kind:'Source type',uri:'HTTPS address or @username',cancel:'Close',save:'Save',saving:'Saving…',success:'Saved by the server.',invalid:'Check the values and try again.',unknownFailure:'The server did not confirm the change. Refresh this page before trying again.',pending:'The source will remain disabled and pending authorization. No content is fetched.',noPublish:'This creates an unpublished draft. No AI or publishing calls are made.',channelNote:'Automatic publishing is not enabled. Existing settings are shown below.',noChannels:'No verified channel is available. Add a channel in the customer bot first.',completeSettings:'Current time-zone and quiet-hour settings could not be loaded. Please refresh.',select:'Select a channel',draft:'Draft only',approval:'Approval required',website:'Website',rss:'RSS feed',telegram:'Telegram',api:'API',file:'File',custom:'Custom',confirm:'Allow this change?',request:'Loading current channels…',unavailable:'This action is not available yet.'},
  fa:{support:'تیکت پشتیبانی جدید',drafts:'ایجاد پیش‌نویس',settings:'ویرایش زبان حساب',channels:'تنظیمات کانال',sources:'ثبت منبع',subject:'موضوع',body:'متن پیش‌نویس',locale:'زبان رابط حساب',channelId:'کانال',paused:'توقف انتشار',timezone:'منطقه زمانی',quietStart:'شروع ساعات سکوت',quietEnd:'پایان ساعات سکوت',publicationMode:'حالت انتشار',kind:'نوع منبع',uri:'نشانی HTTPS یا نام کاربری @',cancel:'بستن',save:'ذخیره',saving:'در حال ذخیره…',success:'تغییر توسط سرور ثبت شد.',invalid:'مقادیر را بررسی و دوباره تلاش کنید.',unknownFailure:'سرور ذخیره تغییر را تأیید نکرد. پیش از تلاش مجدد صفحه را به‌روز کنید.',pending:'منبع غیرفعال و در انتظار مجوز خواهد بود. هیچ محتوایی دریافت نمی‌شود.',noPublish:'پیش‌نویس منتشر نمی‌شود؛ پردازش هوش مصنوعی انجام نخواهد شد.',channelNote:'انتشار خودکار فعال نیست. تنظیمات فعلی در فرم نمایش داده می‌شوند.',noChannels:'کانال تأییدشده‌ای وجود ندارد. ابتدا از ربات مشتریان کانال اضافه کنید.',completeSettings:'تنظیمات فعلی منطقه زمانی و ساعات سکوت دریافت نشد. صفحه را به‌روز کنید.',select:'انتخاب کانال',draft:'فقط پیش‌نویس',approval:'نیازمند تأیید',website:'وب‌سایت',rss:'خوراک RSS',telegram:'تلگرام',api:'API',file:'فایل',custom:'سفارشی',confirm:'این تغییر ثبت شود؟',request:'در حال دریافت کانال‌ها…',unavailable:'این عملیات هنوز در دسترس نیست.'},
@@ -212,12 +213,13 @@ const $=id=>document.getElementById(id);
 function el(tag,cls,value) {const node=document.createElement(tag);if(cls)node.className=cls;if(value!==undefined)node.textContent=value;return node;}
 function setText(id,value){$(id).textContent=value;}
 function titleForColumn(v){return v.label??v.key.replace(/_/g,' ');}
-function storeSetting(key,value){try{localStorage.setItem('sendpost_'+key,value);}catch{}}
-function readSetting(key){try{return localStorage.getItem('sendpost_'+key);}catch{return null;}}
+export function preferenceKey(key){return key==='theme'?'sendpostTheme':key==='lang'?'sendpost_lang':null;}
+function storeSetting(key,value){try{const name=preferenceKey(key);if(name)localStorage.setItem(name,value);}catch{}}
+function readSetting(key){try{const name=preferenceKey(key);return name?localStorage.getItem(name):null;}catch{return null;}}
 function applyPreferences(){
  document.documentElement.lang=lang;document.documentElement.dir=languageDirection(lang);document.documentElement.dataset.theme=theme;
  $('language').value=lang;setText('theme',theme==='dark'?'☀':'☾');$('theme').ariaLabel=T(theme==='dark'?'light':'dark');
- setText('brand-tag',T('tag'));setText('subtitle',T('subtitle'));setText('refresh',T('refresh'));$('menu').ariaLabel=T('menu');$('search').placeholder=T('search');$('search').ariaLabel=T('search');setText('footer',T('dataNotice'));setText('workspace-label',T('activeWorkspace'));setText('logout',M('logout'));
+ setText('brand-tag',T('tag'));setText('subtitle',T('subtitle'));setText('refresh',T('refresh'));$('menu').ariaLabel=T('menu');$('search').placeholder=T('search');$('search').ariaLabel=T('search');setText('footer',T('dataNotice'));setText('workspace-label',T('activeWorkspace'));setText('logout',M('logout'));$('main-panel').textContent=lang==='en'?'Main panel ↗':lang==='ckb'?'پانێڵی سەرەکی ↗':'پنل اصلی ↗';
 }
 function showState(kind,title,detail,action) {
  updateActionButton();$('panel').replaceChildren();const state=el('div','state '+kind);
@@ -243,14 +245,33 @@ function renderAdminSignIn(){
  });
 }
 function setUnauthorized(status=401){
- requestCounter++;loadController?.abort();$('logout').hidden=true;$('logout').disabled=true;$('mutation-result').textContent='';session=null;current=null;rendered=null;$('nav').replaceChildren();$('search').disabled=true;$('refresh').disabled=true;setText('status',T('notConnected'));$('status').className='status inactive';setText('person',T('access'));setText('role',T('limited'));setText('tenant',T('unknown'));setText('heading',T('access'));setText('path',T('access'));showState('error',status===403?T('forbidden'):T('unauthorized'),T('signInDetail'),connect);if(status===401)renderAdminSignIn();
+ requestCounter++;loadController?.abort();$('main-panel').hidden=true;$('logout').hidden=true;$('logout').disabled=true;$('mutation-result').textContent='';session=null;current=null;rendered=null;$('nav').replaceChildren();$('search').disabled=true;$('refresh').disabled=true;setText('status',T('notConnected'));$('status').className='status inactive';setText('person',T('access'));setText('role',T('limited'));setText('tenant',T('unknown'));setText('heading',T('access'));setText('path',T('access'));showState('error',status===403?T('forbidden'):T('unauthorized'),T('signInDetail'),connect);if(status===401)renderAdminSignIn();
+}
+const lineIcons={
+ grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ channel:'M3 10 21 3l-6 18-5-7-7-4ZM10 14 21 3',
+ calendar:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM8 3v4m8-4v4M3 10h18M8 14h1m3 0h1m3 0h1m-9 3h1m3 0h1',
+ chart:'M4 20V10m5 10V4m6 16v-7m5 7V7',
+ brain:'M12 5a4 4 0 0 0-8 1 5 5 0 0 0-1 8 4 4 0 0 0 2 5 4 4 0 0 0 7 0V5a4 4 0 0 1 8 1 5 5 0 0 1 1 8 4 4 0 0 1-2 5 4 4 0 0 1-7 0M4 6q4 0 4 4m12-4q-4 0-4 4',
+ link:'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
+ sliders:'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zm7 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z',
+ text:'m15 5 4 4M4 16 17 3q1-1 2 0l2 2q1 1 0 2L8 20l-5 1zM14 20h7',
+ card:'M3 6h18v13H3zM3 10h18M6 15h4',
+ users:'M8 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm-6 10v-3a6 6 0 0 1 12 0v3M16 3a4 4 0 0 1 0 8m1 3a5 5 0 0 1 5 5v2',
+ support:'M3 4h18v13H9l-5 4v-4H3zM7 8h10M7 12h6',
+ database:'M21 6c0 4-18 4-18 0s18-4 18 0v12c0 4-18 4-18 0V6m0 6c0 4 18 4 18 0',
+ history:'M3 5v6h6m-6 0a9 9 0 1 1 2 7m7-11v5l3 2',
+};
+function navGraphic(view){
+ const id=view.id.replace(/^admin-/,''),key=({dashboard:'grid',channels:'channel',subscription:'card',usage:'chart',schedule:'calendar',drafts:'text',posts:'text',sources:'link',ai:'brain',profiles:'sliders',analytics:'chart',payments:'card',wallet:'card',support:'support',settings:'sliders',users:'users',plans:'card',financial:'card',providers:'brain',prompts:'text',queues:'history',system:'database',audit:'history'})[id]??'grid';
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','nav-icon');svg.setAttribute('aria-hidden','true');path.setAttribute('d',lineIcons[key]);svg.append(path);return svg;
 }
 function buildNav(){
  const nav=$('nav');nav.replaceChildren();let g;
  for(const view of viewsForRole(session?.user?.role)){
   if(view.group!==g){g=view.group;nav.append(el('div','nav-label',T(g)));}
   const btn=el('button','nav-item');btn.type='button';btn.dataset.view=view.id;
-  btn.append(el('span','nav-icon',view.icon),el('span','',label(view)));if(current?.id===view.id){btn.classList.add('selected');btn.setAttribute('aria-current','page');}
+  btn.append(navGraphic(view),el('span','',label(view)));if(current?.id===view.id){btn.classList.add('selected');btn.setAttribute('aria-current','page');}
   btn.addEventListener('click',()=>select(view.id));nav.append(btn);
  }
 }
@@ -307,13 +328,13 @@ async function connect(allowTelegram=true){
   try {data=await api(PATH+'session');}
   catch(e) {if(e.status!==401||allowTelegram===false||!globalThis.Telegram?.WebApp?.initData)throw e;await telegramLogin(globalThis.Telegram.WebApp.initData);data=await api(PATH+'session');}
   if(!viewsForRole(data?.user?.role).length){setUnauthorized(403);return;}
-  session=data; const canLogout=typeof data.csrfToken==='string'&&!!data.csrfToken;$('logout').hidden=!canLogout;$('logout').disabled=!canLogout;setText('person',data.user.displayName??T('unknown'));setText('role',data.user.role);setText('tenant',data.tenant?.name??'—');setText('status',T('connected'));$('status').className='status';
+  session=data; $('main-panel').hidden=!canOpenMainPanel(data.user.role);const canLogout=typeof data.csrfToken==='string'&&!!data.csrfToken;$('logout').hidden=!canLogout;$('logout').disabled=!canLogout;setText('person',data.user.displayName??T('unknown'));setText('role',data.user.role);setText('tenant',data.tenant?.name??'—');setText('status',T('connected'));$('status').className='status';
   $('refresh').disabled=false;globalThis.Telegram?.WebApp?.ready?.();
   select(viewsForRole(data.user.role)[0].id);
  }catch(e){if(e.status===401||e.status===403)setUnauthorized(e.status);else{showState('error',T('network'),null,connect);}}
 }
 function boot(){
- lang=isValidLanguage(readSetting('lang'))?readSetting('lang'):'fa';theme=readSetting('theme')==='light'?'light':'dark';applyPreferences();
+ lang=isValidLanguage(readSetting('lang'))?readSetting('lang'):'fa';theme=readSetting('theme')==='dark'?'dark':'light';applyPreferences();
  $('language').addEventListener('change',()=>{lang=isValidLanguage($('language').value)?$('language').value:'fa';storeSetting('lang',lang);applyPreferences();if(session){buildNav();setText('heading',label(current));setText('path',T(current.group));setText('status',T('connected'));if(rendered)renderData(rendered);else loadView();}else setUnauthorized();});
  $('theme').addEventListener('click',()=>{theme=theme==='dark'?'light':'dark';storeSetting('theme',theme);applyPreferences();});
  $('menu').addEventListener('click',()=>{$('shell').classList.toggle('drawer');$('menu').setAttribute('aria-expanded',String($('shell').classList.contains('drawer')));});

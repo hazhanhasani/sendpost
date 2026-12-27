@@ -17,16 +17,18 @@ const sectionQueries={
  support:['SELECT id,subject,state,created_at FROM saas_support_tickets WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100',['id','subject','state','created_at']],
  profiles:['SELECT id,title,profile FROM saas_channels WHERE tenant_id=$1 LIMIT 100',['id','title','profile']]
 };
-const files={'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi}){
+const files={'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
+export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
    if(method==='GET'&&path==='/healthz'){try{await ready();return send(res,200,{status:'ready',customerBot:!!bot,livePublish:false})}catch{return send(res,503,{status:'unready'})}}
+   if(method==='GET'&&path==='/subscription/setup'){res.writeHead(308,{Location:'/subscription/setup/'});return res.end()}
    if(method==='GET'&&path==='/subscription'){res.writeHead(308,{Location:'/subscription/'});return res.end()}
    if(method==='GET'&&files[path]){
     const [file,type]=files[path];let data;try{data=await readFile(new URL('../web/'+file,import.meta.url))}catch{return send(res,404,{error:'asset_unavailable'})}
-    res.writeHead(200,{...headers,'Content-Type':type,'Content-Security-Policy':"default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors https://web.telegram.org https://*.telegram.org; base-uri 'none'; form-action 'self'; object-src 'none'"});return res.end(data)
+    const isSetup=path.startsWith('/subscription/setup');const script=isSetup?"'self'":"'self' https://telegram.org",frame=isSetup?"'none'":"https://web.telegram.org https://*.telegram.org";
+    res.writeHead(200,{...headers,'Content-Type':type,'Content-Security-Policy':"default-src 'self'; script-src "+script+"; style-src 'self'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; frame-ancestors "+frame+"; base-uri 'none'; form-action 'self'; object-src 'none'"});return res.end(data)
    }
    if(method==='POST'&&path==='/subscription/telegram'){
     if(!bot||!webhookSecret)return send(res,503,{error:'bot_disabled'});
@@ -44,6 +46,12 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
     if(fresh.rowCount!==1){const existing=readSession(cookie(req),sessionKey);if(existing?.userId!==identity.id)return send(res,409,{error:'proof_already_used'})}
     const u=await store.upsertCustomer({userId:identity.id,displayName:identity.displayName});if(!u)return send(res,403,{error:'account_disabled'});
     const s=createSession(u.id,sessionKey);return send(res,200,{ok:true},{'Set-Cookie':'sp_session='+s+'; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400'})
+   }
+   if(method==='POST'&&path==='/subscription/api/auth/enroll'){
+    if(!adminEnrollment)return send(res,503,{error:'enrollment_unavailable'});
+    const b=await body(req);
+    const result=await adminEnrollment.enroll({token:b.token,username:b.username,password:b.password,seed:b.seed,otp:b.otp,clientKey:req.socket.remoteAddress||'unknown'});
+    return result?send(res,200,{ok:true}):send(res,401,{error:'enrollment_denied'})
    }
    if(method==='POST'&&path==='/subscription/api/auth/admin'){
     if(!adminAuth)return send(res,503,{error:'admin_not_configured'});

@@ -7,6 +7,7 @@ import {createStagingBot} from './core/bot-adapter.js';
 import {createCustomerActions} from './core/customer-actions.js';
 import {createAdminAuth} from './admin/auth.js';
 import {createAdminRepository} from './admin/postgres.js';
+import {createAdminEnrollment,createEnrollmentRepository} from './admin/enrollment.js';
 import {createAdminApi} from './core/admin-api.js';
 import {createBillingService} from './billing/service.js';
 import {createBillingRepository} from './billing/postgres.js';
@@ -22,7 +23,8 @@ const ready=async()=>{await pool.query('SELECT 1 FROM saas_migrations LIMIT 1');
 await ready();
 const bot=env.CUSTOMER_BOT_TOKEN&&env.CUSTOMER_WEBHOOK_SECRET?createStagingBot({store,pool,repo,billing,token:env.CUSTOMER_BOT_TOKEN}):null;
 const adminAuth=/^[a-f0-9]{64}$/.test(env.SAAS_MASTER_KEY||'')?createAdminAuth(createAdminRepository(pool),{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex')}):null;
-const handler=createHandler({store,redis,ready,bot,adminAuth,adminApi:createAdminApi(store,repo),customerActions:createCustomerActions(pool),sessionKey,botToken:env.CUSTOMER_BOT_TOKEN,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,origin:env.SAAS_PUBLIC_ORIGIN,billing});
+const adminEnrollment=adminAuth?createAdminEnrollment(createEnrollmentRepository(pool),{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex')}):null;
+const handler=createHandler({store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo),customerActions:createCustomerActions(pool),sessionKey,botToken:env.CUSTOMER_BOT_TOKEN,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,origin:env.SAAS_PUBLIC_ORIGIN,billing});
 const server=createServer(handler);server.requestTimeout=30000;server.headersTimeout=10000;server.listen(Number(env.PORT||8080),'0.0.0.0',()=>console.log('SendPost Subscription staging API ready'));
 let stopping=false;async function shutdown(){if(stopping)return;stopping=true;server.close();await Promise.allSettled([pool.end(),redis.quit()])}
 process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);
