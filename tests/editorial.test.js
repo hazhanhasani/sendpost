@@ -1240,3 +1240,50 @@ test('bot, panel and alarms agree on tomorrow and omit inactive windows after la
  assert.equal(s.next_slot,dailySlots(after)[2]);
  await g.worker.scheduled({scheduledTime:at},g.env);assert.equal(g.calls.length,0);
 });
+
+test('unknown HTTP 503 cools the failed model without retrying or publishing',async()=>{
+ const f=fixture({catalog:[{id:'gemini-4-hydrogen',type:'chat'}],modelResponse:()=>Response.json({error:{code:'unknown_internal_provider_response',message:'do not expose'}},{status:503})});
+ await f.send('/draft',{id:41});const stats=f.db.prepare('select * from model_stats').get();
+ assert.equal(stats.last_state,'http_503');
+ assert.ok(stats.cooldown_until>=now+1800000);
+ assert.match(f.calls.at(-1).payload.text,/HTTP 503/);
+ assert.ok(!f.calls.at(-1).payload.text.includes('do not expose'));
+ await f.send('/draft',{id:42});
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,1);
+ assert.equal(f.db.prepare('select count(*) n from posts').get().n,0);
+ assert.equal(f.publicCalls().length,0);
+});
+test('existing unknown 5xx history with missing cooldown is temporarily suppressed after upgrade',async()=>{
+ const f=fixture({catalog:[{id:'gemini-4-hydrogen',type:'chat'}]});
+ f.db.prepare("insert into model_stats(model_id,attempts,valid,failed,last_attempt,last_state,cooldown_until) values(?,?,?,?,?,?,?)")
+  .run('gemini-4-hydrogen',10,9,1,now-30000,'http_503',0);
+ await f.send('/draft',{id:45});
+ assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,0);
+ assert.equal(f.publicCalls().length,0);
+});
+test('established writer recovers after isolated unknown 503 cooldown without bypassing independent review',async()=>{
+ const at=dailySlots(now).find(t=>slotKind(t)==='text');
+ const f=fixture({now:at,review:true,catalog:[{id:'deepseek-v4-flash',type:'chat'},{id:'gpt-6-luna',type:'chat'},{id:'gemini-4-hydrogen',type:'chat'},{id:'claude-haiku-5.5',type:'chat'}]});
+ const add=f.db.prepare("insert into model_stats(model_id,attempts,valid,failed,last_attempt,last_latency_ms,last_state,cooldown_until) values(?,?,?,?,?,?,?,?)");
+ add.run('gpt-6-luna',9,9,0,at-3600000,8987,'valid',0);
+ add.run('gemini-4-hydrogen',10,9,1,at-3600000,9231,'http_503',at-1800000);
+ f.db.prepare('update settings set auto_publish=1').run();
+ await f.worker.scheduled({scheduledTime:at},f.env);
+ assert.deepEqual(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).map(c=>c.payload.model),['gemini-4-hydrogen','gpt-6-luna']);
+ assert.equal(f.publicCalls().length,1);
+});
+test('unknown reviewer HTTP 5xx honors retry-after but never performs a third call or publication',async()=>{
+ const at=dailySlots(now).find(t=>slotKind(t)==='text');
+ const f=fixture({now:at,review:true,catalog:[{id:'gpt-6-luna',type:'chat'},{id:'claude-haiku-5.5',type:'chat'}],
+  modelResponse:(p,n)=>n===1?Response.json({model:p.model,choices:[{message:{content:body}}]}):Response.json({error:{code:'unknown'}},{status:503,headers:{'Retry-After':'7200'}})});
+ f.db.prepare('update settings set auto_publish=1').run();
+ await f.worker.scheduled({scheduledTime:at},f.env);
+ const calls=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions'));
+ assert.equal(calls.length,2);
+ const review=f.db.prepare('select last_state,cooldown_until from model_stats where model_id=?').get(calls[1].payload.model);
+ assert.equal(review.last_state,'http_503');
+ assert.ok(review.cooldown_until>=at+7200000);
+ assert.equal(f.db.prepare('select count(*) n from posts').get().n,0);
+ assert.match(f.calls.at(-1).payload.text,/HTTP 503/);
+ assert.equal(f.publicCalls().length,0);
+});
