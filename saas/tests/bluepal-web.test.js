@@ -69,7 +69,7 @@ test('the four published price references are informational until both the web g
  for(const enabled of [false,true]){
   const data={enabled,orders:[],plans:[{...plan,active:false},{...plan,name:'Internal',planId:'custom',active:false}]};
   const page=walk(renderBluePal(data,{lang:'fa',identity:web,admin:false,env}));
-  assert.ok(page.some(n=>n.textContent==='Basic'));
+  assert.ok(page.some(n=>n.textContent==='پایه'));
   assert.ok(!page.some(n=>n.textContent==='Internal'||n.name==='bluepal-start'||n.name==='bluepal-consent'));
  }
 });
