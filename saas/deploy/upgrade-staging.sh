@@ -147,7 +147,7 @@ docker exec "$pg" pg_dump -U sendpost_bootstrap -d sendpost -Fc \
       --passphrase-file "$key" --symmetric --cipher-algo AES256 --compress-algo none --output "$temp"
 [[ -s "$temp" ]]
 gpg --no-options --homedir "$gpgdir" --batch --pinentry-mode loopback --passphrase-file "$key" --decrypt "$temp" \
-  | docker exec -i "$pg" pg_restore --list >/dev/null
+  | docker exec -i "$pg" sh -ec 'pg_restore --list >/dev/null; cat >/dev/null'
 chmod 0400 "$temp"
 ln "$temp" "$b"
 rm -- "$temp"
