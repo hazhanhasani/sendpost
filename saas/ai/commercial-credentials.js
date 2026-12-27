@@ -145,8 +145,9 @@ export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabl
   try{return await tx(pool,async c=>{
    await lockTenant(c,tenantId);
    const t=now();if(!timeValid(t))return null;const time=iso(t);
+   if(!await one(c,"SELECT name FROM saas_feature_flags WHERE name='ai_inference' AND enabled FOR SHARE"))return null;
    const active=await one(c,`SELECT id,limits FROM billing_subscriptions WHERE tenant_id=$1 AND revoked_at IS NULL
-    AND starts_at<=$2::timestamptz AND ends_at>$2::timestamptz ORDER BY starts_at DESC,id DESC LIMIT 1`,[tenantId,time]);
+    AND starts_at<=$2::timestamptz AND ends_at>$2::timestamptz ORDER BY starts_at DESC,id DESC LIMIT 1 FOR SHARE`,[tenantId,time]);
    const limits=verifiedAILimits(active?.limits);
    if(!limits||!limits.allowedModelIds.includes(arg.modelId)||!integer(limits.maxOutputTokens,16,4096)||arg.maxOutputTokens>limits.maxOutputTokens)return null;
    const r=await one(c,`SELECT res.max_tokens,res.max_microusd,res.created_at,m.input_microusd_per_million_tokens AS iprice,
@@ -161,9 +162,9 @@ export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabl
       AND res.state='reserved' AND res.created_at<=$7::timestamptz AND res.created_at>$8::timestamptz
       AND d.status='running' AND d.subscription_id=$9::uuid AND m.enabled AND NOT t.disabled AND ch.verified AND NOT ch.paused
       AND NOT u.disabled AND member.role IN ('customer','channel_manager')
-      AND EXISTS(SELECT 1 FROM saas_feature_flags WHERE name='ai_inference' AND enabled)`,
+      AND EXISTS(SELECT 1 FROM saas_feature_flags WHERE name='ai_inference' AND enabled) FOR SHARE OF res,m,d,t,ch,member,u`,
     [tenantId,arg.channelId,arg.jobId,arg.reservationId,arg.modelId,arg.providerId,time,iso(t-maxReservationAgeMs),active.id]);
-   if(!r||hash(active.limits)!==r.plan_hash||!Array.isArray(r.policy_snapshot?.allowedModelIds)||!r.policy_snapshot.allowedModelIds.includes(arg.modelId)||
+   if(!r||utcWindows(new Date(r.created_at).getTime())[0]!==utcWindows(t)[0]||hash(active.limits)!==r.plan_hash||!Array.isArray(r.policy_snapshot?.allowedModelIds)||!r.policy_snapshot.allowedModelIds.includes(arg.modelId)||
     r.policy_snapshot.maxOutputTokens!==arg.maxOutputTokens)return null;
    const inputPrice=Number(r.iprice),outputPrice=Number(r.oprice);
    // A commercial key is not a way to send unpriced work. Positive, current prices and actual input/output bounds must fit the reservation.

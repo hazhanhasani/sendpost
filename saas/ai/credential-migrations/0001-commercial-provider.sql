@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS saas_commercial_ai_credential_uses (
  credential_revision integer NOT NULL CHECK(credential_revision>0), resolved_at timestamptz NOT NULL,
  PRIMARY KEY(tenant_id,reservation_id), FOREIGN KEY(tenant_id,reservation_id) REFERENCES saas_ai_reservations(tenant_id,id)
 );
+CREATE TRIGGER saas_commercial_credential_use_guard BEFORE UPDATE OR DELETE ON saas_commercial_ai_credential_uses
+ FOR EACH ROW EXECUTE FUNCTION saas_commercial_credential_audit_immutable();
 CREATE INDEX IF NOT EXISTS saas_commercial_credential_uses_provider ON saas_commercial_ai_credential_uses(provider_id,resolved_at);
 ALTER TABLE saas_commercial_ai_credential_uses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE saas_commercial_ai_credential_uses FORCE ROW LEVEL SECURITY;

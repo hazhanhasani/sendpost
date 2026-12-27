@@ -89,6 +89,9 @@ test('real PostgreSQL commercial credential authorization, AES scope, revision, 
   assert.equal((await reserve('attempt-2')).granted,true);
   assert.equal(await runtime.resolveKey({...context,reservationId:'attempt-2'}),secret2);
   await stores.budget.settle({reservationId:'attempt-2',state:'released'});
+  const beforeBoundary=now;now=Date.parse('2026-12-26T23:59:59Z');assert.equal((await reserve('boundary')).granted,true);
+  now+=2000;assert.equal(await runtime.resolveKey({...context,reservationId:'boundary'}),null);
+  await stores.budget.settle({reservationId:'boundary',state:'released'});now=beforeBoundary;
   await assert.rejects(management.revoke({principal:owner,providerId,expectedRevision:1}),/revision_conflict/);
   const revoked=await management.revoke({principal:owner,providerId,expectedRevision:2});assert.equal(revoked.configured,false);assert.equal(revoked.revision,3);
   assert.equal((await db.query('SELECT encrypted_key FROM saas_commercial_ai_credentials')).rows[0].encrypted_key,null);
@@ -103,6 +106,7 @@ test('real PostgreSQL commercial credential authorization, AES scope, revision, 
   await stores.budget.settle({reservationId:'attempt-4',state:'released'});
   assert.equal((await db.query('SELECT * FROM saas_commercial_ai_credential_uses')).rows.length,0); // RLS unscoped
   assert.equal((await scope('tenant-a',()=>db.query('SELECT provider_id,credential_revision FROM saas_commercial_ai_credential_uses'))).rows.length,2);
+  await assert.rejects(scope('tenant-a',()=>db.query('DELETE FROM saas_commercial_ai_credential_uses')));
   const audit=(await db.query('SELECT * FROM saas_commercial_ai_credential_audit ORDER BY revision')).rows;
   assert.deepEqual(audit.map(x=>x.action),['configured','rotated','revoked','rotated']);
   assert.ok(!JSON.stringify(audit).includes(secret));
