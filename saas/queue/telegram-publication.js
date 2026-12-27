@@ -5,18 +5,19 @@ const hasPermission=(m,id,isBot)=>m?.user?.id===Number(id)&&m.user.is_bot===isBo
 const validText=x=>typeof x==='string'&&x.trim().length>0&&x.length<=4096;
 const deny=()=>({state:'failed',errorCode:'channel_permission'});
 /** Internal capability restricted to one generation, one exact verified channel and one use. */
-export function createPublicationTelegram({connection,admission,legacyBotId}){
+export function createPublicationTelegram({connection,admission,automaticAdmission,legacyBotId}){
  const permits=new WeakMap();
  return {
-  async verify(channelId,actorId,revision,text){
+  async verify(channelId,actorId,revision,text,mode){
+   const gate=mode==='automatic'?automaticAdmission:admission;
    if(!safeChannel(channelId)||!safeUser(actorId)||!Number.isSafeInteger(revision)||revision<1||!validText(text))return null;
    try{
-    const g=await admission.current();if(g?.revision!==revision||!safeUser(g.botId)||g.botId===String(legacyBotId)||g.botId===actorId)return null;
+    const g=await gate?.current();if(g?.revision!==revision||!safeUser(g.botId)||g.botId===String(legacyBotId)||g.botId===actorId)return null;
     const cfg=await connection.active();if(!same(g,cfg))return null;
     const chat=await cfg.call('getChat',{chat_id:Number(channelId)});if(chat?.id!==Number(channelId)||chat.type!=='channel')return null;
     const bot=await cfg.call('getChatMember',{chat_id:chat.id,user_id:Number(cfg.botId)});if(!hasPermission(bot,cfg.botId,true))return null;
     const actor=await cfg.call('getChatMember',{chat_id:chat.id,user_id:Number(actorId)});if(!hasPermission(actor,actorId,false))return null;
-    const permit=Object.freeze({});permits.set(permit,{channelId,cfg,revision,text});return permit;
+    const permit=Object.freeze({});permits.set(permit,{channelId,cfg,revision,text,gate});return permit;
    }catch{return null}
   },
   async send(channelId,text,permit){
@@ -25,7 +26,7 @@ export function createPublicationTelegram({connection,admission,legacyBotId}){
    // Recheck the admitted credential binding after durable authorization. A
    // stop can still race an already-dispatched HTTP request; never replay it.
    try{
-    const g=await admission.current();const cfg=await connection.active();
+    const g=await p.gate.current();const cfg=await connection.active();
     if(g?.revision!==p.revision||!same(g,p.cfg)||!same(g,cfg))return deny();
    }catch{return deny()}
    try{

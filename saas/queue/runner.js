@@ -14,6 +14,7 @@ export function createQueueRunner({tenantPage,repo,publisher,enabled=false,canRu
     try{
      const n=await repo.reapExpired(tenant);if(Number.isSafeInteger(n))reaped+=n;
      if(!sending)continue;
+     if(repo.automaticCandidates)for(const candidate of await repo.automaticCandidates(tenant))await repo.enqueue(candidate);
      const after=jobCursors.get(tenant)??null;
      const jobs=await repo.duePage(tenant,{after,limit:jobBatch});
      if(jobs.length>=jobBatch){

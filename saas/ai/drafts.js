@@ -1,3 +1,4 @@
+import {storeAutoReview} from '../queue/automatic-publication.js';
 import {createHash} from 'node:crypto';
 import {createGateway} from './gateway.js';
 import {createPgGatewayStores,verifiedAILimits,aiChannelWithinLimit} from './postgres.js';
@@ -177,7 +178,7 @@ function checkedResult(result,job,versions){
  * Application must bind authenticated tenant/actor; run and due are worker-only.
  * No live transport is constructed here, and disabled is the default.
  */
-export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transport,transportFactory,masterKey,admission,requireCanonical=false,maxPending=5,staleMs=900000}={}){
+export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transport,transportFactory,masterKey,admission,connectionCurrent=undefined,requireCanonical=false,maxPending=5,staleMs=900000}={}){
  if(admission!==undefined&&typeof admission!=='function')throw Error('invalid_draft_admission');
  if(!int(maxPending,1,100)||!int(staleMs,540000,86400000))throw new Error('invalid_draft_config');
  const tx=(t,fn)=>tenantTx(pool,t,fn);
@@ -185,7 +186,7 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
  const requestRow=(c,t,id,locked=false)=>one(c,`SELECT * FROM saas_ai_draft_requests WHERE tenant_id=$1 AND id=$2${locked?' FOR UPDATE':''}`,[t,id]);
  async function context(c,t,j,time){
   if(admission){const a=await admission(c);if(!a.authorized||j.runtime_revision!==a.revision)return null;}
-  if(!await validateScheduledDraft(c,{tenantId:t,requestId:j.id,aiRevision:j.runtime_revision,when:Date.parse(time)}))return null;
+  if(!await validateScheduledDraft(c,{tenantId:t,requestId:j.id,aiRevision:j.runtime_revision,when:Date.parse(time),connectionCurrent}))return null;
   if(j.prompt_revision!==revision||snapshotDigest(j.profile_snapshot,j.policy_snapshot,j.sources_snapshot,j.plan_hash,j.subscription_id)!==j.snapshot_hash)return null;
   const e=await entitlement(c,t,j.channel_id,j.actor_id,time);
   // A changed subscription or immutable purchased-plan snapshot cancels this prepared request.
@@ -220,13 +221,13 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
    let admitted=null,scheduled=null;
    if(scheduledSlot){
     admitted=await admission(c);if(!admitted?.enabled)return fail('ai_disabled');
-    requestId=scheduledDraftId(scheduledSlot);scheduled=await getScheduledDraftCandidate(c,{tenantId:t,slotId:scheduledSlot,aiRevision:admitted.revision,when:now()});
+    requestId=scheduledDraftId(scheduledSlot);scheduled=await getScheduledDraftCandidate(c,{tenantId:t,slotId:scheduledSlot,aiRevision:admitted.revision,when:now(),connectionCurrent});
     if(!scheduled)return fail('scheduled_authorization_changed');actorId=scheduled.actorId;ch=scheduled.channelId;
    }
    if(!await member(c,t,actorId))return fail('permission_denied');
    const inputHash=hash({channelId:ch,actorId,sources:requested});
    const old=await requestRow(c,t,requestId,true);
-   if(old)return old.actor_id===actorId&&old.input_hash===inputHash&&(!scheduledSlot||await validateScheduledDraft(c,{tenantId:t,requestId,aiRevision:admitted.revision,when:now()}))?response(old,true):fail('request_conflict');
+   if(old)return old.actor_id===actorId&&old.input_hash===inputHash&&(!scheduledSlot||await validateScheduledDraft(c,{tenantId:t,requestId,aiRevision:admitted.revision,when:now(),connectionCurrent}))?response(old,true):fail('request_conflict');
    admitted=admitted??(admission?await admission(c):null);
    if(admission&&!admitted?.enabled)return fail('ai_disabled');
     const e=await entitlement(c,t,ch,actorId,iso(now()));
@@ -336,6 +337,7 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
      const finished=await one(c,`UPDATE saas_ai_draft_requests SET status='completed',post_id=$3,writer_model_id=$4,editor_model_id=$5,result_code=NULL,updated_at=$6
        WHERE tenant_id=$1 AND id=$2 AND status='running' RETURNING *`,[t,id,pid,checked.writer,checked.editor,iso(now())]);
      if(!finished)throw new Error('draft_finalize_conflict');
+     if(isScheduledDraftRequest(j.id))await storeAutoReview(c,{tenantId:t,requestId:j.id,postId:pid,body:checked.body,sources:checked.metadata,now:now()});
      await c.query("INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,'ai.draft_reviewed',$3)",[t,j.actor_id,pid]);
      return response(finished);
     })

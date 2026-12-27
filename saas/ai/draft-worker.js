@@ -66,11 +66,11 @@ export function createDraftRunner({service,tenantPage,enabled=false,tenantBatch=
 /** Server-only staged subsystem. Never inject global fetch by default. Application owns
  * actual activation certification, customer session ACL and separate worker scheduling.
  */
-export function createCommercialDraftSubsystem(pool,{masterKey,enabled=false,fetcher,now=()=>Date.now(),tenantPage,tenantBatch=10,jobBatch=1,maxJobsPerTick=2,reconcileBatch=10,onError=()=>{}}={}){
+export function createCommercialDraftSubsystem(pool,{masterKey,enabled=false,fetcher,now=()=>Date.now(),connectionCurrent=undefined,tenantPage,tenantBatch=10,jobBatch=1,maxJobsPerTick=2,reconcileBatch=10,onError=()=>{}}={}){
  if(typeof pool?.connect!=='function'||typeof enabled!=='boolean'||enabled&&(!Buffer.isBuffer(masterKey)||masterKey.length!==32||typeof fetcher!=='function'))throw Error('draft_processing_not_certified');
- const service=createDraftService(pool,{enabled,requireCanonical:true,now,masterKey,admission:c=>readAIRuntime(c,now()),
+ const service=createDraftService(pool,{enabled,requireCanonical:true,now,masterKey,connectionCurrent,admission:c=>readAIRuntime(c,now()),
   ...(enabled?{transportFactory:async({tenantId})=>{
-   const access=createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabled:true,now});
+   const access=createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabled:true,now,connectionCurrent});
    return createFreeModelTransport({resolveKey:arg=>access.resolveKey(arg),fetcher});
   }}:{})});
  const page=tenantPage??(async(after,limit)=>{

@@ -11,8 +11,8 @@ const valid=x=>exact(x,['id','name','channels','posts','postTypes','revision']) 
  typeof x.id==='string'&&/^[a-z0-9_-]{1,64}$/.test(x.id)&&typeof x.name==='string'&&x.name.trim()&&x.name.length<=128&&
  !/[\x00-\x1f\x7f]/.test(x.name)&&number(x.revision)&&[x.channels,x.posts].every(n=>n===null||number(n))&&
  Array.isArray(x.postTypes)&&x.postTypes.length>0&&x.postTypes.every(k=>allowed.includes(k))&&new Set(x.postTypes).size===x.postTypes.length;
-/** @param {any} pool @param {{publicationAdmission?:any,sourceRuntime?:boolean}} [options] */
-export function createOperations(pool,{publicationAdmission,sourceRuntime=false}={}){
+/** @param {any} pool @param {{publicationAdmission?:any,automaticAdmission?:any,sourceRuntime?:boolean}} [options] */
+export function createOperations(pool,{publicationAdmission,automaticAdmission,sourceRuntime=false}={}){
  return {
   async maintenance(){
    // Fail closed on a missing control row.
@@ -30,7 +30,7 @@ export function createOperations(pool,{publicationAdmission,sourceRuntime=false}
     }
     if(!templates&&method==='GET'){
      const status=await c.query('SELECT state,requested_at,last_attempt,last_success FROM saas_backup_status WHERE singleton');
-     return {status:200,body:{backup:status.rows[0],...(publicationAdmission?{textPublication:await publicationAdmission.status(c)}:{}),...(sourceRuntime?{sourceRuntime:await readSourceRuntime(c)}:{})}};
+     return {status:200,body:{backup:status.rows[0],...(publicationAdmission?{textPublication:await publicationAdmission.status(c)}:{}),...(automaticAdmission?{automaticPublication:await automaticAdmission.status(c)}:{}),...(sourceRuntime?{sourceRuntime:await readSourceRuntime(c)}:{})}};
     }
     if(method!=='POST'||input?.confirm!==true)return invalid;
     if(!templates&&sourceRuntime&&['source_refresh_on','source_refresh_off'].includes(input.action))return changeSourceRuntime(c,principal,input);
@@ -43,20 +43,24 @@ export function createOperations(pool,{publicationAdmission,sourceRuntime=false}
      if(!r.rows.length)return {status:409,body:{error:'revision_conflict'}};
      action='plan.template';target=v.id;
     }else{
-     if(input.action==='enable_text_publication'){
-      if(!publicationAdmission||!exact(input,['action','expectedRevision','botRevision','botEpoch','confirm']))return invalid;
-      if(!await publicationAdmission.enable(c,input))return {status:409,body:{error:'publication_admission_changed'}};
+     if(['enable_text_publication','enable_automatic_publication'].includes(input.action)){
+      const admission=input.action==='enable_automatic_publication'?automaticAdmission:publicationAdmission;
+      if(!admission||!exact(input,['action','expectedRevision','botRevision','botEpoch','confirm']))return invalid;
+      if(!await admission.enable(c,input))return {status:409,body:{error:'publication_admission_changed'}};
       action=input.action;target='customer';
      }else{
-     if(!exact(input,['action','confirm'])||!['maintenance_on','maintenance_off','stop_publication','backup'].includes(input.action))return invalid;
+     if(!exact(input,['action','confirm'])||!['maintenance_on','maintenance_off','stop_publication','stop_automatic_publication','backup'].includes(input.action))return invalid;
      action=input.action;target='customer';
      if(action==='backup'){
       const r=await c.query(`UPDATE saas_backup_status SET requested_at=now() WHERE singleton AND requested_at IS NULL
        AND (last_attempt IS NULL OR last_attempt<now()-interval '1 hour') RETURNING singleton`);
       if(!r.rows.length)return {status:409,body:{error:'backup_cooldown'}};
+     }else if(action==='stop_automatic_publication'){
+      if(!automaticAdmission)return invalid;await automaticAdmission.stop(c);await c.query("UPDATE saas_feature_flags SET enabled=false WHERE name='customer_auto_publish'");
      }else if(action==='stop_publication'){
       if(publicationAdmission)await publicationAdmission.stop(c);
-      await c.query("UPDATE saas_feature_flags SET enabled=false WHERE name IN ('customer_publish','schedule_planning','media_publish','media_publication_simulation')");
+      if(automaticAdmission)await automaticAdmission.stop(c);
+      await c.query("UPDATE saas_feature_flags SET enabled=false WHERE name IN ('customer_publish','customer_auto_publish','schedule_planning','media_publish','media_publication_simulation')");
      }else{
       const changed=await c.query("UPDATE saas_feature_flags SET enabled=$1 WHERE name='customer_maintenance' RETURNING enabled",[action==='maintenance_on']);
       if(changed.rows.length!==1)throw Error('control_unavailable');

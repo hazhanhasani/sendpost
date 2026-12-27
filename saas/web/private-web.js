@@ -192,10 +192,15 @@ export function renderSafety(data,{lang,send,read,reload}){
 
  const pub=box('div','web-row'),pubState=box('div','web-hint'),enable=button(pick('فعال‌سازی انتشار دستی متن','چالاککردنی بڵاوکردنەوەی دەقی بە دەست','Enable manual text publishing'),false,'secondary');
  enable.disabled=true;pub.append(pubState,enable);card.append(pub);
+ const auto=box('div','web-row'),autoState=box('div','web-hint'),autoToggle=button(pick('انتشار خودکار متن','بڵاوکردنەوەی خۆکاری دەق','Automatic text publication'),false,'secondary');autoToggle.disabled=true;auto.append(autoState,autoToggle);card.append(auto);
  const backup=box('div','web-row'),request=button(pick('درخواست پشتیبان و آزمون بازیابی','داوای پاشەکەوت و تاقیکردنەوە','Request backup and restore check'),false,'secondary');
  const label=box('div','web-grow'),last=box('strong'),state=box('div','web-hint');
  label.append(last,state);backup.append(label,request);request.disabled=true;card.append(backup);
- sourceRead.then(({backup:b,textPublication:g})=>{
+ sourceRead.then(({backup:b,textPublication:g,automaticPublication:a})=>{
+  autoState.textContent=a?.active?pick('انتشار خودکار متن فعال است.','بڵاوکردنەوەی خۆکاری دەق چالاکە.','Automatic text publishing enabled.'):pick('انتشار خودکار متن غیرفعال است.','بڵاوکردنەوەی خۆکاری دەق ناچالاکە.','Automatic text publishing disabled.');
+  autoToggle.disabled=!(a?.active||a?.available&&Number.isSafeInteger(a.revision)&&a.botRevision>0&&typeof a.botEpoch==='string');
+  autoToggle.textContent=a?.active?pick('توقف خودکار','وەستاندنی خۆکار','Stop automatic publication'):pick('فعال‌سازی انتشار خودکار متن','چالاککردنی بڵاوکردنەوەی خۆکاری دەق','Enable automatic text publication');
+  autoToggle.onclick=async()=>{if(!globalThis.confirm(pick('انتشار خودکار عمومی فقط برای متن بررسی‌شده و رضایت صریح جدید مشتری مجاز است. ادامه؟','تەنها دەقی پێداچوونەوەکراو و ڕەزامەندیی نوێی کڕیار ڕێپێدراوە. بەردەوام بیت؟','Only newly consented, AI-reviewed scheduled text may be published publicly. Continue?')))return;autoToggle.disabled=true;try{const body=a.active?{action:'stop_automatic_publication',confirm:true}:{action:'enable_automatic_publication',expectedRevision:a.revision,botRevision:a.botRevision,botEpoch:a.botEpoch,confirm:true};if(!(await send(body))?.ok)throw Error();reload()}catch{note.textContent=webText(lang,'error');autoToggle.disabled=false}};
   pubState.textContent=g?.active===true?pick('انتشار دستی متن فعال است.','بڵاوکردنەوەی دەق بە دەست چالاکە.','Manual text publishing enabled.'):pick('انتشار دستی متن غیرفعال است.','بڵاوکردنەوەی دەق بە دەست ناچالاکە.','Manual text publishing disabled.');
   if(g?.available===true&&g.active===false&&Number.isSafeInteger(g.revision)&&g.revision>=0&&Number.isSafeInteger(g.botRevision)&&g.botRevision>0&&typeof g.botEpoch==='string'&&/^[0-9]+(?:\.\d+)?$/.test(g.botEpoch)){
    enable.disabled=false;enable.onclick=async()=>{
