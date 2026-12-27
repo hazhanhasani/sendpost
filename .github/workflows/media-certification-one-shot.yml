@@ -1,19 +1,19 @@
-name: Disposable media engine certification (one-shot)
+name: Disposable media low-resource certification (one-shot)
 on:
   push:
-    branches: [feature/media-cert-disposable]
+    branches: [feature/media-cert-low-resource]
 permissions:
   contents: read
 jobs:
   certify:
-    if: github.repository == 'hazhanhasani/sendpost' && github.ref == 'refs/heads/feature/media-cert-disposable'
+    if: github.repository == 'hazhanhasani/sendpost' && github.ref == 'refs/heads/feature/media-cert-low-resource'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Pin official base image and exact distro package candidates
+      - name: Build once with identical pinned official tools and stock signed definitions
         shell: bash
         run: |
           set -euo pipefail
@@ -22,30 +22,18 @@ jobs:
           cp saas/media/certification/certify.mjs "$work/certify.mjs"
           cp saas/media/certification/Dockerfile "$work/Dockerfile"
           echo "MEDIA_CERT_CONTEXT=$work" >> "$GITHUB_ENV"
-          docker pull debian:bookworm-slim
-          base="$(docker image inspect debian:bookworm-slim --format '{{index .RepoDigests 0}}')"
-          [[ "$base" =~ ^debian@sha256:[a-f0-9]{64}$ ]]
-          echo "MEDIA_CERT_BASE=$base" >> "$GITHUB_ENV"
+          base='debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c'
+          docker pull "$base"
           printf 'Official pinned distro base: %s\n' "$base"
-          docker build --progress plain --build-arg "BASE=$base" --target tools -t sendpost-media-cert-tools:one-shot "$work"
-      - name: Verify isolation and actual full decoder with generated files
+          docker build --progress plain --build-arg "BASE=$base" --target stock-scanner -t sendpost-media-cert-stock:low-resource "$work"
+      - name: Sequential real decoder and scanner at 1.5GiB memory 1 CPU with cgroup peaks
         shell: bash
         run: |
           set -euo pipefail
-          bash saas/media/certification/run-isolated.sh sendpost-media-cert-tools:one-shot decoder
-      - name: Acquire official signed stock definitions (setup only)
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker build --progress plain --build-arg "BASE=$MEDIA_CERT_BASE" --target stock-scanner -t sendpost-media-cert-stock:one-shot "$MEDIA_CERT_CONTEXT"
-      - name: Verify isolation and actual scanner with benign and harmless EICAR
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash saas/media/certification/run-isolated.sh sendpost-media-cert-stock:one-shot scanner
+          bash saas/media/certification/run-isolated.sh sendpost-media-cert-stock:low-resource all
       - name: Cleanup disposable local images and build context
         if: always()
         shell: bash
         run: |
-          docker image rm sendpost-media-cert-stock:one-shot sendpost-media-cert-tools:one-shot 2>/dev/null || true
+          docker image rm sendpost-media-cert-stock:low-resource 2>/dev/null || true
           if [[ -n "${MEDIA_CERT_CONTEXT:-}" && "$MEDIA_CERT_CONTEXT" == /tmp/tmp.* ]]; then rm -rf -- "$MEDIA_CERT_CONTEXT"; fi

@@ -2,10 +2,10 @@ ARG BASE
 FROM ${BASE} AS tools
 ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C TZ=UTC
 RUN set -eu; apt-get update; \
-    clam="$(apt-cache policy clamav | awk '/Candidate:/ {print $2; exit}')"; \
-    fresh="$(apt-cache policy clamav-freshclam | awk '/Candidate:/ {print $2; exit}')"; \
-    ff="$(apt-cache policy ffmpeg | awk '/Candidate:/ {print $2; exit}')"; \
-    node="$(apt-cache policy nodejs | awk '/Candidate:/ {print $2; exit}')"; \
+    clam='1.4.6+dfsg-0+deb12u1'; \
+    fresh='1.4.6+dfsg-0+deb12u1'; \
+    ff='7:5.1.9-0+deb12u1'; \
+    node='18.20.4+dfsg-1~deb12u3'; \
     test -n "$clam" && test -n "$fresh" && test -n "$ff" && test -n "$node"; \
     printf 'Pinned package versions: clamav=%s freshclam=%s ffmpeg=%s nodejs=%s\n' "$clam" "$fresh" "$ff" "$node"; \
     apt-get install -y --no-install-recommends "clamav=$clam" "clamav-freshclam=$fresh" "ffmpeg=$ff" "nodejs=$node" ca-certificates; \
