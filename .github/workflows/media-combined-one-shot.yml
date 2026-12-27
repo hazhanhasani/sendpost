@@ -1,0 +1,47 @@
+name: Disposable combined media acceptance (one-shot)
+on:
+  push:
+    branches: [feature/media-combined-acceptance]
+permissions:
+  contents: read
+jobs:
+  certify:
+    if: github.repository == 'hazhanhasani/sendpost' && github.ref == 'refs/heads/feature/media-combined-acceptance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact scanner and PGlite API fixture images (setup only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          echo "COMBINED_CONTEXT=$work" >> "$GITHUB_ENV"
+          base='node@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e'
+          docker pull "$base"
+          mkdir -p "$work/scanner" "$work/api/media/sidecar" "$work/api/media/migrations" "$work/api/media/admission-migrations" "$work/api/migrations" "$work/api/billing"
+          cp saas/media/local-validation.js saas/media/quarantine.js "$work/scanner/"
+          cp saas/media/sidecar/{protocol.js,engine.js,main.js,certify.mjs,Dockerfile} "$work/scanner/"
+          docker build --progress plain --build-arg "BASE=$base" --target production -t sendpost-combined-scanner:one-shot "$work/scanner"
+          cp saas/package.json saas/package-lock.json "$work/api/"
+          cp saas/media/{index.js,quarantine.js,admission.js} "$work/api/media/"
+          cp saas/media/sidecar/protocol.js "$work/api/media/sidecar/"
+          cp saas/media/migrations/{0001-media.sql,0002-media-validation.sql} "$work/api/media/migrations/"
+          cp saas/media/admission-migrations/0001-admission.sql "$work/api/media/admission-migrations/"
+          cp saas/migrations/0001-core.sql "$work/api/migrations/"
+          cp saas/billing/001_billing.sql "$work/api/billing/"
+          cp saas/media/combined-fixture/{combined.mjs,Dockerfile} "$work/api/"
+          docker build --progress plain --build-arg "BASE=$base" -t sendpost-combined-api:one-shot "$work/api"
+      - name: Protected bind plus actual two-container authenticated media admission
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash saas/media/combined-fixture/run-lab.sh
+      - name: Cleanup disposable local images and build context
+        if: always()
+        shell: bash
+        run: |
+          docker image rm sendpost-combined-api:one-shot sendpost-combined-scanner:one-shot 2>/dev/null || true
+          if [[ -n "${COMBINED_CONTEXT:-}" && "$COMBINED_CONTEXT" == /tmp/tmp.* ]]; then rm -rf -- "$COMBINED_CONTEXT"; fi
