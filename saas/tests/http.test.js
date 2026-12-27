@@ -82,3 +82,21 @@ test('analytics, finance CSV and calendar routes preserve scoped identities and 
   assert.equal((await fetch(base+'schedule-config',{...opts,headers:{...opts.headers,'x-csrf-token':readSession(token,secret).csrf}})).status,200);
  }finally{await new Promise(r=>server.close(r))}
 });
+test('notification routes derive identity and never fall back to unscoped support notices',async()=>{
+ const {readSession}=await import('../core/auth.js');const seen=[];
+ const notificationService={preferences:async x=>{seen.push(x);return {subscriptionExpiry:true,support:true,externalDelivery:false}},list:async x=>{seen.push(x);return {items:[],unreadCount:'0',truncated:false}},updatePreferences:async x=>{seen.push(x);return {quotaUsage:false}},acknowledge:async x=>{seen.push(x);return {ok:true}}};
+ const supportService={notifications:async()=>{throw Error('legacy route must not be used')}};
+ const server=createServer(createHandler({store:{getCustomer:async()=>user},redis:{incr:async()=>1,expire:async()=>true},ready:async()=>{},sessionKey:secret,origin:'https://example.test',notificationService,supportService}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port+'/subscription/api/',token=createSession('42',secret),cookie='sp_session='+token;
+ const scope={tenantId:'tenant-a',actorId:'42'},headers={cookie,origin:'https://example.test','content-type':'application/json','x-csrf-token':readSession(token,secret).csrf};
+ try{
+  assert.equal((await fetch(base+'notifications')).status,401);
+  assert.equal((await fetch(base+'notifications?tenantId=foreign',{headers})).status,400);
+  const pref=await (await fetch(base+'notification-preferences',{headers})).json();assert.equal(pref.support,true);assert.equal(pref.externalDelivery,false);assert.deepEqual(seen[0],scope);
+  assert.equal((await fetch(base+'notifications',{headers})).status,200);assert.deepEqual(seen[1],scope);
+  assert.equal((await fetch(base+'notification-preferences',{method:'POST',headers:{...headers,'x-csrf-token':'bad'},body:JSON.stringify({preferences:{quotaUsage:false}})})).status,400);
+  assert.equal((await fetch(base+'notification-preferences',{method:'POST',headers,body:JSON.stringify({tenantId:'foreign',preferences:{quotaUsage:false}})})).status,400);
+  assert.equal((await fetch(base+'notification-preferences',{method:'POST',headers,body:JSON.stringify({preferences:{quotaUsage:false}})})).status,200);assert.deepEqual(seen[2],{...scope,preferences:{quotaUsage:false}});
+  assert.equal((await fetch(base+'notification-read',{method:'POST',headers,body:JSON.stringify({notificationId:'n1'})})).status,200);assert.deepEqual(seen[3],{...scope,notificationId:'n1'});
+ }finally{await new Promise(r=>server.close(r))}
+});

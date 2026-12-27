@@ -195,3 +195,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .planner-preview-form .field{margin:0}.planner-preview-form .primary{min-height:44px}
 .planner-preview .metric-section{margin-block:1rem}
 @media(max-width:620px){.planner-preview-form{grid-template-columns:1fr}}
+
+.owner-setup-guide{margin-block:1.35rem}
+.owner-next-step{display:flex;flex-direction:column;gap:.22rem;padding:.85rem 1rem;margin-block:.8rem;border:1px solid var(--border);border-radius:14px;background:var(--accent-soft);color:var(--accent-ink)}
+.owner-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem;margin-block:1rem}
+.owner-step{border:1px solid var(--border);border-radius:16px;padding:1rem;background:var(--surface);min-width:0;display:flex;flex-direction:column;gap:.6rem}
+.owner-step h3,.owner-step p{margin:0;overflow-wrap:anywhere}
+.owner-step p{font-size:.875rem;line-height:1.75;color:var(--muted)}
+.owner-step-status{display:grid;gap:.45rem;margin-block:.3rem}
+.owner-check-chip{display:flex;align-items:center;justify-content:space-between;gap:.4rem;flex-wrap:wrap;font-size:.81rem}
+.owner-step-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:auto}
+@media(max-width:800px){.owner-steps{grid-template-columns:1fr}}

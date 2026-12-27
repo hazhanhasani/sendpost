@@ -130,6 +130,14 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
     return {status:200,body:{items:items.slice(0,200),columns:cols(['tenant_id','id','subject','state','created_at','updated_at','closed_at'])}};
    }catch{return {status:400,body:{error:'support_operation_failed'}}}
   }
+  if(section==='provider-catalog'){
+   if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
+   if(method!=='POST')return {status:405,body:{error:'method_not_allowed'}};
+   if(!exact(body,['providerId','expectedRevision','confirm'])||body.providerId!=='freemodel'||body.confirm!==true||!validPositive(body.expectedRevision,2147483647))return {status:400,body:{error:'explicit_confirmation_required'}};
+   if(!credentialService?.inspectCatalog)return {status:503,body:{error:'catalog_unavailable'}};
+   try{const r=await credentialService.inspectCatalog({principal,...body});return {status:200,body:{ok:true,...r}}}
+   catch(e){const safe=['permission_denied','revision_conflict','invalid_credential','invalid_provider','dedicated_confirmation_required','catalog_unavailable','credential_configuration_unavailable'];const code=safe.includes(e?.code)?e.code:'catalog_unavailable';return {status:code==='permission_denied'?403:409,body:{error:code}}}
+  }
   if(section==='provider-credential'){
    if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
    if(!credentialService)return {status:503,body:{error:'credential_configuration_unavailable'}};

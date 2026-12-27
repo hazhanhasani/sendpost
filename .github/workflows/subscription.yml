@@ -42,6 +42,8 @@ jobs:
       SUPPORT_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
       SOURCE_REFRESH_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
       SCHEDULE_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
+      MEDIA_PUBLICATION_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
+      NOTIFICATION_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,6 +53,7 @@ jobs:
       - run: npm --prefix saas test
       - run: node --test saas/deploy/start.test.mjs
       - run: python3 saas/deploy/upgrade-guard.test.py && bash -n saas/deploy/upgrade-staging.sh
+      - run: python3 saas/deploy/webhook-secret-file.test.py && bash -n saas/deploy/provision-customer-webhook-secret.sh
       - run: npm --prefix saas run migrate && npm --prefix saas run migrate
       - run: |
           cd saas
