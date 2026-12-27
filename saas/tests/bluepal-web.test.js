@@ -62,3 +62,13 @@ test('confirmed toman revenue and notices stay separate from XTR in every locale
  const wrong=normalizeNotifications({items:[{...n,details:{currency:'XTR',amountToman:'139000',amountXtr:'100'}}]},'customer');assert.equal(wrong.items[0].amountXtr,'100');assert.equal(wrong.items[0].amountToman,undefined);
  const history=normalizeSubscriptionAdmin({items:[{versionId:u,planId:'basic',name:'Basic',stars_enabled:false,amount:null,currency:null}]},'admin-plan-versions');assert.equal(history.items[0].starsEnabled,false);assert.equal(history.items[0].amount,null);
 });
+
+test('the four published price references are informational until both the web gate and plan are live',()=>{
+ const env={document:fixture};
+ for(const enabled of [false,true]){
+  const data={enabled,orders:[],plans:[{...plan,active:false},{...plan,name:'Internal',planId:'custom',active:false}]};
+  const page=walk(renderBluePal(data,{lang:'fa',identity:web,admin:false,env}));
+  assert.ok(page.some(n=>n.textContent==='Basic'));
+  assert.ok(!page.some(n=>n.textContent==='Internal'||n.name==='bluepal-start'||n.name==='bluepal-consent'));
+ }
+});

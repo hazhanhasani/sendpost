@@ -16,6 +16,10 @@ async function body(req){if(!String(req.headers['content-type']||'').startsWith(
 const adminCookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_admin='))?.slice(16);
 const cookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('sp_session='))?.slice(11);
 const sectionQueries={
+ 'channel-requests':["SELECT r.channel_id,r.title,r.preferences->>'topic' AS topic,r.preferences->>'language' AS language,r.preferences->>'style' AS style,r.checked_at FROM saas_channel_requests r WHERE r.tenant_id=$1 AND NOT EXISTS(SELECT 1 FROM saas_channels c WHERE c.tenant_id=$1 AND c.id=r.channel_id) ORDER BY checked_at DESC LIMIT 20",['channel_id','title','topic','language','style','checked_at']],
+ payments:["SELECT id,name,amount,currency,state,created_at FROM billing_orders WHERE tenant_id=$1 AND currency='XTR' ORDER BY created_at DESC LIMIT 100",['id','name','amount','currency','state','created_at']],
+ wallet:["SELECT o.name,p.amount,p.currency,p.paid_at,p.refunded_at FROM billing_payments p JOIN billing_orders o ON o.id=p.order_id AND o.tenant_id=p.tenant_id WHERE p.tenant_id=$1 AND p.currency='XTR' ORDER BY paid_at DESC LIMIT 100",['name','amount','currency','paid_at','refunded_at']],
+ ai:["SELECT starts_at,ends_at,limits->'ai'->'tenant'->>'monthlyTokens' AS monthly_tokens,limits->'ai'->'tenant'->>'monthlyMicrousd' AS monthly_microusd FROM billing_subscriptions WHERE tenant_id=$1 AND revoked_at IS NULL AND starts_at<=now() AND ends_at>now() ORDER BY starts_at DESC LIMIT 1",['starts_at','ends_at','monthly_tokens','monthly_microusd']],
  channels:['SELECT id,title,verified,paused,publication_mode,time_zone,quiet_start,quiet_end FROM saas_channels WHERE tenant_id=$1 ORDER BY created_at LIMIT 100',['id','title','verified','paused','publication_mode','time_zone','quiet_start','quiet_end']],
  drafts:["SELECT id,channel_id,kind,body,state,created_at FROM saas_posts WHERE tenant_id=$1 AND state IN ('draft','approved') ORDER BY created_at DESC LIMIT 100",['id','channel_id','kind','body','state','created_at']],
  posts:["SELECT id,channel_id,kind,body,state,created_at FROM saas_posts WHERE tenant_id=$1 AND state='sent' ORDER BY created_at DESC LIMIT 100",['id','channel_id','kind','body','state','created_at']],
@@ -26,13 +30,15 @@ const sectionQueries={
  profiles:['SELECT id,title,profile FROM saas_channels WHERE tenant_id=$1 LIMIT 100',['id','title','profile']]
 };
 const webCookie=req=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_web='))?.slice('__Host-sp_web='.length);
+const accountCookie=req=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_account='))?.slice('__Host-sp_account='.length);
+const accountHeader=(value,ttl)=>({'Set-Cookie':'__Host-sp_account='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+ttl});
 const webHeader=(value,ttl)=>({'Set-Cookie':'__Host-sp_web='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+ttl});
-const files={'/subscription/bluepal-web.js':['bluepal-web.js','text/javascript; charset=utf-8'],'/subscription/private-web.js':['private-web.js','text/javascript; charset=utf-8'],'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge,bluepalService}){
+const files={'/subscription/economics.js':['economics.js','text/javascript; charset=utf-8'],'/subscription/bluepal-web.js':['bluepal-web.js','text/javascript; charset=utf-8'],'/subscription/private-web.js':['private-web.js','text/javascript; charset=utf-8'],'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
+export function createHandler({economics,accountWeb,operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge,bluepalService}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
-   if(method==='GET'&&path==='/healthz'){try{await ready();return send(res,200,{status:'ready',customerBot:!!bot,livePublish:false})}catch{return send(res,503,{status:'unready'})}}
+   if(method==='GET'&&path==='/healthz'){try{await ready();return send(res,200,{status:'ready',customerBot:bot?.canReceive?await bot.canReceive():!!bot,livePublish:false})}catch{return send(res,503,{status:'unready'})}}
    if(method==='GET'&&path==='/subscription/setup'){res.writeHead(308,{Location:'/subscription/setup/'});return res.end()}
    if(method==='GET'&&path==='/subscription'){res.writeHead(308,{Location:'/subscription/'});return res.end()}
    if(method==='GET'&&files[path]){
@@ -62,16 +68,29 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     const token=await privateWeb.authenticate(input,path.endsWith('/web-claim'));
     return token?send(res,200,{ok:true},webHeader(token,43200)):send(res,401,{error:'invalid_credentials'});
    }
+   if(method==='POST'&&path==='/subscription/api/auth/account'){
+    if(!accountWeb||!await bot?.canReceive()||await operations?.maintenance())return send(res,503,{error:'account_unavailable'});
+    if(url.search||webCookie(req)||adminCookie(req)||cookie(req)||req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')return send(res,403,{error:'standalone_web_only'});
+    const n=await redis.eval("local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n",{keys:['saas:account:login'],arguments:[]});
+    if(!Number.isSafeInteger(n)||n>100)return send(res,429,{error:'rate_limit'});
+    const input=await body(req);
+    const token=await accountWeb.exchange(input?.code);
+    return token?send(res,200,{ok:true},accountHeader(token,3600)):send(res,401,{error:'invalid_credentials'});
+   }
    if(method==='POST'&&path==='/subscription/api/auth/telegram'){
     if(await operations?.maintenance())return send(res,503,{error:'maintenance'});
-    if(!botToken)return send(res,503,{error:'bot_disabled'});
+    const token=typeof botToken==='function'?await botToken():botToken;
+    if(!token)return send(res,503,{error:'bot_disabled'});
+    if(adminCookie(req)||webCookie(req)||accountCookie(req))return send(res,409,{error:'sign_out_first'});
+    const n=await redis.eval("local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n",{keys:['saas:tg:auth'],arguments:[]});
+    if(!Number.isSafeInteger(n)||n>180)return send(res,429,{error:'rate_limit'});
     const b=await body(req);let identity;
-    try{identity=validateInitData(b.initData,botToken)}catch{return send(res,401,{error:'invalid_telegram_proof'})}
+    try{identity=validateInitData(b.initData,token)}catch{return send(res,401,{error:'invalid_telegram_proof'})}
     const proof=new URLSearchParams(b.initData).get('hash');
     const fresh=await store.query('INSERT INTO saas_login_proofs(proof,expires_at) VALUES($1,now()+interval \'15 minutes\') ON CONFLICT DO NOTHING',[createHash('sha256').update(proof).digest('hex')]);
     if(fresh.rowCount!==1){const existing=readSession(cookie(req),sessionKey);if(existing?.userId!==identity.id)return send(res,409,{error:'proof_already_used'})}
-    const u=await store.upsertCustomer({userId:identity.id,displayName:identity.displayName});if(!u)return send(res,403,{error:'account_disabled'});
-    const s=createSession(u.id,sessionKey);return send(res,200,{ok:true},{'Set-Cookie':'sp_session='+s+'; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400'})
+    const u=await store.getCustomer(identity.id);if(!u||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'account_disabled'});
+    const s=createSession(u.id,sessionKey);return send(res,200,{ok:true},{'Set-Cookie':'sp_session='+s+'; Path=/subscription/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=86400'})
    }
    if(method==='POST'&&path==='/subscription/api/auth/enroll'){
     if(!adminEnrollment)return send(res,503,{error:'enrollment_unavailable'});
@@ -95,6 +114,12 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     if(!['GET','POST'].includes(method))return send(res,405,{error:'method_not_allowed'});
     if(method==='POST'&&['/subscription/api/admin/bot-health','/subscription/api/admin/provider-catalog'].includes(path)){
      const catalog=path.endsWith('/provider-catalog');const k='saas:'+(catalog?'provider-catalog':'bot-health')+':'+principal.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);if(n>(catalog?2:3))return send(res,429,{error:'rate_limit'});
+    }
+    if(path==='/subscription/api/admin/economics'){
+     if(!economics||principal.role!=='super_admin')return send(res,403,{error:'permission_denied'});
+     if(url.search)return send(res,400,{error:'invalid_request'});
+     const result=await economics(principal,method==='POST'?await body(req):undefined);
+     return send(res,result.status,result.body);
     }
     if(path==='/subscription/api/admin/bluepal'){
      if(principal.role!=='super_admin')return send(res,403,{error:'permission_denied'});
@@ -120,19 +145,22 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     const result=await adminApi({principal,section:path.slice('/subscription/api/admin/'.length),method,body:method==='POST'?await body(req):undefined,query:url.searchParams});
     return result.status===200&&result.attachment?sendCsv(res,result.attachment):send(res,result.status,result.body)
    }
-   const webToken=webCookie(req);
-   const session=webToken?await privateWeb?.session(webToken):readSession(cookie(req),sessionKey);if(!session)return send(res,401,{error:'authentication_required'});
+   const webToken=webCookie(req),accountToken=accountCookie(req);
+   if(accountToken&&(webToken||cookie(req)))return send(res,409,{error:'sign_out_first'});
+   const session=webToken?await privateWeb?.session(webToken):accountToken?await accountWeb?.session(accountToken):readSession(cookie(req),sessionKey);if(!session)return send(res,401,{error:'authentication_required'});
+   if(!webToken&&bot?.canReceive&&!await bot.canReceive())return send(res,503,{error:'bot_disabled'});
    const u=await store.getCustomer(session.userId);if(!u)return send(res,403,{error:'account_disabled'});
    // Admin requires separate enrolled MFA; Telegram login alone is not sufficient.
    if(path.startsWith('/subscription/api/admin/')||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'privileged_mfa_required'});
    const key='saas:api:'+u.id;const count=await redis.incr(key);if(count===1)await redis.expire(key,60);if(count>120)return send(res,429,{error:'rate_limit'});
    const bridgeSection=path.slice('/subscription/api/'.length);
    if(!['session','auth/logout','support','support-messages','support-reply','notifications','notification-read'].includes(bridgeSection)&&await operations?.maintenance())return send(res,503,{error:'maintenance'});
-   if(webToken){
+   if(webToken||accountToken){
     if(session.tenantId!==u.tenantId||u.role!=='customer')return send(res,403,{error:'permission_denied'});
     if(method==='POST'){
      requireCsrf(session.csrf,req.headers['x-csrf-token']);
      if(bridgeSection==='auth/logout'){
+      if(accountToken){await accountWeb.logout(accountToken);return send(res,200,{ok:true},accountHeader('',0))}
       await privateWeb.logout(webToken);return send(res,200,{ok:true},webHeader('',0));
      }
     }
@@ -141,15 +169,15 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
      if(url.search)return send(res,400,{error:'invalid_request'});
      if(!bluepalService)return send(res,503,{error:'bluepal_unavailable'});
      if(method==='POST'){const k='saas:bluepal-customer:'+u.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);if(n>6)return send(res,429,{error:'rate_limit'})}
-     try{const r=await bluepalService.customer({userId:u.id,tenantId:u.tenantId,authMode:'web'},method==='POST'?await body(req):undefined);return send(res,200,r)}catch(e){return bluepalError(res,e)}
+     try{const r=await bluepalService.customer({userId:u.id,tenantId:u.tenantId,authMode:accountToken?'account':'web'},method==='POST'?await body(req):undefined);return send(res,200,r)}catch(e){return bluepalError(res,e)}
     }
-    if(bridgeSection==='web-brief'&&['GET','POST'].includes(method)&&!url.search){
+    if(webToken&&bridgeSection==='web-brief'&&['GET','POST'].includes(method)&&!url.search){
      const r=await privateWeb.brief(webToken,method,method==='POST'?await body(req):null);
      return send(res,r.status,r.body);
     }
     const sections=method==='POST'?['support','support-reply','notification-preferences','notification-read','settings']:
      ['session','dashboard','notifications','notification-preferences','support','support-messages','settings'];
-    if(!sections.includes(bridgeSection))return send(res,403,{error:'private_workspace_only'});
+    if(webToken&&!sections.includes(bridgeSection))return send(res,403,{error:'private_workspace_only'});
    }
    if(bridgeSection==='bluepal')return send(res,403,{error:'standalone_web_only'});
    if(isMediaBridgeRoute(bridgeSection)){
@@ -162,7 +190,7 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     if(r.bytes){res.writeHead(r.status,{...headers,...r.headers});return res.end(r.bytes)}
     return send(res,r.status,r.body);
    }
-   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(['notification-preferences','notification-read'].includes(section)){
+   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(['notification-preferences','notification-read'].includes(section)){
     if(!notificationService)return send(res,503,{error:'notification_unavailable'});
     const b=await body(req),field=section==='notification-preferences'?'preferences':'notificationId';
     if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).length!==1||!Object.hasOwn(b,field))return send(res,400,{error:'invalid_notification_request'});
@@ -170,7 +198,7 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     catch(e){return send(res,e?.code==='ACCESS_DENIED'?403:400,{error:'notification_operation_denied'})}
    }if(section==='schedule-config'){if(!scheduleSubsystem)return send(res,503,{error:'schedule_unavailable'});const r=await scheduleSubsystem.customer.configure(u,await body(req));return send(res,r.ok?200:409,{...r,planningEnabled:false})}if(section==='source-supplied'){if(!sourceRefresh)return send(res,503,{error:'source_ingestion_unavailable'});const r=await sourceRefresh.customer.ingestSupplied(u,await body(req));return send(res,r.ok?200:409,r)}if(section==='draft-generate'){if(!draftSubsystem)return send(res,503,{error:'ai_disabled'});const r=await draftSubsystem.customer.prepare(u,await body(req));return send(res,r.ok?200:409,r)}if(!customerActions||!['settings','support','drafts','channels','sources','schedule','source-consent','source-revoke','profiles','profile-samples','profile-sample-revoke','support-reply'].includes(section))return send(res,501,{error:'operation_not_enabled'});const r=await customerActions(u,section,await body(req));return send(res,r.ok?200:409,r)}
    if(method!=='GET')return send(res,405,{error:'method_not_allowed'});
-   if(path==='/subscription/api/session')return send(res,200,{user:{displayName:u.displayName,role:u.role,locale:u.locale},tenant:{name:u.tenantName},csrfToken:session.csrf,authMode:webToken?'web':'telegram',...(webToken?{webUntil:session.webUntil}:{})});
+   if(path==='/subscription/api/session')return send(res,200,{user:{displayName:u.displayName,role:u.role,locale:u.locale},tenant:{name:u.tenantName},csrfToken:session.csrf,authMode:webToken||accountToken?'web':'telegram',...(webToken||accountToken?{webUntil:session.webUntil}:{}),...(accountToken?{linkedAccount:true}:{})});
    const section=path.slice('/subscription/api/'.length);
    if(section==='dashboard'){
     const [channels,posts]=await Promise.all([store.listChannels(u.id),store.tenantQuery(u.tenantId,"SELECT count(*)::int AS count FROM saas_posts WHERE tenant_id=$1 AND state='sent'",[u.tenantId])]);
@@ -194,6 +222,10 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     if(!sourceRefresh)return send(res,503,{error:'source_quality_unavailable'});
     const channelId=url.searchParams.get('channelId');if(typeof channelId!=='string'||! /^-100\d{1,13}$/.test(channelId))return send(res,400,{error:'invalid_channel'});
     const r=await sourceRefresh.customer.quality(u,{channelId});return send(res,r.ok?200:409,{...r,networkEnabled:false});
+   }
+   if(section==='plans'){
+    const rows=await store.query("SELECT v.name,v.duration_days,v.limits->>'channels' AS channels,v.limits->>'posts' AS posts FROM billing_plan_versions v JOIN billing_plans p ON p.current_version_id=v.id AND p.id=v.plan_id WHERE p.id IN ('basic','plus','pro','business') OR (p.active AND v.stars_enabled) ORDER BY (v.limits->>'channels')::int LIMIT 20");
+    return send(res,200,{items:rows.rows,columns:['name','duration_days','channels','posts'].map(key=>({key}))});
    }
    if(section==='media')return send(res,200,{enabled:false,items:[],code:'media_storage_unavailable'});
    if(section==='draft-generation'){
@@ -223,7 +255,11 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     const items=await profileService.listSamples({tenantId:u.tenantId,actorId:u.id,channelId});return items===null?send(res,403,{error:'permission_denied'}):send(res,200,{items});
    }
    if(section==='settings')return send(res,200,{items:[{displayName:u.displayName,locale:u.locale}],columns:[{key:'displayName'},{key:'locale'}]});
-   if(section==='subscription'&&billing)return send(res,200,{items:[await billing.entitlement(u.tenantId)].filter(Boolean)});
+   if(section==='subscription'&&billing){
+    const active=await billing.entitlement(u.tenantId);
+    const items=active?[{plan_id:active.plan_id,starts_at:active.starts_at,ends_at:active.ends_at,channels:active.limits?.channels,posts:active.limits?.posts}]:[];
+    return send(res,200,{items,columns:['plan_id','starts_at','ends_at','channels','posts'].map(key=>({key}))});
+   }
    if(sectionQueries[section]){const [sql,columns]=sectionQueries[section];const r=await store.tenantQuery(u.tenantId,sql,[u.tenantId]);return send(res,200,{items:r.rows,columns:columns.map(key=>({key}))})}
    return send(res,501,{error:'section_not_enabled'})
   }catch(e){if(!res.headersSent)send(res,['invalid_content_type','body_too_large','csrf_failed','invalid_action','invalid_query'].includes(e.message)?400:503,{error:'request_failed'});else res.end()}

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {createEconomics} from '../billing/economics.js';
 import assert from 'node:assert/strict';
 import {createBluePalClient} from '../billing/bluepal.js';
 const track='TRK-8841203991', goodUrl=`https://www.bluepal.ir/pay/${track}`;
@@ -25,7 +26,7 @@ import {randomUUID} from 'node:crypto';
 test('real PostgreSQL ledger, tenant checks, immutable price, credentials, duplicate and mismatch protection',async()=>{
  const db=new PGlite();let at=Date.now();const clock=()=>new Date(at),ownerId=randomUUID(),inviteId=randomUUID(),userId='8000000000000001',tenantId='t1',session={userId,tenantId,authMode:'web'},masterKey=Buffer.alloc(32,23);
  try{
-  for(const path of ['../migrations/0001-core.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0003-private-web.sql','../billing/001_billing.sql','../billing/refund-migrations/0001-refunds.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../billing/bluepal-migrations/0001-bluepal.sql'])await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0003-private-web.sql','../billing/001_billing.sql','../billing/refund-migrations/0001-refunds.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../billing/bluepal-migrations/0001-bluepal.sql','../billing/bluepal-migrations/0003-cost-assumptions.sql'])await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
   const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.affectedRows??r.rows.length};};const pool={query,connect:async()=>({query,release(){}})};
   await query("INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES($1,'owner','super_admin','unused','unused',true)",[ownerId]);
   await query("INSERT INTO saas_users(id,display_name) VALUES($1,'test')",[userId]);await query("INSERT INTO saas_tenants(id,name) VALUES($1,'test')",[tenantId]);await query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES($1,$2,'customer')",[tenantId,userId]);
@@ -37,6 +38,19 @@ test('real PostgreSQL ledger, tenant checks, immutable price, credentials, dupli
    verifies++;return Response.json({result:100,status:'success',amount:mismatch?amount+1:amount});
   };
   const make=enabled=>createBluePalService(pool,{enabled,masterKey,publicOrigin:'https://obs.bluepanel.sbs',fetchImpl,clock});const service=make(true);
+  await query("INSERT INTO saas_users(id,display_name) VALUES('700','member')");
+  await query("INSERT INTO saas_tenants(id,name) VALUES('t-linked','linked')");
+  await query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES('t-linked','700','customer')");
+  const standalone={tenantId:'t-linked',userId:'700',authMode:'account'};
+  assert.equal((await make(false).customer(standalone)).enabled,false);
+  await assert.rejects(make(false).customer({...standalone,tenantId}),{code:'permission_denied'});
+  await assert.rejects(make(true).customer({...standalone,authMode:'telegram'}),{code:'permission_denied'});
+  const costs=createEconomics(pool);
+  const assumptions={revision:0,hourly_toman:1000,server_percent:60,usd_toman:300000,reserve_percent:3,support_toman:0,minimum_ai_cents:149};
+  assert.equal((await costs(principal)).body.inputs,null);
+  assert.equal((await costs(principal,assumptions)).status,200);
+  assert.equal((await costs(principal,assumptions)).status,409);
+  assert.deepEqual((await costs(principal)).body.inputs,{...assumptions,revision:1});
   await assert.rejects(service.admin({id:ownerId,role:'super_admin'}),{code:'permission_denied'});
   await assert.rejects(service.customer({...session,userId:'8000000000000002'}),{code:'permission_denied'});
   const config=await service.admin(principal,{action:'configure',merchantId:'merchant-fixture',apiKey:'synthetic-key-123',mode:'live',expectedRevision:null,confirm:true});assert.equal(config.apiKey,undefined);

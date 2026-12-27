@@ -129,3 +129,11 @@ test('paysupport fallback gives actionable support without a payment link',async
 test('unimplemented native recurring invoice is rejected',async()=>{const f=fixture({billing:{startCheckout:async()=>({title:'Monthly',description:'30 day',payload:'opaque-order-key',currency:'XTR',prices:[{amount:42}],subscription_period:2592000}),isEntitled:async()=>false,preCheckout:async()=>false,successfulPayment:async()=>({status:'review',notify:true})}});await f.untilPayment();await f.click('pay');assert.equal(f.invoices.length,0);});
 
 test('precheckout replay answers from order adapter rather than generic claim',async()=>{const f=fixture();const q={update_id:300,pre_checkout_query:{id:'q-repeat',from:{id:7,is_bot:false},currency:'XTR',total_amount:42,invoice_payload:'opaque-order-key'}};await f.bot.handleUpdate(q);await f.bot.handleUpdate(q);assert.equal(f.calls.filter(x=>x.method==='answerPreCheckoutQuery').length,2);});
+
+test('Arabic interface covers account creation and content choices',async()=>{
+ const f=fixture();await f.say('/start');await f.click('locale:ar');await f.click('register');
+ assert.equal(f.accounts.at(-1).locale,'ar');
+ await f.click('add');const prompt=f.calls.at(-1).payload;
+ assert.match(prompt.text,/موضوع/);
+ assert.ok(prompt.reply_markup.inline_keyboard.flat().some(b=>b.text==='التقنية'));
+});

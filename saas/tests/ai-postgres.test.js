@@ -50,7 +50,15 @@ test('AI quota adapter PostgreSQL schema, scope, reserves and conservative settl
   time+=120000; // next UTC day; month usage still applies
   const next=await a.budget.reserve({...request,attemptId:'attempt-5',maxTokens:1000,maxMicrousd:100});assert.equal(next.granted,true);
   await a.budget.settle({reservationId:next.reservationId,state:'released'});
-  time=Date.parse('2027-01-01T00:00:00Z');assert.deepEqual(await a.catalog.list(ctx),[]);assert.equal((await a.budget.reserve({...request,attemptId:'expired'})).granted,false);
+  // Keep the paid term active across UTC month boundaries. Earlier uncertain charges still count.
+  await db.query("UPDATE billing_subscriptions SET ends_at='2027-01-03T00:00:00Z' WHERE tenant_id='tenant-a'");
+  time=Date.parse('2027-01-01T00:00:00Z');
+  assert.equal((await a.budget.reserve({...request,attemptId:'new-month-1',maxTokens:900,maxMicrousd:90})).granted,true);
+  await a.budget.settle({reservationId:'new-month-1',state:'uncertain',usage:null});
+  time=Date.parse('2027-01-02T00:00:00Z');
+  assert.equal((await a.budget.reserve({...request,attemptId:'new-month-2',maxTokens:300,maxMicrousd:10})).granted,false);
+  assert.equal((await a.budget.reserve({...request,attemptId:'new-month-3',maxTokens:100,maxMicrousd:30})).granted,false);
+  time=Date.parse('2027-01-03T00:00:00Z');assert.deepEqual(await a.catalog.list(ctx),[]);assert.equal((await a.budget.reserve({...request,attemptId:'expired'})).granted,false);
   // RLS denies unscoped reads even with runtime table privileges.
   assert.equal((await db.query('SELECT * FROM saas_ai_reservations')).rows.length,0);
  }finally{await db.close()}

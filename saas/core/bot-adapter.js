@@ -13,14 +13,14 @@ export function createTelegramAdapter(token,{fetcher=fetch}={}){
   const data=await r.json();if(!r.ok||data.ok!==true)throw Error('telegram_request_failed');return data.result
  }}
 }
-export function createStagingBot({store,pool,repo,billing,token,content,profileService,receiptRecovery}){
+export function createStagingBot({store,pool,repo,billing,token,content,profileService,receiptRecovery,telegram,miniApp,checkoutEnabled=false}){
  const getScope=async(userId,channelId)=>{const u=await store.getCustomer(userId);return u?{tenantId:u.tenantId,actorId:u.id,...(channelId?{channelId}:{})}:null};
  const customerStore={...store,
   async listProfiles(userId){const scope=await getScope(userId);return scope&&profileService?profileService.list(scope):[]},
   async getProfile(userId,channelId){const scope=await getScope(userId,channelId);return scope&&profileService?profileService.get(scope):null},
   async updateProfile({userId,channelId,expectedRevision,profile}){const scope=await getScope(userId,channelId);return scope&&profileService?profileService.update({...scope,expectedRevision,profile}):{ok:false,code:'profile_unavailable'}},
 
-  async listPlans(userId){if(!await store.getCustomer(userId))return [];const plans=await repo.transaction(tx=>tx.listPlans());return plans.map(p=>({id:p.version_id,name:p.name,priceStars:p.amount,durationDays:p.duration_days}))},
+  async listPlans(userId){if(store.listPlans)return store.listPlans(userId);if(!await store.getCustomer(userId))return [];const plans=await repo.transaction(tx=>tx.listPlans());return plans.map(p=>({id:p.version_id,name:p.name,priceStars:p.amount,durationDays:p.duration_days}))},
   async activateChannel({userId,channelId,profile,planId}){
    const u=await store.getCustomer(userId);if(!u||!/^\-100\d{1,13}$/.test(channelId)||profile.mode!=='draft')return false;
    return tenantTransaction(pool,u.tenantId,async c=>{
@@ -37,6 +37,6 @@ export function createStagingBot({store,pool,repo,billing,token,content,profileS
    })
   }
  };
- const adapter=createStarsAdapter({store,billing,receiptRecovery,enabled:false});
- return createCustomerBot({store:customerStore,telegram:createTelegramAdapter(token),billing:adapter,content:content??{preview:async()=>null}})
+ const adapter=createStarsAdapter({store,billing,receiptRecovery,enabled:checkoutEnabled});
+ return createCustomerBot({store:customerStore,telegram:telegram??createTelegramAdapter(token),miniApp,billing:adapter,content:content??{preview:async()=>null}})
 }

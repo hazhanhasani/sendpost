@@ -16,13 +16,14 @@ async function tenantTx(pool,tenantId,fn){
  catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}
 }
 async function entitlement(c,tenantId,channelId,time){
- const r=await c.query(`SELECT b.limits FROM billing_subscriptions b JOIN saas_tenants t ON t.id=b.tenant_id
+ const r=await c.query(`SELECT b.limits,b.starts_at FROM billing_subscriptions b JOIN saas_tenants t ON t.id=b.tenant_id
   JOIN saas_channels ch ON ch.tenant_id=t.id AND ch.id=$2
   WHERE b.tenant_id=$1 AND NOT t.disabled AND ch.verified AND NOT ch.paused
     AND b.revoked_at IS NULL AND b.starts_at <= $3::timestamptz AND b.ends_at > $3::timestamptz
     AND EXISTS(SELECT 1 FROM saas_feature_flags WHERE name='ai_inference' AND enabled)
-  ORDER BY b.starts_at DESC,b.id DESC LIMIT 1`,[tenantId,channelId,time]);
- return verifiedAILimits(r.rows[0]?.limits);
+  ORDER BY b.starts_at DESC,b.id DESC LIMIT 1 FOR SHARE OF b,ch,t`,[tenantId,channelId,time]);
+ const limits=verifiedAILimits(r.rows[0]?.limits);
+ return limits?{...limits,startsAt:r.rows[0].starts_at}:null;
 }
 const utcWindows=t=>{
  const d=new Date(t),day=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())).toISOString(),
@@ -102,9 +103,16 @@ export function createPgGatewayStores(pool,tenantId,{now=()=>Date.now(),masterKe
      if(!(await c.query('SELECT 1 FROM saas_ai_models WHERE id=$1 AND provider_id=$2 AND enabled',[arg.modelId,arg.providerId])).rows.length)return {granted:false};
      if(!(await c.query('SELECT 1 FROM saas_ai_claims WHERE tenant_id=$1 AND channel_id=$2 AND job_id=$3',[tenantId,arg.channelId,arg.jobId])).rows.length)return {granted:false};
      const {day,month}=utcWindows(t);
+     // A monthly counter can reset in the middle of a paid term. Keep the same ceiling
+     // across the purchased term as well, including unknown or outstanding charges.
+     const start=new Date(a.startsAt).toISOString();
      for(const scope of ['tenant','channel','model']){
       const u=await usage(c,tenantId,arg.channelId,arg.modelId,day,month,scope);
       if(!within(u,a[scope],arg.maxTokens,arg.maxMicrousd))return {granted:false};
+      if(start<month){
+       const term=await usage(c,tenantId,arg.channelId,arg.modelId,day,start,scope);
+       if(!within(term,a[scope],arg.maxTokens,arg.maxMicrousd))return {granted:false};
+      }
      }
      const r=await c.query(`INSERT INTO saas_ai_reservations(tenant_id,id,channel_id,job_id,model_id,provider_id,created_at,max_tokens,max_microusd)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id`,

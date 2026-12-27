@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-export async function transaction(pool,fn){const c=await pool.connect();try{await c.query('BEGIN');const r=await fn(c);await c.query('COMMIT');return r}catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}}
+export async function transaction(pool,fn){if(pool.scoped)return fn(pool.scoped);const c=await pool.connect();try{await c.query('BEGIN');const r=await fn(c);await c.query('COMMIT');return r}catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}}
 export async function tenantTransaction(pool,tenantId,fn){if(typeof tenantId!=='string'||!tenantId)throw Error('missing_tenant');return transaction(pool,async c=>{await c.query("SELECT set_config('app.tenant_id',$1,true)",[tenantId]);return fn(c)})}
 export function createStore(pool){
  const query=(sql,params=[])=>pool.query(sql,params);

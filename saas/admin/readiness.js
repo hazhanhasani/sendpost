@@ -13,8 +13,8 @@ export function createLaunchReadiness({snapshot,monitoring,botLifecycle,mediaRea
   const items=[
    item('infrastructure',healthy?'ready':services?'blocked':'unavailable','Container services',healthy?'Database, Redis and worker heartbeat ready':'One or more service checks are unavailable or unhealthy','admin-monitoring'),
    item('owner_mfa','ready','Owner MFA','Authenticated active owner','admin-system'),
-   item('customer_bot',s.botConfigured?'staged':'missing','Independent customer bot',s.botConfigured?'Dedicated bot configured; admission not certified':'Dedicated bot credential is not configured','admin-bot'),
-   item('webhook_secret',bot?.secretConfigured?'staged':bot?'missing':'unavailable','Webhook readiness',bot?.secretConfigured?'Separate secret present; ingress certification pending':'Dedicated webhook secret unavailable or missing','admin-bot-health'),
+   item('customer_bot',bot?.admissionEnabled?'ready':s.botConfigured?'staged':'missing','Independent customer bot',bot?.admissionEnabled?'Public registration enabled':s.botConfigured?'Dedicated bot configured; admission not certified':'Dedicated bot credential is not configured','admin-bot'),
+   item('webhook_secret',bot?.admissionEnabled?'ready':bot?.secretConfigured?'staged':bot?'missing':'unavailable','Webhook readiness',bot?.admissionEnabled?'HTTPS webhook registered':bot?.secretConfigured?'Separate secret present; ingress certification pending':'Dedicated webhook secret unavailable or missing','admin-bot-health'),
    item('commercial_credential',s.credentialConfigured?'staged':'missing','Commercial AI credential',s.credentialConfigured?'Encrypted dedicated credential; provider not certified':'No dedicated commercial credential configured','admin-provider-credential'),
    item('model_catalog',s.enabledModels>0?'staged':'missing','Model catalog',s.enabledModels>0?'Enabled models configured; pricing/capability test pending':'No enabled commercial model configured','admin-providers'),
    item('plans',s.activePlans>0?'staged':'missing','Commercial plans',s.activePlans>0?'Active plan offers configured; checkout disabled':'No active priced plan configured','admin-plans'),

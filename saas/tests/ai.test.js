@@ -133,3 +133,13 @@ test('Telegram negative numeric channel IDs are valid tenant-scoped IDs',async()
  const result=await f.gateway.generate({tenantId,channelId:fctx.channelId,jobId,profile:{...profile,...fctx},policy:{...policy,...fctx},sources:[{...source,...fctx}]});
  assert.equal(result.ok,true);
 });
+
+test('Sorani writer and editor reject wrong-language text or Arabic keyboard substitutions',async()=>{
+ const sorani={...profile,language:'ckb'};
+ for(const body of ['این متن فارسی است و در یک خبرنامه برای خوانندگان منتشر شده است.', 'كتێبێكی نوێ لە کتێبخانەی شاردا بەردەستە.']){
+  const f=fixture({behavior:async()=>response(body)});
+  assert.equal((await run(f.gateway,{profile:sorani})).ok,false);
+ }
+ const f=fixture({behavior:async()=>response('ئەمڕۆ کتێبخانەی شار بۆ خوێنەران کرایەوە.')});
+ assert.equal((await run(f.gateway,{profile:sorani})).ok,true);
+});
