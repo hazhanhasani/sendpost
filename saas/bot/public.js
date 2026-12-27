@@ -5,19 +5,20 @@ import {createCustomerMenu} from './customer.js';
 import {createProfileService} from '../profiles/service.js';
 import {createProfileRepository} from '../profiles/postgres.js';
 import {createReceiptRecovery,createReceiptInboxRepository} from '../billing/receipt-inbox.js';
+import {createBillingRepository} from '../billing/postgres.js';
 import {canAdmin} from '../admin/auth.js';
 
 const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const allowedUser=u=>u?.is_bot===false&&Number.isSafeInteger(u.id)&&u.id>0&&u.id<=4503599627370495;
 const throttle="local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n";
 const retry=()=>{throw Error('bot_processing_unavailable')};
-export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,repo,billing,refundService}){
+export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,repo,billing,refundService,starsRuntime}){
  const canReceive=async()=>!!await connection.current();
  const rate=async(name,max)=>{
   const n=await redis.eval(throttle,{keys:['saas:tg:'+name],arguments:[]});
   return Number.isSafeInteger(n)&&n<=max;
  };
- const recovery=cfg=>createReceiptRecovery(createReceiptInboxRepository(pool),{botId:cfg.botId,webhookSecret,billing,refundService,workerEnabled:true});
+ const recovery=cfg=>createReceiptRecovery(createReceiptInboxRepository(pool),{botId:cfg.botId,webhookSecret,billing:starsRuntime?.receiptBilling(cfg)??billing,refundService:starsRuntime?.receiptRefunds(cfg)??refundService,workerEnabled:true});
  async function handleUpdate(update,context={}){
   if(!same(context.webhookSecret,webhookSecret))retry();
   if(!Number.isSafeInteger(update?.update_id)||update.update_id<0)return {status:'ignored'};
@@ -30,8 +31,9 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
   const cb=update.callback_query,m=update.message,q=update.pre_checkout_query;
   if(q){
    if(!allowedUser(q.from)||typeof q.id!=='string')return {status:'ignored'};
-   await cfg.call('answerPreCheckoutQuery',{pre_checkout_query_id:q.id,ok:false,error_message:'Stars checkout is currently unavailable.'});
-   return {status:'rejected'};
+   const ok=!!await starsRuntime?.preCheckout(cfg,q);
+   await cfg.call('answerPreCheckoutQuery',{pre_checkout_query_id:q.id,ok,...(!ok?{error_message:'Stars checkout is currently unavailable or invalid.'}:{})});
+   return {status:ok?'approved':'rejected'};
   }
   const who=cb?.from??m?.from,chat=cb?.message?.chat??m?.chat;
   if(!allowedUser(who)||chat?.type!=='private'||chat.id!==who.id||cb&&(m||String(cb.message?.from?.id)!==cfg.botId||!cb.message.from.is_bot))return {status:'ignored'};
@@ -52,7 +54,8 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
    const existing=(await db.query(`SELECT u.disabled OR t.disabled OR m.role NOT IN ('customer','channel_manager') AS disabled
     FROM saas_users u JOIN saas_members m ON m.user_id=u.id JOIN saas_tenants t ON t.id=m.tenant_id WHERE u.id=$1 FOR SHARE OF u,t,m`,[user])).rows[0];
    if(existing?.disabled)return {status:'disabled'};
-   const store=createCustomerMenu(db);
+   const checkoutEnabled=!!await starsRuntime?.allowed(db,cfg);
+   const store=createCustomerMenu(db,{checkoutEnabled});
    if(existing&&accountWeb&&/^\/login(?:@post_airbot)?\s*$/i.test(m?.text??'')){
     if(!await rate('login:'+user,3))return {status:'limited'};
     if(!await store.claimUpdate(uid))return {status:'duplicate'};
@@ -64,7 +67,7 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
     update={...update,message:{...m,text:'/start'}};
    }else if(!start&&!existing&&!cb&&!/^\/(paysupport|terms)/.test(m?.text??'')&&!await store.getSession(user))return {status:'ignored'};
    const scoped={scoped:db,query:db.query.bind(db)};
-   let reply=null;
+   let reply=null,invoice=null;
    const telegram={async call(method,body){
     if(method==='answerCallbackQuery'){
      try{await cfg.call(method,body)}catch{/* An expired callback must not discard the action. */}
@@ -74,13 +77,15 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
      if(method==='getMe')return {id:Number(cfg.botId),username:cfg.username,is_bot:true};
      return cfg.call(method,body);
     }
+    if(method==='sendInvoice'&&checkoutEnabled&&String(body.chat_id)===user&&!invoice){invoice=body;return true;}
     if(!['sendMessage','editMessageText'].includes(method)||String(body.chat_id)!==user||reply)retry();
     reply={method,body:{...body,link_preview_options:{is_disabled:true}}};return true;
    }};
-   const bot=createStagingBot({store,pool:scoped,repo,billing,telegram,miniApp:connection.origin+'/subscription/miniapp/',
+   const bot=createStagingBot({store,pool:scoped,repo:checkoutEnabled?createBillingRepository(scoped):repo,billing:checkoutEnabled?starsRuntime.customer(db,cfg):billing,receiptRecovery:checkoutEnabled?recovery(cfg):undefined,checkoutEnabled,telegram,miniApp:connection.origin+'/subscription/miniapp/',
     profileService:createProfileService(createProfileRepository(scoped))});
    const result=await bot.handleUpdate(update,context);
    if(['conflict','render_error','busy'].includes(result.status))retry();
+   if(invoice)await starsRuntime.queue(db,cfg,invoice);
    if(reply){
     const revision=reply.body.reply_markup?(await store.getSession(user))?.revision:null;
     if(revision){
@@ -135,7 +140,7 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
  let flushing=false;
  async function drain(){
   if(flushing)return;flushing=true;
-  try{for(let n=0;n<10&&await deliver();n++){}}
+  try{for(let n=0;n<10&&await deliver();n++){};if(starsRuntime)await starsRuntime.deliver()}
   finally{flushing=false}
  }
  let checking=false;

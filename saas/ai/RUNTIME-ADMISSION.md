@@ -1,0 +1,19 @@
+# Commercial AI draft runtime (owner gated; off by default)
+
+The independent SaaS runtime can create reviewed text **drafts only**. It does not publish to Telegram, make new provider purchases, top up credits or reuse the editorial bot credential.
+
+## Owner setup
+
+1. Confirm written commercial-use permission from FreeModel for this managed subscription service; a personal paid quota or possession of an API key alone is not permission. Keep the actual authorization document outside this application; record only its nonsecret agreement/ticket reference and expiry.
+2. Configure a dedicated commercial API key in the owner MFA dashboard. Under Inspect provider catalog, explicitly read the official authenticated catalog. Sanitized metadata only is stored; no inference or model enablement happens. The observation expires after 24 hours or key rotation.
+3. Enable at least two distinct catalog-listed chat models, with writer/editor roles and positive configured prices at least as high as official input/output prices. A known context window is required. Model availability can change; there is no fabricated availability check.
+4. Open **AI draft admission**, enter the written permission reference/expiry (UTC) and **global daily/monthly USD spend ceilings**, and check both owner confirmations. A cap applies across all customers. The existing per-plan, tenant, channel, model and paid-term token/cost/concurrency limits still apply. Inference remains disabled until all checks pass.
+5. Existing customers need an active subscription with appropriate AI limits, an authorized actor, a verified unpaused channel, canonical profile and valid source consent (if applicable). A new draft request is bound to the activation revision. Writer and independent editor are distinct; output validation and source rechecks precede saving a draft.
+
+Current purchased channel ordering (creation time, then ID) is rechecked at draft preparation, gateway budgeting and key resolution. Retained later channels after plan downgrade cannot spend, even when verified. The exact writer/editor phase and selected model roles, pricing, priority and timeout fingerprint are committed to the immutable reservation ID; a changed role or configuration before dispatch is rejected. Legacy unbound reservations cannot resolve a commercial key.
+
+The provider key is decrypted only within the trusted single-use reserved-attempt resolver, after active entitlement, tenant/channel/actor/running draft, price/context, current admission and budget checks. An opaque global ledger records maximum admitted cost atomically under a provider lock before the key is released. These conservative bounds are not claimed to be the provider invoice; even a locally rejected/uncertain call after key release remains counted globally. Provider-side spending limits are recommended as independent protection against external price or tokenizer changes. No provider credential or private prompt appears in this ledger.
+
+Switching off admission, credential rotation/revocation, expired permission or catalog, maintenance, invalidated model pair or exhausted budget stops new paid calls. A previously authorized in-flight call may finish; it cannot bypass fresh draft validation. Reauthorization increments a revision, so old queued requests cannot wake into a different owner authorization. The owner can refresh the catalog without purchasing credit, or deactivate immediately from the admission page. Before a production migration/upgrade, pause paid runtime under the existing deploy safety procedure.
+
+Local tests use disposable PostgreSQL/PGlite fixtures and synthetic provider responses only. Actual provider inference or commercial agreement has not been validated; no model is auto-enabled or inferred to be usable just because the catalog lists it. Real authorization and owner admission remain explicit prerequisites.

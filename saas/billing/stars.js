@@ -10,7 +10,7 @@ export function createStarsAdapter({store,billing,receiptRecovery,enabled=false}
    const result=await billing.createTelegramInvoice({
     tenantId:u.tenantId,payerId:u.id,planVersionId:planId,channelId,requestId
    });
-   return result.invoice;
+   return result?.invoice??null;
   },
   async preCheckout(q){return enabled&&(await billing.preCheckout(q)).ok===true},
   async successfulPayment(receipt){

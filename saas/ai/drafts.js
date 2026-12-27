@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {createGateway} from './gateway.js';
-import {createPgGatewayStores,verifiedAILimits} from './postgres.js';
+import {createPgGatewayStores,verifiedAILimits,aiChannelWithinLimit} from './postgres.js';
 import {validateContentProfile} from '../profiles/policy.js';
 import {canonicalBudget,renderCanonicalDraft} from './content-profile.js';
 
@@ -35,7 +35,7 @@ async function entitlement(c,t,ch,actor,time){
  WHERE b.tenant_id=$1 AND NOT t.disabled AND NOT u.disabled AND m.role IN ('customer','channel_manager') AND ch.verified AND NOT ch.paused
  AND b.revoked_at IS NULL AND b.starts_at <= $4::timestamptz AND b.ends_at > $4::timestamptz
  AND EXISTS(SELECT 1 FROM saas_feature_flags WHERE name='ai_inference' AND enabled)
- ORDER BY b.starts_at DESC,b.id DESC LIMIT 1`,[t,ch,actor,time]);return r??null;
+ ORDER BY b.starts_at DESC,b.id DESC LIMIT 1 FOR SHARE OF b,ch,t,m,u`,[t,ch,actor,time]);return r&&await aiChannelWithinLimit(c,t,ch,r.limits,true)?r:null;
 }
 /** Only immutable server plan snapshot controls AI limits. Profile is a whitelist of editable content settings. */
 export function draftProfilePolicy({tenantId,channelId,profile,limits,requireCanonical=false,profileRevision=0}={}){
@@ -176,12 +176,14 @@ function checkedResult(result,job,versions){
  * Application must bind authenticated tenant/actor; run and due are worker-only.
  * No live transport is constructed here, and disabled is the default.
  */
-export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transport,transportFactory,masterKey,requireCanonical=false,maxPending=5,staleMs=900000}={}){
+export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transport,transportFactory,masterKey,admission,requireCanonical=false,maxPending=5,staleMs=900000}={}){
+ if(admission!==undefined&&typeof admission!=='function')throw Error('invalid_draft_admission');
  if(!int(maxPending,1,100)||!int(staleMs,540000,86400000))throw new Error('invalid_draft_config');
  const tx=(t,fn)=>tenantTx(pool,t,fn);
  const lockTenant=(c,t)=>c.query('SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[t]);
  const requestRow=(c,t,id,locked=false)=>one(c,`SELECT * FROM saas_ai_draft_requests WHERE tenant_id=$1 AND id=$2${locked?' FOR UPDATE':''}`,[t,id]);
  async function context(c,t,j,time){
+  if(admission){const a=await admission(c);if(!a.authorized||j.runtime_revision!==a.revision)return null;}
   if(j.prompt_revision!==revision||snapshotDigest(j.profile_snapshot,j.policy_snapshot,j.sources_snapshot,j.plan_hash,j.subscription_id)!==j.snapshot_hash)return null;
   const e=await entitlement(c,t,j.channel_id,j.actor_id,time);
   // A changed subscription or immutable purchased-plan snapshot cancels this prepared request.
@@ -227,10 +229,13 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
     if(!await member(c,t,actorId))return fail('permission_denied');
     const old=await requestRow(c,t,requestId,true);
     if(old)return old.actor_id===actorId&&old.input_hash===inputHash?response(old,true):fail('request_conflict');
+    const admitted=admission?await admission(c):null;
+    if(admission&&!admitted?.enabled)return fail('ai_disabled');
     const e=await entitlement(c,t,ch,actorId,iso(now()));
     if(!e)return fail('ai_or_entitlement_unavailable');
     const config=draftProfilePolicy({tenantId:t,channelId:ch,profile:e.profile,limits:e.limits,requireCanonical,profileRevision:e.profile_revision});
     if(!config)return fail('invalid_plan_or_profile');
+    if(admission){const modelList=admitted.eligibleModels.filter(m=>config.policy.allowedModelIds.includes(m.id));if(!modelList.some(m=>m.roles.includes('writer')&&modelList.some(n=>n.id!==m.id&&n.roles.includes('editor'))))return fail('ai_model_pair_unavailable');}
     const approvedPrompt=await resolveActivePrompt(c,config.profile);
     // The existing gateway accepts at most 1,000 characters of style guidance. Do not silently truncate an active version.
     if(approvedPrompt){if(!nonempty(approvedPrompt.text,1000))return fail('prompt_exceeds_gateway_bound');
@@ -244,9 +249,9 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
     if(config.profile.profileSchema==='canonical-v1'){const boundedProfile=canonicalBudget(config.profile,sources.filter(s=>s.required).map(cite));if(!boundedProfile)return fail('profile_format_exceeds_limit');config.profile=boundedProfile;}
     const planHash=hash(e.limits),snapshotHash=snapshotDigest(config.profile,config.policy,sources,planHash,e.sub_id);
     const job=hash(['sendpost-ai-draft-request-v1',t,ch,requestId]),time=iso(now());
-    const row=await one(c,`INSERT INTO saas_ai_draft_requests(tenant_id,channel_id,actor_id,id,job_id,subscription_id,input_hash,plan_hash,profile_snapshot,policy_snapshot,sources_snapshot,snapshot_hash,prompt_revision,created_at,updated_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14) RETURNING *`,
-      [t,ch,actorId,requestId,job,e.sub_id,inputHash,planHash,JSON.stringify(config.profile),JSON.stringify(config.policy),JSON.stringify(sources),snapshotHash,revision,time]);
+    const row=await one(c,`INSERT INTO saas_ai_draft_requests(tenant_id,channel_id,actor_id,id,job_id,subscription_id,input_hash,plan_hash,profile_snapshot,policy_snapshot,sources_snapshot,snapshot_hash,prompt_revision,created_at,updated_at${admission?',runtime_revision':''})
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14${admission?',$15':''}) RETURNING *`,
+      [t,ch,actorId,requestId,job,e.sub_id,inputHash,planHash,JSON.stringify(config.profile),JSON.stringify(config.policy),JSON.stringify(sources),snapshotHash,revision,time,...(admission?[admitted.revision]:[])]);
     return response(row);
    })
   },
@@ -256,11 +261,11 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
   },
   async due(tenantId,limit=20){
    if(!enabled||!safeId(tenantId)||!int(limit,1,100))return [];
-   return tx(tenantId,async c=>(await c.query("SELECT id FROM saas_ai_draft_requests WHERE tenant_id=$1 AND status='pending' ORDER BY created_at,id LIMIT $2",[tenantId,limit])).rows.map(r=>r.id))
+   return tx(tenantId,async c=>admission&&!(await admission(c)).enabled?[]:(await c.query("SELECT id FROM saas_ai_draft_requests WHERE tenant_id=$1 AND status='pending' ORDER BY created_at,id LIMIT $2",[tenantId,limit])).rows.map(r=>r.id))
   },
   async duePage(tenantId,{after=null,limit=20}={}){
    if(!enabled||!safeId(tenantId)||!int(limit,1,100)||after!==null&&(!safeId(after?.id)||typeof after.createdAt!=='string'||!Number.isFinite(Date.parse(after.createdAt))))return [];
-   return tx(tenantId,async c=> (await c.query(`SELECT id,created_at FROM saas_ai_draft_requests WHERE tenant_id=$1 AND status='pending'
+   return tx(tenantId,async c=> admission&&!(await admission(c)).enabled?[]:(await c.query(`SELECT id,created_at FROM saas_ai_draft_requests WHERE tenant_id=$1 AND status='pending'
     AND ($2::timestamptz IS NULL OR created_at>$2 OR (created_at=$2 AND id>$3)) ORDER BY created_at,id LIMIT $4`,[tenantId,after?.createdAt??null,after?.id??null,limit])).rows.map(r=>({id:r.id,createdAt:iso(new Date(r.created_at).getTime())})));
   },
   async run(t,id){
@@ -291,7 +296,14 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
     }};
     const sources=versions.map(v=>({tenantId:t,channelId:job.channel_id,id:v.id,authorized:true,kind:v.kind,title:Array.from(v.title).slice(0,200).join('').slice(0,200),text:v.body,
       attributionRequired:v.attribution_required,...(v.url?{url:v.url}:{})}));
-    const result=await createGateway({...stores,transport:guarded,now}).generate({tenantId:t,channelId:job.channel_id,jobId:job.job_id,profile:job.profile_snapshot,policy:job.policy_snapshot,sources});
+    // The global catalog may include disabled/unpriced/provider-ineligible models.
+    // Commercial routing sees only the currently admitted writer/editor candidates.
+    const catalog=admission?{async list(args){
+     const rows=await stores.catalog.list(args),gate=await tx(t,c=>admission(c));
+     if(!gate.enabled||gate.revision!==job.runtime_revision)return [];
+     const eligible=new Set(gate.eligibleModels.map(m=>m.id));return rows.filter(m=>eligible.has(m.id)&&m.providerId==='freemodel');
+    }}:stores.catalog;
+    const result=await createGateway({...stores,catalog,transport:guarded,now}).generate({tenantId:t,channelId:job.channel_id,jobId:job.job_id,profile:job.profile_snapshot,policy:job.policy_snapshot,sources});
     return await tx(t,async c=>{
      await lockTenant(c,t);const j=await requestRow(c,t,id,true);if(j?.status!=='running')return fail('request_state_changed');
      if(result.ok!==true){

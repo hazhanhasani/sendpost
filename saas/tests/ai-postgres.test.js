@@ -7,7 +7,7 @@ test('AI quota adapter PostgreSQL schema, scope, reserves and conservative settl
  const {PGlite}=await import(modulePath);const db=new PGlite();
  const runtime={async connect(){return {async query(sql,params=[]){const r=await db.query(sql,params);return {...r,rowCount:r.affectedRows??r.rows.length}},release(){}}}};
  const scopes={dailyTokens:1000,monthlyTokens:2000,dailyMicrousd:100,monthlyMicrousd:200,concurrency:1};
- const limits={ai:{allowedModelIds:['writer'],tenant:scopes,channel:scopes,model:scopes}};
+ const limits={channels:1,posts:3,postTypes:['text'],ai:{allowedModelIds:['writer'],tenant:scopes,channel:scopes,model:scopes}};
  const start='2026-12-01T00:00:00Z',end='2027-01-01T00:00:00Z';
  try{
   for(const p of ['../migrations/0001-core.sql','../billing/001_billing.sql','../ai/migrations/0001-ai.sql'])

@@ -1,7 +1,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {getView,api,canMutate,mutationPayload,submitMutation,normalizeScheduleConfigs,normalizeSchedulePreview,schedulePreviewEndpoint,plannerBounds,fetchSchedulePreview} from '../web/dashboard.js';
+import {getView,api,canMutate,mutationPayload,submitMutation,normalizeScheduleConfigs,normalizeSchedulePreview,schedulePreviewEndpoint,plannerBounds,fetchSchedulePreview,normalizePlanningRuntime} from '../web/dashboard.js';
 const auth=role=>({user:{role},csrfToken:'fixture-csrf'});
 const config={channelId:'-100111',cadence:3,jitterMinutes:0,enabled:false,expectedRevision:0,quotaTimezone:'Asia/Tehran'};
 const day='2026-12-28',slot={id:'a'.repeat(64),channelId:'-100111',localDay:day,wallTime:'10:00',scheduledAt:day+'T06:30:00.000Z',timezone:'Asia/Tehran',revision:1,quietStart:'00:00',quietEnd:'09:00'};
@@ -33,4 +33,11 @@ test('preview never invents slots or quota; bad/over-cap/missing proposals fail 
  assert.equal(normalizeSchedulePreview({ok:false,code:'schedule_not_configured'}).confirmed,false);
  assert.equal(normalizeSchedulePreview({...preview,slots:[]}).slots.length,0);
  const row=normalizeScheduleConfigs({items:[{channelId:'-100111',verified:true,configured:false,revision:0,enabled:false,cadence:null,jitterMinutes:null,quotaTimezone:null,secret:'never-show'}],planningEnabled:false}).items[0];assert.equal(row.revision,0);assert.equal(row.cadence,null);assert.equal(JSON.stringify(row).includes('never-show'),false);
+});
+test('owner-only runtime view reports proposals, rejects fabricated state, and exposes persisted history honestly',()=>{
+ assert.ok(getView('super_admin','admin-schedule-runtime'));for(const role of ['administrator','customer','channel_manager','finance_manager'])assert.equal(getView(role,'admin-schedule-runtime'),undefined);
+ const row={ok:true,proposalOnly:true,enabled:true,runtimeConfigured:true,flagEnabled:true,maintenance:false,revision:1,lastBatchAt:'2026-12-27T00:00:00.000Z'};
+ assert.equal(normalizePlanningRuntime(row).enabled,true);assert.equal(normalizePlanningRuntime({...row,maintenance:true}),null);assert.equal(normalizePlanningRuntime({...row,proposalOnly:false}),null);
+ assert.equal(normalizeScheduleConfigs({items:[],planningEnabled:true}).planningEnabled,true);
+ assert.deepEqual(normalizeSchedulePreview({...preview,persistedPlan:{matchesPreview:false,plannedCount:3,createdAt:row.lastBatchAt}}).persistedPlan,{matchesPreview:false,plannedCount:3,createdAt:row.lastBatchAt});
 });

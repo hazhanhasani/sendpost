@@ -1,4 +1,5 @@
 import {createNotificationService,createNotificationRepository} from './notifications/service.js';
+import {createScheduleSubsystem} from './scheduling/service.js';
 import {createWorkerHeartbeat} from './monitoring/index.js';
 import {createSourceRefreshSubsystem} from './sources/refresh.js';
 import {createCommercialDraftSubsystem} from './ai/draft-worker.js';
@@ -8,23 +9,36 @@ import {writeFile,rename} from 'node:fs/promises';
 import {createQueueRepository} from './queue/postgres.js';
 import {createQueueRunner} from './queue/runner.js';
 import {createPublisher} from './core/publisher.js';
+import {createBotConfiguration,createBotConfigurationRepository} from './bot/configuration.js';
+import {createConnection} from './bot/connection.js';
+import {createManualPublicationAdmission} from './queue/publication-admission.js';
+import {createPublicationTelegram} from './queue/telegram-publication.js';
 const env=process.env;
-if(env.SAAS_PUBLISH_ENABLED==='true'||env.SAAS_AI_ENABLED==='true'||env.SAAS_SOURCE_REFRESH_ENABLED==='true'||env.SAAS_MEDIA_ENABLED==='true'||env.SAAS_MEDIA_UPLOAD_ENABLED==='true'||env.SAAS_MEDIA_DOWNLOAD_ENABLED==='true'||env.SAAS_BLUEPAL_ENABLED==='true')throw Error('live_processing_not_certified');
+if(env.SAAS_PUBLISH_ENABLED==='true'||env.SAAS_AI_ENABLED==='true'||env.SAAS_SOURCE_REFRESH_ENABLED==='true'||env.SAAS_SCHEDULE_PLANNING_ENABLED==='true'||env.SAAS_MEDIA_ENABLED==='true'||env.SAAS_MEDIA_UPLOAD_ENABLED==='true'||env.SAAS_MEDIA_DOWNLOAD_ENABLED==='true'||env.SAAS_BLUEPAL_ENABLED==='true')throw Error('live_processing_not_certified');
 const pool=new Pool({connectionString:env.DATABASE_URL,max:2,connectionTimeoutMillis:4000});
 const redis=createClient({url:env.REDIS_URL,socket:{connectTimeout:4000}});redis.on('error',()=>console.error('worker_redis_error'));pool.on('error',()=>console.error('worker_database_error'));
 await redis.connect();
-const queue=createQueueRepository(pool);
-const publisher=createPublisher({enabled:false,repo:queue,telegram:null});
-const runner=createQueueRunner({enabled:false,repo:queue,publisher,tenantPage:async(after,limit)=>(await pool.query("SELECT id FROM saas_tenants WHERE ($1::text IS NULL OR id>$1) ORDER BY id LIMIT $2",[after,limit])).rows.map(x=>x.id),onError:code=>console.error(code)});
-const drafts=createCommercialDraftSubsystem(pool,{enabled:false,onError:code=>console.error(code)});
+const publicationMaster=/^[a-f0-9]{64}$/.test(env.SAAS_MASTER_KEY||'')?Buffer.from(env.SAAS_MASTER_KEY,'hex'):null;
+const publicationConfiguration=publicationMaster&&env.SAAS_LEGACY_BOT_ID?createBotConfiguration(createBotConfigurationRepository(pool),{masterKey:publicationMaster,legacyBotId:env.SAAS_LEGACY_BOT_ID}):null;
+const publicationConnection=publicationConfiguration&&env.CUSTOMER_WEBHOOK_SECRET&&env.SAAS_PUBLIC_ORIGIN?createConnection({pool,configuration:publicationConfiguration,masterKey:publicationMaster,legacyBotId:env.SAAS_LEGACY_BOT_ID,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,origin:env.SAAS_PUBLIC_ORIGIN}):null;
+const publicationAdmission=createManualPublicationAdmission({pool,connection:publicationConnection});
+const queue=createQueueRepository(pool,{manualPublication:publicationAdmission});
+const telegram=publicationConnection?createPublicationTelegram({connection:publicationConnection,admission:publicationAdmission,legacyBotId:env.SAAS_LEGACY_BOT_ID}):null;
+const publisher=createPublisher({enabled:!!telegram,repo:queue,telegram});
+const runner=createQueueRunner({enabled:!!telegram,canRun:async()=>!!await publicationAdmission.current(),tenantBatch:1,jobBatch:1,repo:queue,publisher,tenantPage:async(after,limit)=>(await pool.query("SELECT id FROM saas_tenants WHERE ($1::text IS NULL OR id>$1) ORDER BY id LIMIT $2",[after,limit])).rows.map(x=>x.id),onError:code=>console.error(code)});
+const draftMaster=/^[a-f0-9]{64}$/.test(env.SAAS_MASTER_KEY||'')?Buffer.from(env.SAAS_MASTER_KEY,'hex'):null;
+const drafts=createCommercialDraftSubsystem(pool,{enabled:!!draftMaster,masterKey:draftMaster??undefined,fetcher:fetch,onError:code=>console.error(code)});
 const heartbeat=createWorkerHeartbeat(redis);
-const sources=createSourceRefreshSubsystem(pool,{networkEnabled:false,onError:code=>console.error(code)});
+const sources=createSourceRefreshSubsystem(pool,{networkEnabled:true,certifiedOnly:true,onError:code=>console.error(code)});
 const notifications=createNotificationService(createNotificationRepository(pool),{sweepEnabled:true});
+const calendar=createScheduleSubsystem(pool,{planningEnabled:true});
 let done=false,draftTick=null,sourceTick=null,noticeTick=null;const draftTimer=setInterval(()=>{if(!done&&!draftTick)draftTick=drafts.worker.tick().catch(()=>console.error('draft_reconcile_failed')).finally(()=>{draftTick=null})},15000).unref();
 const sourceTimer=setInterval(()=>{if(!done&&!sourceTick)sourceTick=sources.worker.tick().catch(()=>console.error('source_reconcile_failed')).finally(()=>{sourceTick=null})},30000).unref();
 const noticeTimer=setInterval(()=>{if(!done&&!noticeTick)noticeTick=notifications.tick().then(r=>{if(r.failed)console.error('notification_sweep_partial_failure')}).catch(()=>console.error('notification_sweep_failed')).finally(()=>{noticeTick=null})},60000).unref();
+let calendarTick=null;const calendarTimer=setInterval(()=>{if(!done&&!calendarTick)calendarTick=calendar.worker.tick().then(r=>{if(r.failed)console.error('schedule_planning_partial_failure')}).catch(()=>console.error('schedule_planning_failed')).finally(()=>{calendarTick=null})},60000).unref();
+let publicationTick=null;const publicationTimer=setInterval(()=>{if(!done&&!publicationTick)publicationTick=runner.tick().catch(()=>console.error('publication_tick_failed')).finally(()=>{publicationTick=null})},10000).unref();
 const hb=env.SAAS_WORKER_HEARTBEAT||'/tmp/worker-heartbeat';
-async function pulse(){await pool.query('SELECT 1 FROM saas_migrations LIMIT 1');await redis.ping();await runner.tick();await writeFile(hb+'.tmp',String(Date.now()),{mode:0o600});await rename(hb+'.tmp',hb);await heartbeat.beat()}
-async function stop(){if(done)return;done=true;clearInterval(draftTimer);clearInterval(sourceTimer);clearInterval(noticeTimer);await Promise.allSettled([draftTick,sourceTick,noticeTick].filter(Boolean));await Promise.allSettled([pool.end(),redis.quit()])}
+async function pulse(){await pool.query('SELECT 1 FROM saas_migrations LIMIT 1');await redis.ping();await writeFile(hb+'.tmp',String(Date.now()),{mode:0o600});await rename(hb+'.tmp',hb);await heartbeat.beat()}
+async function stop(){if(done)return;done=true;clearInterval(publicationTimer);clearInterval(draftTimer);clearInterval(sourceTimer);clearInterval(noticeTimer);clearInterval(calendarTimer);await Promise.allSettled([publicationTick,draftTick,sourceTick,noticeTick,calendarTick].filter(Boolean));await Promise.allSettled([pool.end(),redis.quit()])}
 process.once('SIGTERM',stop);process.once('SIGINT',stop);
 while(!done){try{await pulse()}catch{console.error('worker_readiness_failed')}await new Promise(r=>setTimeout(r,10000))}

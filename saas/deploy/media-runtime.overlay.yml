@@ -1,0 +1,16 @@
+# Explicit owner-approved media deployment only. Never include in ordinary upgrades.
+# Combine with reviewed media-staging.overlay.yml for protected encrypted storage,
+# and a separately verified sidecar using compose.sidecar-staging.yml.
+services:
+  api:
+    group_add: ["57051"]
+    volumes:
+      - media_socket:/run/sendpost-media:ro
+      - media_secret:/run/sendpost-media-auth:ro
+volumes:
+  media_socket:
+    external: true
+    name: ${SENDPOST_MEDIA_SOCKET_VOLUME:?socket-only external volume required}
+  media_secret:
+    external: true
+    name: ${SENDPOST_MEDIA_SECRET_VOLUME:?secret-only external volume required}

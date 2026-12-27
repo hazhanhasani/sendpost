@@ -1,6 +1,8 @@
 import {createCipheriv,createDecipheriv,hkdfSync,randomBytes,createHash} from 'node:crypto';
 import {canAdmin} from '../admin/auth.js';
-import {verifiedAILimits} from './postgres.js';
+import {verifiedAILimits,aiChannelWithinLimit} from './postgres.js';
+import {boundAttemptId,modelFingerprint,validPhase} from './attempt-policy.js';
+import {readAIRuntime,disableAIRuntimeForRotation,claimAIRuntimeSpend} from './runtime-admission.js';
 
 const domain='sendpost-saas:commercial-ai-credential:v1';
 const providerAllowed=x=>x==='freemodel'; // Only the compiled fixed-endpoint commercial transport is supported.
@@ -107,6 +109,7 @@ export function createCommercialCredentialAdmin(pool,{masterKey,now=()=>Date.now
     finally{secret=null}
     await tx(pool,async c=>{await requireOwner(c,principal);await lockProvider(c,providerId);
      const row=await one(c,'SELECT revision,state FROM saas_commercial_ai_credentials WHERE provider_id=$1 FOR SHARE',[providerId]);if(row?.revision!==expectedRevision||row.state!=='configured')deny('revision_conflict');
+     await c.query("INSERT INTO saas_commercial_ai_catalog(provider_id,credential_revision,observed_at,models) VALUES($1,$2,$3,$4::jsonb) ON CONFLICT(provider_id) DO UPDATE SET credential_revision=excluded.credential_revision,observed_at=excluded.observed_at,models=excluded.models",[providerId,expectedRevision,iso(now()),JSON.stringify(models)]);
      await c.query("INSERT INTO saas_audit(actor_id,action,target_id) VALUES($1,'admin.ai_catalog.inspect',$2)",[principal.id,providerId])
     });
     return {providerId,revision:expectedRevision,observedAt:iso(now()),catalogVerified:true,inferenceVerified:false,models};
@@ -137,6 +140,7 @@ export function createCommercialCredentialAdmin(pool,{masterKey,now=()=>Date.now
      if(!row)deny('revision_conflict');
      await c.query(`INSERT INTO saas_commercial_ai_credential_audit(provider_id,actor_id,action,revision,created_at)
       VALUES($1,$2,$3,$4,$5)`,[providerId,principal.id,previous?'rotated':'configured',rev,at]);
+     await disableAIRuntimeForRotation(c);
      return metadata(providerId,row);
     });
    }catch(e){throw sanitize(e)}
@@ -157,6 +161,7 @@ export function createCommercialCredentialAdmin(pool,{masterKey,now=()=>Date.now
      if(!row)deny('revision_conflict');
      await c.query(`INSERT INTO saas_commercial_ai_credential_audit(provider_id,actor_id,action,revision,created_at)
       VALUES($1,$2,'revoked',$3,$4)`,[providerId,principal.id,rev,at]);
+     await disableAIRuntimeForRotation(c);
      return metadata(providerId,row);
     })
    }catch(e){throw sanitize(e)}
@@ -193,17 +198,17 @@ export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabl
  return {async resolveKey(arg){
   // This capability must be injected into the trusted gateway transport, never an HTTP endpoint.
   if(!enabled||arg?.tenantId!==tenantId||!safeChannel(arg.channelId)||![arg.jobId,arg.reservationId,arg.modelId].every(safeId)||
-   !providerAllowed(arg.providerId)||!integer(arg.inputTokenBound,1,10000000)||!integer(arg.maxOutputTokens,16,4096))return null;
+   !providerAllowed(arg.providerId)||!validPhase(arg.phase)||boundAttemptId(tenantId,arg.channelId,arg.jobId,arg.phase,arg.modelId,arg.modelConfig)!==arg.reservationId||!integer(arg.inputTokenBound,1,10000000)||!integer(arg.maxOutputTokens,16,4096))return null;
   try{return await tx(pool,async c=>{
-   await lockTenant(c,tenantId);
+   await lockTenant(c,tenantId);await lockProvider(c,arg.providerId);
    const t=now();if(!timeValid(t))return null;const time=iso(t);
    if(!await one(c,"SELECT name FROM saas_feature_flags WHERE name='ai_inference' AND enabled FOR SHARE"))return null;
    const active=await one(c,`SELECT id,limits FROM billing_subscriptions WHERE tenant_id=$1 AND revoked_at IS NULL
     AND starts_at<=$2::timestamptz AND ends_at>$2::timestamptz ORDER BY starts_at DESC,id DESC LIMIT 1 FOR SHARE`,[tenantId,time]);
    const limits=verifiedAILimits(active?.limits);
-   if(!limits||!limits.allowedModelIds.includes(arg.modelId)||!integer(limits.maxOutputTokens,16,4096)||arg.maxOutputTokens>limits.maxOutputTokens)return null;
+   if(!limits||!await aiChannelWithinLimit(c,tenantId,arg.channelId,active.limits,true)||!limits.allowedModelIds.includes(arg.modelId)||!integer(limits.maxOutputTokens,16,4096)||arg.maxOutputTokens>limits.maxOutputTokens)return null;
    const r=await one(c,`SELECT res.max_tokens,res.max_microusd,res.created_at,m.input_microusd_per_million_tokens AS iprice,
-    m.output_microusd_per_million_tokens AS oprice,d.plan_hash,d.policy_snapshot
+    m.output_microusd_per_million_tokens AS oprice,m.id,m.provider_id,m.enabled,m.roles,m.priority,m.timeout_ms,d.plan_hash,d.policy_snapshot,d.runtime_revision
     FROM saas_ai_reservations res
     JOIN saas_ai_claims claim ON claim.tenant_id=res.tenant_id AND claim.channel_id=res.channel_id AND claim.job_id=res.job_id
     JOIN saas_ai_models m ON m.id=res.model_id AND m.provider_id=res.provider_id
@@ -216,7 +221,7 @@ export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabl
       AND NOT u.disabled AND member.role IN ('customer','channel_manager')
       AND EXISTS(SELECT 1 FROM saas_feature_flags WHERE name='ai_inference' AND enabled) FOR SHARE OF res,m,d,t,ch,member,u`,
     [tenantId,arg.channelId,arg.jobId,arg.reservationId,arg.modelId,arg.providerId,time,iso(t-maxReservationAgeMs),active.id]);
-   if(!r||utcWindows(new Date(r.created_at).getTime())[0]!==utcWindows(t)[0]||hash(active.limits)!==r.plan_hash||!Array.isArray(r.policy_snapshot?.allowedModelIds)||!r.policy_snapshot.allowedModelIds.includes(arg.modelId)||
+   if(!r||!r.roles.includes(arg.phase)||modelFingerprint(r)!==arg.modelConfig||utcWindows(new Date(r.created_at).getTime())[0]!==utcWindows(t)[0]||hash(active.limits)!==r.plan_hash||!Array.isArray(r.policy_snapshot?.allowedModelIds)||!r.policy_snapshot.allowedModelIds.includes(arg.modelId)||
     r.policy_snapshot.maxOutputTokens!==arg.maxOutputTokens)return null;
    const inputPrice=Number(r.iprice),outputPrice=Number(r.oprice);
    // A commercial key is not a way to send unpriced work. Positive, current prices and actual input/output bounds must fit the reservation.
@@ -224,16 +229,18 @@ export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabl
     BigInt(r.max_tokens)!==BigInt(arg.inputTokenBound)+BigInt(arg.maxOutputTokens)||
     BigInt(r.max_microusd)<cost(arg.inputTokenBound,inputPrice)+cost(arg.maxOutputTokens,outputPrice))return null;
    if(!await quotaStillFits(c,tenantId,arg.channelId,arg.modelId,t,limits))return null;
-   await lockProvider(c,arg.providerId);
+   const admission=await readAIRuntime(c,t),model=admission.eligibleModels.find(x=>x.id===arg.modelId);
+   if(!admission.enabled||r.runtime_revision!==admission.revision||!model||arg.inputTokenBound+arg.maxOutputTokens>model.contextWindow)return null;
    const credential=await one(c,`SELECT ${metadataColumns},encrypted_key FROM saas_commercial_ai_credentials
      WHERE provider_id=$1 AND state='configured' FOR SHARE`,[arg.providerId]);
    if(!credential)return null;
    // Validate authenticated ciphertext; no raw provider errors escape.
    const secret=open(key,credential);
+   if(!await claimAIRuntimeSpend(c,{state:admission,tenantId,reservationId:arg.reservationId,amount:r.max_microusd,when:t}))return null;
    const used=await one(c,`INSERT INTO saas_commercial_ai_credential_uses(tenant_id,reservation_id,provider_id,credential_revision,resolved_at)
      VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING reservation_id`,
      [tenantId,arg.reservationId,arg.providerId,credential.revision,time]);
-   return used?secret:null;
+   if(!used)deny('credential_use_duplicate');return secret;
   },tenantId)}catch{return null}
  }};
 }

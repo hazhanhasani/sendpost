@@ -1,4 +1,5 @@
 import {decryptProviderKey,encryptProviderKey} from './gateway.js';
+import {boundAttemptId,modelFingerprint,validPhase} from './attempt-policy.js';
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const safeChannel=x=>typeof x==='string'&&/^-?[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const int=(x,min=0)=>Number.isSafeInteger(x)&&x>=min;
@@ -15,6 +16,15 @@ async function tenantTx(pool,tenantId,fn){
  try{await c.query('BEGIN');await c.query("SELECT set_config('app.tenant_id',$1,true)",[tenantId]);const r=await fn(c);await c.query('COMMIT');return r}
  catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}
 }
+/** Same purchased-channel ordering as activeChannels: even paused/unverified
+ * earlier records occupy slots. Never let a verified later record jump the cap. */
+export async function aiEntitledChannels(c,tenantId,limits,lock=false){
+ if(!int(limits?.channels,1)||!Array.isArray(limits.postTypes)||!limits.postTypes.includes('text'))return [];
+ return (await c.query('SELECT id,verified,paused FROM saas_channels WHERE tenant_id=$1 ORDER BY created_at,id LIMIT $2'+(lock?' FOR SHARE':''),[tenantId,limits.channels])).rows;
+}
+export async function aiChannelWithinLimit(c,tenantId,channelId,limits,lock=false){
+ return (await aiEntitledChannels(c,tenantId,limits,lock)).some(x=>x.id===channelId&&x.verified===true&&!x.paused);
+}
 async function entitlement(c,tenantId,channelId,time){
  const r=await c.query(`SELECT b.limits,b.starts_at FROM billing_subscriptions b JOIN saas_tenants t ON t.id=b.tenant_id
   JOIN saas_channels ch ON ch.tenant_id=t.id AND ch.id=$2
@@ -22,7 +32,8 @@ async function entitlement(c,tenantId,channelId,time){
     AND b.revoked_at IS NULL AND b.starts_at <= $3::timestamptz AND b.ends_at > $3::timestamptz
     AND EXISTS(SELECT 1 FROM saas_feature_flags WHERE name='ai_inference' AND enabled)
   ORDER BY b.starts_at DESC,b.id DESC LIMIT 1 FOR SHARE OF b,ch,t`,[tenantId,channelId,time]);
- const limits=verifiedAILimits(r.rows[0]?.limits);
+ const plan=r.rows[0]?.limits,limits=verifiedAILimits(plan);
+ if(!limits||!await aiChannelWithinLimit(c,tenantId,channelId,plan,true))return null;
  return limits?{...limits,startsAt:r.rows[0].starts_at}:null;
 }
 const utcWindows=t=>{
@@ -100,7 +111,14 @@ export function createPgGatewayStores(pool,tenantId,{now=()=>Date.now(),masterKe
      await lock(c,tenantId);
      const t=now(),time=new Date(t).toISOString(),a=await entitlement(c,tenantId,arg.channelId,time);
      if(!a||!a.allowedModelIds.includes(arg.modelId))return {granted:false};
-     if(!(await c.query('SELECT 1 FROM saas_ai_models WHERE id=$1 AND provider_id=$2 AND enabled',[arg.modelId,arg.providerId])).rows.length)return {granted:false};
+     const current=(await c.query('SELECT id,provider_id,enabled,roles,priority,input_microusd_per_million_tokens,output_microusd_per_million_tokens,timeout_ms FROM saas_ai_models WHERE id=$1 AND provider_id=$2 AND enabled FOR SHARE',[arg.modelId,arg.providerId])).rows[0];
+     if(!current)return {granted:false};
+     if(arg.phase!==undefined||arg.modelConfig!==undefined){
+      if(!validPhase(arg.phase)||!current.roles.includes(arg.phase)||modelFingerprint(current)!==arg.modelConfig||
+      boundAttemptId(tenantId,arg.channelId,arg.jobId,arg.phase,arg.modelId,arg.modelConfig)!==arg.attemptId)return {granted:false};
+     }else if(/^[0-9a-f]{64}$/.test(arg.attemptId))return {granted:false}; // Bound IDs require explicit phase and model fingerprint.
+     // Legacy isolated stores may reserve without a phase; commercial key resolution always rejects such IDs.
+
      if(!(await c.query('SELECT 1 FROM saas_ai_claims WHERE tenant_id=$1 AND channel_id=$2 AND job_id=$3',[tenantId,arg.channelId,arg.jobId])).rows.length)return {granted:false};
      const {day,month}=utcWindows(t);
      // A monthly counter can reset in the middle of a paid term. Keep the same ceiling

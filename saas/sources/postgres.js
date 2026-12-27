@@ -1,4 +1,5 @@
 import {normalizeSourceUrl} from './transport.js';
+import {sourceRuntimeRevision,admitSourceFetch} from './runtime.js';
 
 const networkKinds=new Set(['rss','website','api']),directKinds=new Set(['telegram','file','custom']);
 const maxRowsPerSource=500,minFetchIntervalMs=300000;
@@ -33,6 +34,7 @@ async function approvalRow(c,input,locked=true){
 // Existing manual internal service semantics remain unchanged.
 async function refreshAuthorized(c,input,row){
  if(input.expectedRevision!==undefined&&row.revision!==input.expectedRevision)return false;
+ if(input.runtimeRevision!==undefined&&(!input.scheduled||!['rss','website'].includes(row.kind)||!['license_verified','owner_provided','permission_granted'].includes(row.rights)||row.uri.includes('?')||!await sourceRuntimeRevision(c,input.time,input.runtimeRevision)))return false;
  if(!input.scheduled&&!input.requireSubscription)return true;
  if(input.scheduled&&!await one(c,"SELECT name FROM saas_feature_flags WHERE name='source_refresh' AND enabled FOR SHARE"))return false;
  return !!await one(c,"SELECT id FROM billing_subscriptions WHERE tenant_id=$1 AND starts_at<=$2 AND ends_at>$2 AND revoked_at IS NULL ORDER BY ends_at DESC LIMIT 1 FOR SHARE",[input.tenantId,new Date(input.time)]);
@@ -106,6 +108,7 @@ export function createSourceRepository(pool){
    if(directKinds.has(row.kind))return row;
    if(networkKinds.has(row.kind)){
     if(row.lastFetchAt&&Date.parse(row.lastFetchAt)>input.time-minFetchIntervalMs)return {...row,cooldown:true};
+    if(input.runtimeRevision!==undefined&&!await admitSourceFetch(c,input.runtimeRevision))return null;
     await c.query('UPDATE saas_source_permissions SET last_fetch_at=$4 WHERE tenant_id=$1 AND channel_id=$2 AND source_id=$3',[input.tenantId,input.channelId,input.sourceId,new Date(input.time)]);
     return row;
    }
@@ -130,6 +133,7 @@ export function createSourceRepository(pool){
     [input.tenantId,input.channelId,input.sourceId,input.revision,item.fingerprint,item.title,item.summary,item.referenceUrl,item.suppliedReference??null,item.attribution,item.rights,item.publishedAt,item.observedAt,item.freshness]);
     if(result.rowCount===1){inserted++;used++}else duplicates++;
    }
+   if(input.runtimeRevision!==undefined&&input.samples.length>0&&input.samples.every(s=>s.freshness==='fresh'))await c.query('UPDATE saas_source_runtime SET last_success_at=GREATEST(COALESCE(last_success_at,$2),$2) WHERE singleton AND revision=$1',[input.runtimeRevision,new Date(input.time)]);
    return {inserted,duplicates,skipped};
   })},
   async listFresh(input){return tx(input,async c=>{

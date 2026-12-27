@@ -19,7 +19,7 @@ const assetRow=r=>r?{...r,size:Number(r.size),createdAt:new Date(r.createdAt).to
 const metadata=r=>({id:r.id,filename:r.filename,mime:r.mime,kind:r.kind,size:r.size,rights:r.rights,createdAt:r.createdAt});
 const proofKeys=['scanner','scannerVersion','decoder','decoderVersion','definitionsUpdatedAt','validatedAt'];
 const proofOK=(p,time)=>exact(p,proofKeys)&&proofKeys.slice(0,4).every(k=>typeof p[k]==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(p[k]))&&proofKeys.slice(4).every(k=>typeof p[k]==='string'&&Number.isFinite(Date.parse(p[k]))&&new Date(p[k]).toISOString()===p[k])&&p.definitionsUpdatedAt<=p.validatedAt&&Date.parse(p.validatedAt)<=time&&Date.parse(p.validatedAt)>=time-86400000&&Date.parse(p.definitionsUpdatedAt)>=time-7*86400000;
-const uploadedType=(plan,kind)=>Array.isArray(plan?.postTypes)&&(plan.postTypes.includes(kind)||kind==='image'&&(plan.postTypes.includes('album')||plan.postTypes.includes('mixed')));
+const uploadedType=(plan,kind)=>Array.isArray(plan?.postTypes)&&(plan.postTypes.includes(kind)||kind==='image'&&(plan.postTypes.includes('album')||plan.postTypes.includes('mixed'))||['audio','document'].includes(kind)&&plan.postTypes.includes('file'));
 const safeCodes=new Set(['media_malware_detected','media_scan_unavailable','media_decode_unavailable','media_decode_rejected','media_validation_unavailable','media_validation_busy','media_validation_timeout','invalid_media']);
 /** Server-only staged admission. Hand supplied bytes only; no external fetching.
  * Default false process gates + independent DB flags. Storage and quarantine
@@ -36,7 +36,8 @@ export function createMediaAdmission(pool,{storage,quarantine,limits,clock=()=>D
  async function entitlement(c,s,file,time,expected=null){
   if(!await flag(c,'media_upload')||!await member(c,s))return null;
   const sub=await one(c,"SELECT id,limits FROM billing_subscriptions WHERE tenant_id=$1 AND revoked_at IS NULL AND starts_at<=$2 AND ends_at>$2 ORDER BY starts_at DESC,id DESC LIMIT 1 FOR SHARE",[s.tenantId,iso(time)]);
-  if(!sub||expected&&sub.id!==expected||!validLimits(sub.limits?.media)||!uploadedType(sub.limits,file.kind))return null;
+  if(!sub||expected&&sub.id!==expected||!validLimits(sub.limits?.media)||!uploadedType(sub.limits,file.kind)||!int(sub.limits.channels,1,Number.MAX_SAFE_INTEGER))return null;
+  if(!await one(c,'SELECT 1 FROM (SELECT id FROM saas_channels WHERE tenant_id=$1 ORDER BY created_at,id LIMIT $2) ch WHERE ch.id=$3',[s.tenantId,sub.limits.channels,s.channelId]))return null;
   const cap=Object.fromEntries(['maxFileBytes','maxTenantBytes','maxTenantAssets'].map(k=>[k,Math.min(limits[k],sub.limits.media[k])]));
   return file.size<=cap.maxFileBytes?{id:sub.id,cap}:null;
  }
