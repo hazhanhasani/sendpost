@@ -2,6 +2,7 @@ import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypt
 import {nearCopy} from '../../src/memory.js';
 
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
+const safeChannel=x=>typeof x==='string'&&/^-?[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const safeInt=(n,min=0,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const scoped=(data,t,c)=>data&&data.tenantId===t&&data.channelId===c;
 const fail=code=>({ok:false,code});
@@ -121,7 +122,7 @@ export function createGateway({catalog,budget,state,transport,now=()=>Date.now()
   try{
    if(!input||typeof input!=='object')return fail('invalid_request');
    const {tenantId,channelId,jobId,profile,policy,sources=[]}=input;
-   if(![tenantId,channelId,jobId].every(safeId)||!scoped(profile,tenantId,channelId)||!scoped(policy,tenantId,channelId)||!validProfile(profile)||!validPolicy(policy)
+   if(![tenantId,jobId].every(safeId)||!safeChannel(channelId)||!scoped(profile,tenantId,channelId)||!scoped(policy,tenantId,channelId)||!validProfile(profile)||!validPolicy(policy)
     ||!Array.isArray(sources)||sources.some(s=>!scoped(s,tenantId,channelId)))return fail('invalid_scope_or_policy');
    const clean=safeSources(sources);
    if(!clean||policy.requiresSources&&!clean.length)return fail('invalid_sources');
