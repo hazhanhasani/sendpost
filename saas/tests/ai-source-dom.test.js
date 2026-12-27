@@ -169,3 +169,11 @@ test('DOM fixture: customer preview displays actual proposed slot only on explic
 test('DOM fixture: admin schedule configuration uses selected tenant and no live jobs',async()=>{try{
  const c=await start('administrator');await c.select('admin-schedule-config');const {form}=await c.open();const choice=field(form,'plannerChoice');choice.value='0';await choice.fire('change');field(form,'cadence').value='4';field(form,'plannerConfirm').checked=true;await form.fire('submit');assert.deepEqual(c.posts.at(-1).body,{tenantId:'tenant-fixture',channelId:'-100111',cadence:4,jitterMinutes:0,enabled:true,expectedRevision:1,quotaTimezone:'UTC'});assert.equal(c.posts.at(-1).route,'admin/schedule-config');
  }finally{finish();}});
+
+test('DOM fixture: guided setup recommends next observed missing/unavailable step with authenticated form links',async()=>{try{
+ const c=await start('super_admin');await c.select('admin-readiness');const nodes=walk(c.ids.get('panel'));
+ const guide=nodes.find(n=>n.className==='owner-setup-guide');assert.ok(guide);assert.ok(walk(guide).some(n=>n.textContent.includes('توکن را تنها در فرم امن')));
+ assert.ok(walk(guide).some(n=>n.textContent.includes('کلید اختصاصی FreeModel')));
+ const botLink=walk(guide).find(n=>n.tagName==='BUTTON'&&n.textContent.includes('ربات مشتریان'));assert.ok(botLink);
+ assert.equal(c.posts.length,0);
+ }finally{finish();}});
