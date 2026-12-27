@@ -9,16 +9,16 @@ const adminCookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim
 const cookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('sp_session='))?.slice(11);
 const sectionQueries={
  channels:['SELECT id,title,verified,paused,publication_mode,time_zone,quiet_start,quiet_end FROM saas_channels WHERE tenant_id=$1 ORDER BY created_at LIMIT 100',['id','title','verified','paused','publication_mode','time_zone','quiet_start','quiet_end']],
- drafts:["SELECT id,channel_id,body,state,created_at FROM saas_posts WHERE tenant_id=$1 AND state IN ('draft','approved') ORDER BY created_at DESC LIMIT 100",['id','channel_id','body','state','created_at']],
- posts:["SELECT id,channel_id,body,state,created_at FROM saas_posts WHERE tenant_id=$1 AND state='sent' ORDER BY created_at DESC LIMIT 100",['id','channel_id','body','state','created_at']],
- sources:['SELECT id,channel_id,kind,uri,permission,enabled FROM saas_sources WHERE tenant_id=$1 ORDER BY created_at LIMIT 100',['id','channel_id','kind','uri','permission','enabled']],
+ drafts:["SELECT id,channel_id,kind,body,state,created_at FROM saas_posts WHERE tenant_id=$1 AND state IN ('draft','approved') ORDER BY created_at DESC LIMIT 100",['id','channel_id','kind','body','state','created_at']],
+ posts:["SELECT id,channel_id,kind,body,state,created_at FROM saas_posts WHERE tenant_id=$1 AND state='sent' ORDER BY created_at DESC LIMIT 100",['id','channel_id','kind','body','state','created_at']],
+ sources:["SELECT s.id,s.channel_id,s.kind,s.uri,s.permission,s.enabled,COALESCE(p.review_state,'unconsented') AS review_state,p.rights,p.expires_at FROM saas_sources s LEFT JOIN saas_source_permissions p ON p.tenant_id=s.tenant_id AND p.channel_id=s.channel_id AND p.source_id=s.id WHERE s.tenant_id=$1 ORDER BY s.created_at LIMIT 100",['id','channel_id','kind','uri','permission','enabled','review_state','rights','expires_at']],
  schedule:['SELECT id,post_id,scheduled_at,state FROM saas_jobs WHERE tenant_id=$1 ORDER BY scheduled_at DESC LIMIT 100',['id','post_id','scheduled_at','state']],
- usage:['SELECT day,published,pending,spent_microusd FROM saas_usage WHERE tenant_id=$1 ORDER BY day DESC LIMIT 31',['day','published','pending','spent_microusd']],
+ usage:['SELECT day,published,pending,uncertain,spent_microusd FROM saas_usage WHERE tenant_id=$1 ORDER BY day DESC LIMIT 31',['day','published','pending','uncertain','spent_microusd']],
  support:['SELECT id,subject,state,created_at FROM saas_support_tickets WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100',['id','subject','state','created_at']],
  profiles:['SELECT id,title,profile FROM saas_channels WHERE tenant_id=$1 LIMIT 100',['id','title','profile']]
 };
 const files={'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment}){
+export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -33,7 +33,7 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
    if(method==='POST'&&path==='/subscription/telegram'){
     if(!bot||!webhookSecret)return send(res,503,{error:'bot_disabled'});
     if(!equal(req.headers['x-telegram-bot-api-secret-token'],webhookSecret))return send(res,401,{error:'invalid_webhook'});
-    const update=await body(req);await bot.handleUpdate(update);return send(res,200,{ok:true})
+    const update=await body(req);if(update?.message?.refunded_payment){if(!refundService)return send(res,503,{error:'refund_reconciliation_unavailable'});await refundService.confirmTelegramRefund({update,secret:req.headers['x-telegram-bot-api-secret-token']});return send(res,200,{ok:true})}await bot.handleUpdate(update);return send(res,200,{ok:true})
    }
    if(!path.startsWith('/subscription/api/'))return send(res,404,{error:'not_found'});
    if(method==='POST'&&(!origin||req.headers.origin!==origin))return send(res,403,{error:'invalid_origin'});
@@ -75,7 +75,7 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
    // Admin requires separate enrolled MFA; Telegram login alone is not sufficient.
    if(path.startsWith('/subscription/api/admin/')||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'privileged_mfa_required'});
    const key='saas:api:'+u.id;const count=await redis.incr(key);if(count===1)await redis.expire(key,60);if(count>120)return send(res,429,{error:'rate_limit'});
-   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(!customerActions||!['settings','support','drafts','channels','sources'].includes(section))return send(res,501,{error:'operation_not_enabled'});const r=await customerActions(u,section,await body(req));return send(res,r.ok?200:409,r)}
+   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(!customerActions||!['settings','support','drafts','channels','sources','schedule','source-consent','source-revoke'].includes(section))return send(res,501,{error:'operation_not_enabled'});const r=await customerActions(u,section,await body(req));return send(res,r.ok?200:409,r)}
    if(method!=='GET')return send(res,405,{error:'method_not_allowed'});
    if(path==='/subscription/api/session')return send(res,200,{user:{displayName:u.displayName,role:u.role,locale:u.locale},tenant:{name:u.tenantName},csrfToken:session.csrf});
    const section=path.slice('/subscription/api/'.length);

@@ -9,6 +9,21 @@ export function validateAction(section,b){
  if(section==='support')return {subject:str(b.subject,500)};
  if(section==='drafts')return {channelId:channel(b.channelId),body:str(b.body,4000)};
  if(section==='channels'){let zone=str(b.timezone,128);try{new Intl.DateTimeFormat('en',{timeZone:zone})}catch{invalid()};if(typeof b.paused!=='boolean'||!['draft','approval'].includes(b.publicationMode))invalid();return {channelId:channel(b.channelId),paused:b.paused,timezone:zone,quietStart:clock(b.quietStart),quietEnd:clock(b.quietEnd),publicationMode:b.publicationMode}}
+ if(section==='schedule'){
+  const allowed=['postId','channelId','scheduledAt','expiresAt'];if(Object.keys(b).some(k=>!allowed.includes(k)))invalid();
+  const postId=str(b.postId,128);if(!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(postId))invalid();const t=b.scheduledAt,e=b.expiresAt;
+  const iso=x=>typeof x==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(x)&&Number.isFinite(Date.parse(x));
+  if(!iso(t)||!iso(e)||Date.parse(e)<=Date.parse(t))invalid();return {postId,channelId:channel(b.channelId),scheduledAt:t,expiresAt:e}
+ }
+ if(section==='source-consent'||section==='source-revoke'){
+  const keys=section==='source-consent'?['channelId','sourceId','consent','rights','evidence','expiresAt','maxAgeHours']:['channelId','sourceId'];
+  if(Object.keys(b).length!==keys.length||keys.some(k=>!Object.hasOwn(b,k)))invalid();
+  const base={channelId:channel(b.channelId),sourceId:str(b.sourceId,128)};
+  if(!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(base.sourceId))invalid();
+  if(section==='source-revoke')return base;
+  if(b.consent!==true||!['permission_granted','owner_provided','license_verified','public_reference'].includes(b.rights)||!Number.isSafeInteger(b.maxAgeHours)||b.maxAgeHours<1||b.maxAgeHours>720||typeof b.expiresAt!=='string'||!Number.isFinite(Date.parse(b.expiresAt)))invalid();
+  return {...base,consent:true,rights:b.rights,evidence:str(b.evidence,400),expiresAt:b.expiresAt,maxAgeHours:b.maxAgeHours}
+ }
  if(section==='sources'){
   if(!['website','rss','telegram','api','file','custom'].includes(b.kind)||b.permission!=='pending')invalid();
   const uri=str(b.uri,500);
@@ -20,9 +35,11 @@ export function validateAction(section,b){
  }
  invalid()
 }
-export function createCustomerActions(pool){
+export function createCustomerActions(pool,queue,sourceService){
  return async function(u,section,input){
   const b=validateAction(section,input),t=u.tenantId;
+  if(section==='source-consent'||section==='source-revoke'){if(!sourceService)return {ok:false,code:'source_review_unavailable'};try{const result=await sourceService[section==='source-consent'?'approve':'revoke']({...b,tenantId:t,actorId:u.id});return result?{ok:true}:{ok:false,code:'source_operation_denied'}}catch{return {ok:false,code:'source_operation_denied'}}}
+  if(section==='schedule'){if(!queue)return {ok:false,code:'queue_disabled'};return queue.enqueue({tenantId:t,actorId:u.id,mode:'manual',...b})}
   return tenantTransaction(pool,t,async c=>{
    const tenant=await c.query('SELECT id FROM saas_tenants WHERE id=$1 AND NOT disabled FOR UPDATE',[t]);
    if(!tenant.rowCount)return {ok:false,code:'account_disabled'};

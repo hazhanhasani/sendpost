@@ -16,3 +16,17 @@ test('plan mutation schema validates allowed finite values',async()=>{
  assert.equal(validatePlan({...p,planId:'a/b'}),null);
  assert.equal(validatePlan({...p,limits:{...p.limits,ai:{unbounded:true}}}),null);
 });
+test('AI plan caps and explicit provider configuration reject unbounded or fabricated values',async()=>{
+ const {validatePlan,validateModel}=await import('../core/admin-api.js');
+ const caps={dailyTokens:100,monthlyTokens:1000,dailyMicrousd:100,monthlyMicrousd:500,concurrency:1};
+ const ai={allowedModelIds:['writer-x'],tenant:caps,channel:caps,model:caps,maxOutputTokens:64,maxAttempts:2,maxChars:200,requiresSources:true};
+ const p={planId:'test',name:'Test',amount:3,durationDays:30,active:false,limits:{channels:1,posts:3,postTypes:['text'],ai}};
+ assert.deepEqual(validatePlan(p),p);
+ assert.equal(validatePlan({...p,limits:{...p.limits,ai:{...ai,allowedModelIds:['writer-x','writer-x']}}}),null);
+ assert.equal(validatePlan({...p,limits:{...p.limits,ai:{...ai,model:{...caps,dailyTokens:0}}}}),null);
+ const m={id:'writer-x',providerId:'freemodel',roles:['writer'],priority:3,inputMicrousdPerMillionTokens:100,outputMicrousdPerMillionTokens:120,timeoutMs:1000,enabled:false};
+ assert.deepEqual(validateModel(m),m);
+ assert.equal(validateModel({...m,providerId:'arbitrary'}),null);
+ assert.equal(validateModel({...m,inputMicrousdPerMillionTokens:-1}),null);
+ assert.equal(validateModel({...m,apiKey:'secret'}),null);
+});

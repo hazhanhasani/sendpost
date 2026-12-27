@@ -41,6 +41,7 @@ jobs:
       - run: npm ci --prefix saas --ignore-scripts
       - run: npm --prefix saas test
       - run: node --test saas/deploy/start.test.mjs
+      - run: python3 saas/deploy/upgrade-guard.test.py && bash -n saas/deploy/upgrade-staging.sh
       - run: npm --prefix saas run migrate && npm --prefix saas run migrate
       - run: |
           cd saas
