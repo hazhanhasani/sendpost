@@ -42,3 +42,18 @@ test('lifecycle and support admin routes fail closed for fabricated principals',
  assert.equal((await api({principal:fake,section:'bot-health',method:'GET'})).status,403);
  assert.equal((await api({principal:fake,section:'support',method:'POST',body:{action:'messages',tenantId:'t',ticketId:'a'}})).status,403);
 });
+test('new admin control, monitoring and staged subscription endpoints reject fabricated principals',async()=>{
+ const api=createAdminApi({}, {}, null,null,null,null,null,null,null,{mutate:async()=>{throw Error('must not call')}},{sample:async()=>{throw Error('must not call')}},{listSubscriptions:async()=>{throw Error('must not call')}});
+ const fake={role:'super_admin',id:'fake'};
+ assert.equal((await api({principal:fake,section:'users',method:'POST',body:{}})).status,403);
+ assert.equal((await api({principal:fake,section:'monitoring',method:'GET'})).status,403);
+ assert.equal((await api({principal:fake,section:'subscriptions',method:'GET'})).status,403);
+ assert.equal((await api({principal:fake,section:'subscription-proposals',method:'POST',body:{}})).status,403);
+});
+test('optional plan media caps are explicit and security bounded, never inferred',async()=>{
+ const {validatePlan}=await import('../core/admin-api.js');
+ const p={planId:'test',name:'Test',amount:3,durationDays:30,active:false,limits:{channels:1,posts:3,postTypes:['text','image'],media:{maxFileBytes:1024,maxTenantBytes:4096,maxTenantAssets:4}}};
+ assert.deepEqual(validatePlan(p),p);
+ assert.equal(validatePlan({...p,limits:{...p.limits,media:{...p.limits.media,maxFileBytes:33*1024*1024}}}),null);
+ assert.equal(validatePlan({...p,limits:{...p.limits,media:{...p.limits.media,maxTenantBytes:1}}}),null);
+});

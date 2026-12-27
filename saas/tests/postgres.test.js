@@ -17,6 +17,9 @@ import {createBotLifecycle,createBotLifecycleRepository} from '../bot/lifecycle.
 import {createSupportService} from '../support/service.js';
 import {createSupportRepository} from '../support/postgres.js';
 import {createCommercialDraftSubsystem} from '../ai/draft-worker.js';
+import {createAdminControlService,createAdminControlRepository} from '../admin/controls.js';
+import {createSubscriptionAdminService,createSubscriptionAdminRepository} from '../billing/subscription-admin.js';
+import {createSourceRefreshSubsystem} from '../sources/refresh.js';
 import {createAdminApi} from '../core/admin-api.js';
 import {createStore} from '../core/store.js';
 import {tenantTransaction} from '../core/store.js';
@@ -29,7 +32,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');
   await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../support/migrations/0001-support.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../support/migrations/0001-support.sql','../media/migrations/0001-media.sql','../sources/refresh-migrations/0001-refresh.sql','../billing/lifecycle-migrations/0001-subscription-proposals.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
   await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA '+schema+' TO '+role);
@@ -109,7 +112,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   now+=31000;const logged=await auth.login({username,password:attempt.password,otp:generateTotp(raw,now),clientKey:'fixture'});assert.ok(logged.principal);
   const lifecycle=createBotLifecycle(createBotLifecycleRepository(restricted),{configuration,masterKey:key,legacyBotId:'9088653821',publicOrigin:'https://obs.bluepanel.sbs',webhookSecret:'',fetcher:async()=>{throw Error('network prohibited')}});
   const support=createSupportService(createSupportRepository(restricted));
-  const api=createAdminApi(createStore(restricted),createBillingRepository(restricted),null,null,null,createCommercialCredentialAdmin(restricted,{masterKey:key}),createPromotionService(createPromotionRepository(restricted)),lifecycle,support);
+  const api=createAdminApi(createStore(restricted),createBillingRepository(restricted),null,null,null,createCommercialCredentialAdmin(restricted,{masterKey:key}),createPromotionService(createPromotionRepository(restricted)),lifecycle,support,createAdminControlService(createAdminControlRepository(restricted)),{sample:async()=>({scope:'api_container',services:{database:{state:'ready'}}})},createSubscriptionAdminService(createSubscriptionAdminRepository(restricted),{lifecycleExecutionEnabled:false}));
   const m={id:'fixture-model',providerId:'freemodel',roles:['writer','editor'],priority:3,inputMicrousdPerMillionTokens:100,outputMicrousdPerMillionTokens:120,timeoutMs:1000,enabled:false};
   assert.equal((await api({principal:logged.principal,section:'providers',method:'POST',body:m})).status,200);
   assert.equal((await api({principal:logged.principal,section:'providers',method:'GET'})).body.items[0].roles,'writer,editor');
@@ -136,6 +139,16 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   assert.equal((await support.notifications({tenantId:'b',actorId:'43'})).items.length,0);
   assert.equal((await support.acknowledge({...supportScope,notificationId:notifications[0].id})).ok,true);
   assert.equal((await restricted.query('SELECT * FROM saas_support_messages')).rowCount,0);
+  const adminUser=await api({principal:logged.principal,section:'users',method:'POST',body:{action:'set_disabled',tenantId:'a',userId:'42',disabled:true,confirm:true}});assert.equal(adminUser.status,200);
+  assert.equal((await api({principal:logged.principal,section:'users',method:'POST',body:{action:'set_disabled',tenantId:'b',userId:'42',disabled:false,confirm:true}})).status,409);
+  assert.equal((await api({principal:logged.principal,section:'users',method:'POST',body:{action:'set_disabled',tenantId:'a',userId:'42',disabled:false,confirm:true}})).status,200);
+  const ch=await api({principal:logged.principal,section:'channels',method:'POST',body:{action:'set_channel',tenantId:'a',channelId:'-100123',paused:true,timezone:'Asia/Tehran',quietStart:'00:00',quietEnd:'09:00',publicationMode:'draft',confirm:true}});assert.equal(ch.status,200);
+  assert.equal((await api({principal:logged.principal,section:'monitoring',method:'GET'})).body.scope,'api_container');
+  const subscriptions=(await api({principal:logged.principal,section:'subscriptions',method:'GET'})).body.items;assert.equal(subscriptions.length,1);assert.equal(subscriptions[0].paidAmount,10);
+  const proposal=await api({principal:logged.principal,section:'subscription-proposals',method:'POST',body:{action:'create',requestId:randomUUID(),kind:'extension',tenantId:'a',targetSubscriptionId:subscriptions[0].subscriptionId,durationDays:7,reason:'customer_support'}});assert.equal(proposal.status,200);assert.equal(proposal.body.executionEnabled,false);
+  const proposed=(await api({principal:logged.principal,section:'subscription-proposals',method:'GET'})).body.items;assert.equal(proposed.length,1);
+  const refresh=createSourceRefreshSubsystem(restricted,{networkEnabled:false});assert.equal((await refresh.worker.tick()).attempted,0);
+
 
 
 

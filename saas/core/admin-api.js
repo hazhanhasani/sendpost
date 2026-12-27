@@ -9,7 +9,7 @@ const spec={
  system:{perm:'system.read',sql:'SELECT name,enabled FROM saas_feature_flags ORDER BY name',cols:['name','enabled']}
 };
 const tenantSpec={
- channels:{perm:'channels.read',sql:'SELECT tenant_id,id,title,verified,paused,publication_mode FROM saas_channels WHERE tenant_id=$1 LIMIT 100',cols:['tenant_id','id','title','verified','paused','publication_mode']},
+ channels:{perm:'channels.read',sql:'SELECT tenant_id,id,title,verified,paused,publication_mode,time_zone,quiet_start,quiet_end FROM saas_channels WHERE tenant_id=$1 LIMIT 100',cols:['tenant_id','id','title','verified','paused','publication_mode','time_zone','quiet_start','quiet_end']},
  queues:{perm:'system.read',sql:'SELECT tenant_id,id,state,scheduled_at,attempts,last_error_code FROM saas_jobs WHERE tenant_id=$1 ORDER BY scheduled_at DESC LIMIT 100',cols:['tenant_id','id','state','scheduled_at','attempts','last_error_code']},
  support:{perm:'support.read',sql:'SELECT tenant_id,id,subject,state,created_at FROM saas_support_tickets WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100',cols:['tenant_id','id','subject','state','created_at']}
 };
@@ -33,12 +33,49 @@ export function validateModel(m){
 export function validatePlan(p){
  if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!['planId','name','amount','durationDays','active','limits'].includes(k)))return null;
  const l=p.limits,types=['text','image','album','mixed','video','poll','file'];
- if(typeof p.planId!=='string'||!/^[a-z0-9_-]{1,64}$/.test(p.planId)||typeof p.name!=='string'||!p.name.trim()||p.name.length>128||!validPositive(p.amount,2147483647)||!validPositive(p.durationDays,3660)||typeof p.active!=='boolean'||!l||Object.keys(l).some(k=>!['channels','posts','postTypes','ai'].includes(k))||!validPositive(l.channels)||!validPositive(l.posts)||!Array.isArray(l.postTypes)||!l.postTypes.length||new Set(l.postTypes).size!==l.postTypes.length||!l.postTypes.every(x=>types.includes(x)))return null;
+ if(typeof p.planId!=='string'||!/^[a-z0-9_-]{1,64}$/.test(p.planId)||typeof p.name!=='string'||!p.name.trim()||p.name.length>128||!validPositive(p.amount,2147483647)||!validPositive(p.durationDays,3660)||typeof p.active!=='boolean'||!l||Object.keys(l).some(k=>!['channels','posts','postTypes','ai','media'].includes(k))||!validPositive(l.channels)||!validPositive(l.posts)||!Array.isArray(l.postTypes)||!l.postTypes.length||new Set(l.postTypes).size!==l.postTypes.length||!l.postTypes.every(x=>types.includes(x)))return null;
+ const media=l.media===undefined?undefined:l.media;
+ if(media!==undefined&&(!exact(media,['maxFileBytes','maxTenantBytes','maxTenantAssets'])||!integer(media.maxFileBytes,1,32*1024*1024)||!validPositive(media.maxTenantBytes)||!integer(media.maxTenantAssets,1,1000)||media.maxTenantBytes<media.maxFileBytes))return null;
  const ai=l.ai===undefined?undefined:validateAI(l.ai);if(l.ai!==undefined&&(!ai||!l.postTypes.includes('text')))return null;
- return {planId:p.planId,name:p.name.trim(),amount:p.amount,durationDays:p.durationDays,active:p.active,limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes],...(ai?{ai}:{})}}
+ return {planId:p.planId,name:p.name.trim(),amount:p.amount,durationDays:p.durationDays,active:p.active,limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes],...(ai?{ai}:{}),...(media?{media:structuredClone(media)}:{})}}
 }
-export function createAdminApi(store,repo,botConfiguration,promptService,sourceService,credentialService,promotionService,botLifecycle,supportService){
+export function createAdminApi(store,repo,botConfiguration,promptService,sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin){
  return async function({principal,section,method,body}){
+  if(['users','channels'].includes(section)&&method==='POST'){
+   const perm=section==='users'?'users.write':'channels.write';
+   if(!canAdmin(principal,perm)||!['super_admin','administrator'].includes(principal.role))return {status:403,body:{error:'permission_denied'}};
+   if(!adminControls)return {status:503,body:{error:'admin_control_unavailable'}};
+   try{const r=await adminControls.mutate({principal,section,input:body});return {status:r.ok?200:r.code==='permission_denied'?403:409,body:r}}catch{return {status:400,body:{error:'invalid_admin_control'}}}
+  }
+  if(section==='monitoring'){
+   if(!canAdmin(principal,'system.read'))return {status:403,body:{error:'permission_denied'}};
+   if(method!=='GET')return {status:405,body:{error:'method_not_allowed'}};
+   if(!monitoring)return {status:503,body:{error:'monitoring_unavailable'}};
+   try{return {status:200,body:await monitoring.sample()}}catch{return {status:503,body:{error:'monitoring_unavailable'}}}
+  }
+  if(['subscriptions','plan-versions','subscription-proposals'].includes(section)){
+   if(!canAdmin(principal,method==='POST'?'billing.write':'billing.read'))return {status:403,body:{error:'permission_denied'}};
+   if(!subscriptionAdmin)return {status:503,body:{error:'subscription_admin_unavailable'}};
+   try{
+    if(method==='POST'){
+     if(section!=='subscription-proposals'||!body||typeof body!=='object'||Array.isArray(body))return {status:400,body:{error:'invalid_proposal'}};
+     const {action,...input}=body;
+     if(action==='review'){
+      if(principal.role!=='super_admin'||!exact(input,['proposalId','decision']))return {status:403,body:{error:'permission_denied'}};
+      const r=await subscriptionAdmin.reviewProposal({principal,...input});return {status:200,body:{ok:true,...r,executionEnabled:false}};
+     }
+     const required=['requestId','kind','tenantId','reason'],allowed=[...required,'targetSubscriptionId','planId','planVersionId','durationDays'];
+     if(action!=='create'||!required.every(k=>Object.hasOwn(input,k))||Object.keys(input).some(k=>!allowed.includes(k)))return {status:400,body:{error:'invalid_proposal'}};
+     const r=await subscriptionAdmin.createProposal({principal,...input});return {status:200,body:{ok:true,...r,executionEnabled:false}};
+    }
+    const route={
+     subscriptions:['listSubscriptions',['subscriptionId','tenantId','orderId','planId','planVersionId','name','durationDays','startsAt','endsAt','paidAmount','currency','paidAt','revokedAt','refundedAt','status']],
+     'plan-versions':['listPlanVersions',['versionId','planId','name','amount','currency','durationDays','createdAt','active','current']],
+     'subscription-proposals':['listProposals',['proposalId','requestId','tenantId','kind','targetSubscriptionId','reason','state','createdAt','reviewedAt','createdBy','reviewedBy','executionEnabled']]
+    }[section];
+    const items=await subscriptionAdmin[route[0]]({principal,limit:100});return {status:200,body:{items,columns:cols(route[1]),executionEnabled:false}};
+   }catch(e){const code=e?.code==='ACCESS_DENIED'?'permission_denied':'subscription_operation_denied';return {status:code==='permission_denied'?403:400,body:{error:code}}}
+  }
   if(section==='bot-health'){
    if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
    if(!botLifecycle)return {status:503,body:{error:'bot_lifecycle_unavailable'}};

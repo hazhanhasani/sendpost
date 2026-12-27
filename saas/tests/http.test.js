@@ -47,3 +47,18 @@ test('support and disabled draft routes require session, CSRF, trusted tenant an
   const capabilities=await (await fetch(base+'draft-generation',{headers:{cookie}})).json();assert.deepEqual(capabilities,{enabled:false,items:[],code:'ai_disabled'});
  }finally{await new Promise(r=>server.close(r))}
 });
+test('source quality/supplied text routes are authenticated, scoped and CSRF guarded; no upload routes',async()=>{
+ const {readSession}=await import('../core/auth.js');const seen=[];
+ const sourceRefresh={customer:{quality:async(u,x)=>{seen.push({tenantId:u.tenantId,...x});return {ok:true,sources:[]}},ingestSupplied:async(u,x)=>{seen.push({tenantId:u.tenantId,input:x});return {ok:false,code:'source_not_approved'}}}};
+ const server=createServer(createHandler({store:{getCustomer:async()=>user},redis:{incr:async()=>1,expire:async()=>true},ready:async()=>{},sessionKey:secret,origin:'https://example.test',sourceRefresh}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port+'/subscription/api/',token=createSession('42',secret),cookie='sp_session='+token;
+ try{
+  assert.equal((await fetch(base+'source-quality?channelId=-100123')).status,401);
+  assert.equal((await fetch(base+'source-quality?channelId=-100123&tenantId=foreign',{headers:{cookie}})).status,200);
+  assert.deepEqual(seen[0],{tenantId:'tenant-a',channelId:'-100123'});
+  const opts={method:'POST',headers:{cookie,origin:'https://example.test','content-type':'application/json'},body:JSON.stringify({channelId:'-100123',sourceId:'src',revision:1,consent:true,text:'Fixture',attribution:'Fixture',publishedAt:new Date().toISOString()})};
+  assert.equal((await fetch(base+'source-supplied',opts)).status,400);
+  const r=await fetch(base+'source-supplied',{...opts,headers:{...opts.headers,'x-csrf-token':readSession(token,secret).csrf}});assert.equal(r.status,409);assert.equal(seen[1].tenantId,'tenant-a');
+  assert.deepEqual(await(await fetch(base+'media',{headers:{cookie}})).json(),{enabled:false,items:[],code:'media_storage_unavailable'});
+ }finally{await new Promise(r=>server.close(r))}
+});
