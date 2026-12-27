@@ -20,12 +20,11 @@ pg="$project-postgres-1"; redis="$project-redis-1"
 priv=/opt/sendpost-subscription-private
 export SAAS_SECRETS_DIR="$priv" SAAS_PUBLISH_ENABLED=false SAAS_BILLING_ENABLED=false
 [[ -d "$priv" && ! -L "$priv" && "$(stat -c '%u:%a' "$priv")" == 0:700 ]] || exit 1
-# Staging bot secrets are managed separately; never import a legacy token or enable live flags.
-for file in customer_bot_token customer_webhook_secret; do
-  [[ -f "$priv/$file" && ! -L "$priv/$file" && ! -s "$priv/$file" ]] || exit 1
-done
+# Check under the same lock as explicit secret provisioning: token must remain empty.
+# A nonempty dedicated webhook secret is accepted only with its private rollback receipt.
 exec 8>/run/lock/sendpost-subscription-staging-upgrade.lock
 flock -n 8 || { echo 'Another upgrade is running' >&2; exit 1; }
+PYTHONDONTWRITEBYTECODE=1 python3 "$(dirname "$guard")/webhook-secret-file.py" check >/dev/null
 work="$(mktemp -d "$priv/.upgrade.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 oldtag=$(docker inspect -f '{{.Config.Image}}' "$api")

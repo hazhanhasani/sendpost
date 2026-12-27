@@ -4,6 +4,7 @@ import {createClient} from 'redis';
 import {createStore} from './core/store.js';
 import {createHandler} from './core/http.js';
 import {createBotLifecycle,createBotLifecycleRepository} from './bot/lifecycle.js';
+import {createNotificationService,createNotificationRepository} from './notifications/service.js';
 import {createSupportService} from './support/service.js';
 import {createSupportRepository} from './support/postgres.js';
 import {createCommercialDraftSubsystem} from './ai/draft-worker.js';
@@ -46,11 +47,12 @@ await ready();
 const profileService=createProfileService(createProfileRepository(pool));
 const promotionService=createPromotionService(createPromotionRepository(pool),{enabled:false,settlementEnabled:false});
 const supportService=createSupportService(createSupportRepository(pool));
+const notificationService=createNotificationService(createNotificationRepository(pool));
 const draftSubsystem=createCommercialDraftSubsystem(pool,{enabled:false});
 // Admission and Telegram ingress are unavailable until a separately certified cutover.
 const bot=null;
 const adminAuth=/^[a-f0-9]{64}$/.test(env.SAAS_MASTER_KEY||'')?createAdminAuth(createAdminRepository(pool),{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex')}):null;
-const credentialService=adminAuth?createCommercialCredentialAdmin(pool,{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex')}):null;
+const credentialService=adminAuth?createCommercialCredentialAdmin(pool,{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex'),catalogFetcher:fetch}):null;
 const adminEnrollment=adminAuth?createAdminEnrollment(createEnrollmentRepository(pool),{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex')}):null;
 const botConfiguration=adminAuth&&env.SAAS_LEGACY_BOT_ID?createBotConfiguration(createBotConfigurationRepository(pool),{masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex'),legacyBotId:env.SAAS_LEGACY_BOT_ID}):null;
 const botLifecycle=botConfiguration&&env.SAAS_PUBLIC_ORIGIN?createBotLifecycle(createBotLifecycleRepository(pool),{configuration:botConfiguration,masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex'),legacyBotId:env.SAAS_LEGACY_BOT_ID,publicOrigin:env.SAAS_PUBLIC_ORIGIN,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET}):null;
@@ -65,7 +67,7 @@ const financeReporting=createFinanceReportingService(createFinanceReportingRepos
 const scheduleSubsystem=createScheduleSubsystem(pool,{planningEnabled:false});
 const sourceRefresh=createSourceRefreshSubsystem(pool,{networkEnabled:false});
 const sourceService=createSourceService(createSourceRepository(pool),{transport:{get:async()=>{throw Error('source_ingestion_disabled')}}});
-const handler=createHandler({refundService,store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo,botConfiguration,createPromptService(createPromptRepository(pool)),sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem),customerActions:createCustomerActions(pool,createQueueRepository(pool),sourceService,profileService,supportService),profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,sessionKey,botToken:null,webhookSecret:null,origin:env.SAAS_PUBLIC_ORIGIN,billing});
+const handler=createHandler({refundService,store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo,botConfiguration,createPromptService(createPromptRepository(pool)),sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem),customerActions:createCustomerActions(pool,createQueueRepository(pool),sourceService,profileService,supportService),profileService,supportService,notificationService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,sessionKey,botToken:null,webhookSecret:null,origin:env.SAAS_PUBLIC_ORIGIN,billing});
 const server=createServer(handler);server.requestTimeout=30000;server.headersTimeout=10000;server.listen(Number(env.PORT||8080),'0.0.0.0',()=>console.log('SendPost Subscription staging API ready'));
 let stopping=false;async function shutdown(){if(stopping)return;stopping=true;server.close();await Promise.allSettled([pool.end(),redis.quit()])}
 process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);
