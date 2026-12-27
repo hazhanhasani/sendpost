@@ -56,3 +56,13 @@ jobs:
       - run: docker run --rm --entrypoint node sendpost-subscription:ci --check deploy/start.mjs
       - run: docker run --rm --entrypoint node sendpost-subscription:ci --check server.js
       - run: npm audit --prefix saas --omit=dev --audit-level=high
+  isolated_lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: python3 saas/deploy/lab-guard.test.py && node --test saas/deploy/lab-load.test.mjs && bash -n saas/deploy/run-disposable-lab.sh
+      - run: SAAS_LAB_ACK=isolated-test-environment bash saas/deploy/run-disposable-lab.sh 48 4

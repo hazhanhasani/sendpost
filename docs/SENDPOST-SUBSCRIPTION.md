@@ -41,3 +41,11 @@ Owner-only secure independent Telegram bot credential registration validates get
 - Model catalogue requires explicit pricing, roles, timeouts and priority; purchases are not initiated. Plan AI caps are optional and require all tenant/channel/model quotas and an existing catalogue id. No price or quota seed, and no new provider credentials.
 - Refund ledger reconciles authenticated provider receipts without initiating any production refund; no real charge. Customer and admin controls use exactly scoped endpoints; public intake, bot webhook, live billing, real AI, and publication stay disabled pending integrated real-service certification.
 - New additive migrations have exact hashes; the staging upgrade guard verifies exact green CI, encrypted backup, unchanged database/Redis containers and previous compatible app rollback. See [staging upgrade](SAAS-STAGING-UPGRADE.md).
+
+## Alpha.7 — commercial configuration and content profile controls (staging)
+- Unified dashboard overview uses role-scoped, server-confirmed metrics, responsive navigation and searchable/filterable record tables; no fictitious activity or revenue numbers. Stars receipts and AI micro-USD accounting have distinct units; partially scanned tenant aggregates are omitted.
+- Verified customer content profile editor persists revision-checked multilingual settings and scoped consent samples. Sample bodies are not supplied to AI. Draft generation enforcement of full style/hashtag/signature policy still requires provider integration.
+- Central MFA owner may configure/revoke a **dedicated** commercial FreeModel credential; encryption and audit are server-side, metadata only, no verification or paid requests. No reuse of legacy or tenant keys.
+- Finance-controlled staging promotion/coupon/referral rules preserve immutable terms and audit; quote/reservation/settlement gates remain false. Actual discounted checkout, wallet, payout and provider billing remain unavailable.
+- Source links with credentials, private Telegram invite URLs and invalid network hosts are rejected before storage; onboarding references remain pending and require independent consent/review.
+- Disposable CI lab exercises synthetic load, role/RLS isolation, restart and encrypted backup/restore without touching live services. Public intake, actual AI inference, payment and customer publication remain disabled.

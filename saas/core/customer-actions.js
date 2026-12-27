@@ -1,4 +1,6 @@
 import {randomUUID,createHash} from 'node:crypto';
+import {normalizeSourceReference} from '../sources/references.js';
+import {validateProfileShape} from '../profiles/policy.js';
 import {tenantTransaction} from './store.js';
 const invalid=()=>{throw Error('invalid_action')},str=(x,n)=>{if(typeof x!=='string'||!x.trim()||x.length>n||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(x))invalid();return x.trim()};
 const channel=x=>{if(typeof x!=='string'||!/^\-100\d{1,13}$/.test(x))invalid();return x};
@@ -24,20 +26,37 @@ export function validateAction(section,b){
   if(b.consent!==true||!['permission_granted','owner_provided','license_verified','public_reference'].includes(b.rights)||!Number.isSafeInteger(b.maxAgeHours)||b.maxAgeHours<1||b.maxAgeHours>720||typeof b.expiresAt!=='string'||!Number.isFinite(Date.parse(b.expiresAt)))invalid();
   return {...base,consent:true,rights:b.rights,evidence:str(b.evidence,400),expiresAt:b.expiresAt,maxAgeHours:b.maxAgeHours}
  }
+ if(section==='profiles'){
+  const keys=['channelId','expectedRevision','profile'];
+  if(Object.keys(b).length!==keys.length||keys.some(k=>!Object.hasOwn(b,k))||!Number.isSafeInteger(b.expectedRevision)||b.expectedRevision<0)invalid();
+  let profile;try{profile=validateProfileShape(b.profile)}catch{invalid()}
+  return {channelId:channel(b.channelId),expectedRevision:b.expectedRevision,profile};
+ }
+ if(section==='profile-samples'||section==='profile-sample-revoke'){
+  const required=section==='profile-samples'?['channelId','text','consent','rights','evidence','expiresAt']:['channelId','sampleId'];
+  const allowed=section==='profile-samples'?[...required,'attribution']:required;
+  if(required.some(k=>!Object.hasOwn(b,k))||Object.keys(b).some(k=>!allowed.includes(k)))invalid();
+  return {...b,channelId:channel(b.channelId)};
+ }
  if(section==='sources'){
   if(!['website','rss','telegram','api','file','custom'].includes(b.kind)||b.permission!=='pending')invalid();
-  const uri=str(b.uri,500);
-  if(!/^@[A-Za-z0-9_]{5,32}$/.test(uri)){
-   let u;try{u=new URL(uri)}catch{invalid()}
-   if(u.protocol!=='https:'||u.username||u.password||u.port||!u.hostname.includes('.')||/^[\d.]+$/.test(u.hostname)||u.hostname.endsWith('.local')||u.hostname.includes(':'))invalid()
-  }
+  const uri=normalizeSourceReference(b.kind,str(b.uri,500));
   return {channelId:channel(b.channelId),kind:b.kind,uri,permission:'pending'}
  }
  invalid()
 }
-export function createCustomerActions(pool,queue,sourceService){
+export function createCustomerActions(pool,queue,sourceService,profileService){
  return async function(u,section,input){
   const b=validateAction(section,input),t=u.tenantId;
+  if(['profiles','profile-samples','profile-sample-revoke'].includes(section)){
+   if(!profileService)return {ok:false,code:'profile_unavailable'};
+   try{
+    const scope={...b,tenantId:t,actorId:u.id};
+    if(section==='profiles')return await profileService.update(scope);
+    if(section==='profile-samples'){const result=await profileService.addSample(scope);return result?.ok===true?result:{ok:false,code:'sample_not_available'}}
+    return await profileService.revokeSample(scope)?{ok:true}:{ok:false,code:'sample_not_available'};
+   }catch{return {ok:false,code:'profile_operation_denied'}}
+  }
   if(section==='source-consent'||section==='source-revoke'){if(!sourceService)return {ok:false,code:'source_review_unavailable'};try{const result=await sourceService[section==='source-consent'?'approve':'revoke']({...b,tenantId:t,actorId:u.id});return result?{ok:true}:{ok:false,code:'source_operation_denied'}}catch{return {ok:false,code:'source_operation_denied'}}}
   if(section==='schedule'){if(!queue)return {ok:false,code:'queue_disabled'};return queue.enqueue({tenantId:t,actorId:u.id,mode:'manual',...b})}
   return tenantTransaction(pool,t,async c=>{

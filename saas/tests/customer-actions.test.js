@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {validateAction} from '../core/customer-actions.js';
 test('channel settings prohibit auto-live and invalid timezones',()=>{assert.equal(validateAction('channels',{channelId:'-100123',paused:false,timezone:'Asia/Tehran',quietStart:'00:00',quietEnd:'09:00',publicationMode:'draft'}).channelId,'-100123');assert.throws(()=>validateAction('channels',{channelId:'-100123',paused:false,timezone:'invalid',quietStart:'00:00',quietEnd:'09:00',publicationMode:'automatic'}));});
-test('source references remain unapproved and unsafe URL forms rejected',()=>{assert.equal(validateAction('sources',{channelId:'-100123',kind:'rss',uri:'https://example.test/rss',permission:'pending'}).permission,'pending');for(const uri of ['file:///etc/passwd','http://example.test','https://user:pass@example.test','https://127.0.0.1/x','https://localhost'])assert.throws(()=>validateAction('sources',{channelId:'-100123',kind:'rss',uri,permission:'pending'}));assert.throws(()=>validateAction('sources',{channelId:'-100123',kind:'rss',uri:'https://example.test',permission:'authorized'}))});
+test('source references remain unapproved and unsafe URL forms rejected',()=>{assert.equal(validateAction('sources',{channelId:'-100123',kind:'rss',uri:'https://example.com/rss',permission:'pending'}).permission,'pending');for(const uri of ['file:///etc/passwd','http://example.test','https://user:pass@example.test','https://127.0.0.1/x','https://localhost'])assert.throws(()=>validateAction('sources',{channelId:'-100123',kind:'rss',uri,permission:'pending'}));assert.throws(()=>validateAction('sources',{channelId:'-100123',kind:'rss',uri:'https://example.test',permission:'authorized'}))});
 test('draft and support payloads enforce bounds and no arbitrary tenant',()=>{assert.deepEqual(validateAction('drafts',{channelId:'-100123',body:' original draft ',tenantId:'evil'}),{channelId:'-100123',body:'original draft'});assert.throws(()=>validateAction('drafts',{channelId:'-100123',body:'x'.repeat(5000)}));assert.throws(()=>validateAction('support',{subject:''}));assert.throws(()=>validateAction('settings',{locale:'other'}))});
 test('customer schedule accepts only explicit text draft approval fields and future ISO instants',()=>{
  const input={postId:'post-1',channelId:'-100123',scheduledAt:'2026-12-27T15:00:00Z',expiresAt:'2026-12-27T16:00:00Z'};
@@ -18,4 +18,18 @@ test('source consent and revocation bind authenticated tenant and actor and neve
  assert.deepEqual(await action(u,'source-consent',input),{ok:true});
  await assert.rejects(action(u,'source-consent',{...input,tenantId:'evil'}));
  assert.deepEqual(await action(u,'source-revoke',{channelId:input.channelId,sourceId:input.sourceId}),{ok:true});
+});
+test('profile updates bind session scope and sample controls reject injected tenant',async()=>{
+ const {createCustomerActions}=await import('../core/customer-actions.js');
+ const u={tenantId:'tenant-safe',id:'1234'};
+ const body={channelId:'-100123',expectedRevision:0,profile:{language:'ckb',topic:'culture',style:'friendly',minChars:20,maxChars:100,emojiPolicy:'none',emojis:[],hashtags:[],signature:'',types:['text']}};
+ const svc={update:async x=>{assert.equal(x.tenantId,u.tenantId);assert.equal(x.actorId,u.id);assert.equal(x.expectedRevision,0);return {ok:true,revision:1}}};
+ const act=createCustomerActions(null,null,null,svc);
+ assert.equal((await act(u,'profiles',body)).revision,1);
+ await assert.rejects(act(u,'profiles',{...body,tenantId:'other'}));
+});
+test('source references containing credential material are rejected before storage',()=>{
+ for(const uri of ['https://example.com/feed?token=abc','https://example.com/bot123:aBc','https://example.com/feed#secret','https://example.com/feed?api_key=x'])
+ assert.throws(()=>validateAction('sources',{channelId:'-100123',kind:'rss',uri,permission:'pending'}));
+ assert.throws(()=>validateAction('sources',{channelId:'-100123',kind:'telegram',uri:'https://t.me/+PrivateInvite',permission:'pending'}));
 });

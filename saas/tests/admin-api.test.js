@@ -30,3 +30,9 @@ test('AI plan caps and explicit provider configuration reject unbounded or fabri
  assert.equal(validateModel({...m,inputMicrousdPerMillionTokens:-1}),null);
  assert.equal(validateModel({...m,apiKey:'secret'}),null);
 });
+test('privileged commercial credential and promotion routes reject fabricated principal and secret never returned',async()=>{
+ const api=createAdminApi({}, {}, null, null, null,{status:async()=>{throw Error('must not query')}},{listPromotions:async()=>{throw Error('must not query')}});
+ const fake={role:'super_admin',id:'fake'};
+ assert.equal((await api({principal:fake,section:'provider-credential',method:'GET'})).status,403);
+ assert.equal((await api({principal:fake,section:'promotions',method:'GET'})).status,403);
+});
