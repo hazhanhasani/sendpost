@@ -1,3 +1,4 @@
+import {createAutomaticConsentControl} from '../queue/automatic-publication.js';
 import {canAdmin} from '../admin/auth.js';
 import {createScheduledDraftControl} from './scheduled-drafts.js';
 import {int,hash,validDay,validZone,validQuiet,localDate,dayWindow,calendarMinutes,channelSlots,allocateSlots} from './planner.js';
@@ -20,7 +21,7 @@ async function entitlement(c,t,now){
  const s=await one(c,"SELECT b.id,b.limits,b.starts_at,b.ends_at FROM billing_subscriptions b JOIN saas_tenants t ON t.id=b.tenant_id WHERE b.tenant_id=$1 AND NOT t.disabled AND b.revoked_at IS NULL AND b.starts_at<=$2 AND b.ends_at>$2 ORDER BY b.starts_at DESC,b.id DESC LIMIT 1 FOR SHARE OF b,t",[t,iso(now)]);
  return s&&int(s.limits?.posts,1,2147483647)&&int(s.limits?.channels,1,2147483647)&&Array.isArray(s.limits.postTypes)&&s.limits.postTypes.includes('text')?s:null;
 }
-export function createScheduleSubsystem(pool,{now=()=>Date.now(),planningEnabled=false,tenantBatch=4}={}){
+export function createScheduleSubsystem(pool,{now=()=>Date.now(),planningEnabled=false,tenantBatch=4,connectionCurrent=undefined}={}){
  if(typeof pool?.connect!=='function'||typeof now!=='function'||typeof planningEnabled!=='boolean'||!int(tenantBatch,1,16))throw Error('invalid_schedule_subsystem');
  const tx=async(t,fn)=>{const c=await pool.connect();try{await c.query('BEGIN');await c.query("SELECT set_config('app.tenant_id',$1,true)",[t]);const v=await fn(c);await c.query('COMMIT');return v}catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}};
  const safe=async fn=>{try{return await fn()}catch{return fail('schedule_unavailable')}};
@@ -157,6 +158,7 @@ export function createScheduleSubsystem(pool,{now=()=>Date.now(),planningEnabled
  }
  return {
   scheduled:createScheduledDraftControl(pool,{now,enabled:planningEnabled}),
+  automatic:createAutomaticConsentControl(pool,{now,connectionCurrent}),
   customer:{listConfig:user=>listConfig(who(user)),configure:(user,input)=>configure(who(user),input),preview:(user,input)=>preview(who(user),input)},
   admin:{status:runtimeStatus,setRuntime:changeGate,listConfig:(principal,tenantId)=>listConfig(admin(principal,tenantId,'channels.read')),configure:(principal,tenantId,input)=>configure(admin(principal,tenantId,'channels.write'),input),preview:(principal,tenantId,input)=>preview(admin(principal,tenantId,'channels.read'),input)},
   planner:{async planDay(tenantId,input){

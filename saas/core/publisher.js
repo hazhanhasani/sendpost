@@ -12,7 +12,7 @@ export function createPublisher({enabled=false,repo,telegram}){
   if(job.tenantId!==tenantId||job.id!==jobId||job.kind!=='text'||typeof job.body!=='string'||!job.body.trim()){
     await settle({state:'failed',errorCode:'invalid_job'});return false
   }
-  let permitted=false;try{permitted=await telegram.verify(job.channelId,job.actorId,job.publicationRevision,job.body)}catch{}
+  let permitted=false;try{permitted=await telegram.verify(job.channelId,job.actorId,job.publicationRevision,job.body,...(job.mode?[job.mode]:[]))}catch{}
   if(!permitted){await settle({state:'failed',errorCode:'channel_permission'});return false}
   // A false authorization could mean another process consumed the fence.
   // Leave the reservation for conservative expiry rather than release it.

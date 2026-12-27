@@ -193,7 +193,7 @@ async function quotaStillFits(c,t,ch,modelId,time,limits){
  return true;
 }
 /** Commercial runtime only; no tenant BYOK or legacy fallbacks, no in-memory key cache. */
-export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabled=false,now=()=>Date.now(),maxReservationAgeMs=300000}={}){
+export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabled=false,now=()=>Date.now(),maxReservationAgeMs=300000,connectionCurrent=undefined}={}){
  if(typeof pool?.connect!=='function'||!safeId(tenantId)||typeof now!=='function'||!integer(maxReservationAgeMs,1000,900000))deny('invalid_credential_config');
  const key=derived(masterKey);
  return {async resolveKey(arg){
@@ -232,7 +232,7 @@ export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabl
    if(!await quotaStillFits(c,tenantId,arg.channelId,arg.modelId,t,limits))return null;
    const admission=await readAIRuntime(c,t),model=admission.eligibleModels.find(x=>x.id===arg.modelId);
    if(!admission.enabled||r.runtime_revision!==admission.revision||!model||arg.inputTokenBound+arg.maxOutputTokens>model.contextWindow)return null;
-   if(!await validateScheduledDraft(c,{tenantId,requestId:r.request_id,aiRevision:r.runtime_revision,when:t}))return null;
+   if(!await validateScheduledDraft(c,{tenantId,requestId:r.request_id,aiRevision:r.runtime_revision,when:t,connectionCurrent}))return null;
    const credential=await one(c,`SELECT ${metadataColumns},encrypted_key FROM saas_commercial_ai_credentials
      WHERE provider_id=$1 AND state='configured' FOR SHARE`,[arg.providerId]);
    if(!credential)return null;
