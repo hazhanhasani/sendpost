@@ -40,7 +40,7 @@ const receiptSql=`SELECT (count(*) FILTER(WHERE paid_at>=$2 AND paid_at<$3))::te
  (count(*) FILTER(WHERE refunded_at>=$2 AND refunded_at<$3))::text AS refund_count,
  COALESCE(sum(amount) FILTER(WHERE refunded_at>=$2 AND refunded_at<$3),0)::text AS refunded_xtr
  FROM billing_payments WHERE currency='XTR' AND ($1::text IS NULL OR tenant_id=$1) AND ((paid_at>=$2 AND paid_at<$3) OR (refunded_at>=$2 AND refunded_at<$3))`;
-const subscriptionSql=`WITH states AS (SELECT CASE WHEN p.amount<>o.amount OR p.currency<>'XTR' OR o.currency<>'XTR' OR (p.refunded_at IS NOT NULL AND s.revoked_at IS NULL) THEN 'inconsistent'
+const subscriptionSql=`WITH states AS (SELECT CASE WHEN p.amount<>o.amount OR p.currency<>o.currency OR p.currency NOT IN ('XTR','IRR') OR (p.refunded_at IS NOT NULL AND s.revoked_at IS NULL) THEN 'inconsistent'
  WHEN p.refunded_at IS NOT NULL THEN 'refunded' WHEN s.revoked_at IS NOT NULL THEN 'revoked' WHEN s.starts_at>$2 THEN 'scheduled' WHEN s.ends_at<=$2 THEN 'expired' ELSE 'active' END AS status
  FROM billing_subscriptions s JOIN billing_orders o ON o.id=s.order_id AND o.tenant_id=s.tenant_id JOIN billing_payments p ON p.order_id=s.order_id AND p.tenant_id=s.tenant_id WHERE ($1::text IS NULL OR s.tenant_id=$1))
  SELECT ${stateKeys.map(k=>`(count(*) FILTER(WHERE status='${k}'))::text AS ${k}`).join(',')} FROM states`;
