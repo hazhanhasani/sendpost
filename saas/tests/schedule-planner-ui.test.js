@@ -41,3 +41,8 @@ test('owner-only runtime view reports proposals, rejects fabricated state, and e
  assert.equal(normalizeScheduleConfigs({items:[],planningEnabled:true}).planningEnabled,true);
  assert.deepEqual(normalizeSchedulePreview({...preview,persistedPlan:{matchesPreview:false,plannedCount:3,createdAt:row.lastBatchAt}}).persistedPlan,{matchesPreview:false,plannedCount:3,createdAt:row.lastBatchAt});
 });
+
+test('scheduled draft controls distinguish customer opt-in from owner admission; no anonymous view',()=>{
+ assert.ok(getView('customer','scheduled-drafts'));assert.equal(getView('channel_manager','scheduled-drafts'),undefined);assert.equal(getView('administrator','scheduled-drafts'),undefined);
+ assert.ok(getView('super_admin','admin-scheduled-drafts'));assert.equal(getView('administrator','admin-scheduled-drafts'),undefined);assert.equal(getView('customer','admin-scheduled-drafts'),undefined);
+});

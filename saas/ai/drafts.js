@@ -3,6 +3,7 @@ import {createGateway} from './gateway.js';
 import {createPgGatewayStores,verifiedAILimits,aiChannelWithinLimit} from './postgres.js';
 import {validateContentProfile} from '../profiles/policy.js';
 import {canonicalBudget,renderCanonicalDraft} from './content-profile.js';
+import {getScheduledDraftCandidate,linkScheduledDraft,validateScheduledDraft,scheduledDraftId,isScheduledDraftRequest} from '../scheduling/scheduled-drafts.js';
 
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const safeChannel=x=>typeof x==='string'&&/^-[1-9][0-9]{0,19}$/.test(x);
@@ -184,6 +185,7 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
  const requestRow=(c,t,id,locked=false)=>one(c,`SELECT * FROM saas_ai_draft_requests WHERE tenant_id=$1 AND id=$2${locked?' FOR UPDATE':''}`,[t,id]);
  async function context(c,t,j,time){
   if(admission){const a=await admission(c);if(!a.authorized||j.runtime_revision!==a.revision)return null;}
+  if(!await validateScheduledDraft(c,{tenantId:t,requestId:j.id,aiRevision:j.runtime_revision,when:Date.parse(time)}))return null;
   if(j.prompt_revision!==revision||snapshotDigest(j.profile_snapshot,j.policy_snapshot,j.sources_snapshot,j.plan_hash,j.subscription_id)!==j.snapshot_hash)return null;
   const e=await entitlement(c,t,j.channel_id,j.actor_id,time);
   // A changed subscription or immutable purchased-plan snapshot cancels this prepared request.
@@ -206,31 +208,27 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
     WHERE tenant_id=$1 AND id=$2 AND status IN ('pending','running') RETURNING *`,[t,j.id,state,code,iso(now())]);
   return r?response(r):fail('request_state_changed');
  }
- return {
-  // Trusted bridge: materialize only an existing, currently approved fresh sample.
-  // Never accepts raw sample body or consent claims from request parameters.
-  async recordSourceVersion({tenantId:t,channelId:ch,sourceId,versionId,sampleFingerprint}={}){
-   if(!safeId(t)||!safeChannel(ch)||!safeId(sourceId)||!safeId(versionId)||!validFingerprint(sampleFingerprint))return fail('invalid_source');
-   return tx(t,async c=>{
-    const time=iso(now());
-    const row=await one(c,sampleSelect+' AND sm.source_id=$4 AND sm.fingerprint=$5',[t,ch,time,sourceId,sampleFingerprint]);
-    if(!row)return fail('source_not_approved');
-    const saved=await saveVersion(c,row,versionId,time);
-    return saved?{ok:true,versionId,duplicate:saved.duplicate}:fail('version_conflict');
-   })
-  },
-  async prepare({tenantId:t,channelId:ch,actorId,requestId,sourceVersionIds}={}){
-   if(!enabled)return fail('ai_disabled');
-   if(!safeId(t)||!safeChannel(ch)||!safeActor(actorId)||!safeId(requestId))return fail('invalid_request');
-   if(sourceVersionIds!==undefined&&(!Array.isArray(sourceVersionIds)||sourceVersionIds.length>12||!sourceVersionIds.every(safeId)||new Set(sourceVersionIds).size!==sourceVersionIds.length))return fail('invalid_sources');
-   const requested=sourceVersionIds===undefined?null:[...sourceVersionIds].sort(),inputHash=hash({channelId:ch,actorId,sources:requested});
-   return tx(t,async c=>{
-    await lockTenant(c,t);
-    if(!await member(c,t,actorId))return fail('permission_denied');
-    const old=await requestRow(c,t,requestId,true);
-    if(old)return old.actor_id===actorId&&old.input_hash===inputHash?response(old,true):fail('request_conflict');
-    const admitted=admission?await admission(c):null;
-    if(admission&&!admitted?.enabled)return fail('ai_disabled');
+ async function prepareInternal({tenantId:t,channelId:ch,actorId,requestId,sourceVersionIds}={},scheduledSlot=null){
+  if(!enabled)return fail('ai_disabled');
+  if(!safeId(t)||(!scheduledSlot&&(!safeChannel(ch)||!safeActor(actorId)||!safeId(requestId)||isScheduledDraftRequest(requestId))))return fail('invalid_request');
+  if(scheduledSlot&&(!admission||!scheduledDraftId(scheduledSlot)))return fail('invalid_request');
+  if(sourceVersionIds!==undefined&&(!Array.isArray(sourceVersionIds)||sourceVersionIds.length>12||!sourceVersionIds.every(safeId)||new Set(sourceVersionIds).size!==sourceVersionIds.length))return fail('invalid_sources');
+  const requested=sourceVersionIds===undefined?null:[...sourceVersionIds].sort();
+  return tx(t,async c=>{
+   if(scheduledSlot)await c.query("SELECT pg_advisory_xact_lock(hashtext('sendpost.publication:' || $1))",[t]);
+   await lockTenant(c,t);
+   let admitted=null,scheduled=null;
+   if(scheduledSlot){
+    admitted=await admission(c);if(!admitted?.enabled)return fail('ai_disabled');
+    requestId=scheduledDraftId(scheduledSlot);scheduled=await getScheduledDraftCandidate(c,{tenantId:t,slotId:scheduledSlot,aiRevision:admitted.revision,when:now()});
+    if(!scheduled)return fail('scheduled_authorization_changed');actorId=scheduled.actorId;ch=scheduled.channelId;
+   }
+   if(!await member(c,t,actorId))return fail('permission_denied');
+   const inputHash=hash({channelId:ch,actorId,sources:requested});
+   const old=await requestRow(c,t,requestId,true);
+   if(old)return old.actor_id===actorId&&old.input_hash===inputHash&&(!scheduledSlot||await validateScheduledDraft(c,{tenantId:t,requestId,aiRevision:admitted.revision,when:now()}))?response(old,true):fail('request_conflict');
+   admitted=admitted??(admission?await admission(c):null);
+   if(admission&&!admitted?.enabled)return fail('ai_disabled');
     const e=await entitlement(c,t,ch,actorId,iso(now()));
     if(!e)return fail('ai_or_entitlement_unavailable');
     const config=draftProfilePolicy({tenantId:t,channelId:ch,profile:e.profile,limits:e.limits,requireCanonical,profileRevision:e.profile_revision});
@@ -252,9 +250,25 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
     const row=await one(c,`INSERT INTO saas_ai_draft_requests(tenant_id,channel_id,actor_id,id,job_id,subscription_id,input_hash,plan_hash,profile_snapshot,policy_snapshot,sources_snapshot,snapshot_hash,prompt_revision,created_at,updated_at${admission?',runtime_revision':''})
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14${admission?',$15':''}) RETURNING *`,
       [t,ch,actorId,requestId,job,e.sub_id,inputHash,planHash,JSON.stringify(config.profile),JSON.stringify(config.policy),JSON.stringify(sources),snapshotHash,revision,time,...(admission?[admitted.revision]:[])]);
-    return response(row);
+   if(scheduledSlot){await linkScheduledDraft(c,{tenantId:t,slotId:scheduledSlot,requestId,...scheduled,when:now()});await c.query("INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,'scheduled_drafts.prepared',$3)",[t,actorId,requestId]);}
+   return response(row);
+  });
+ }
+ return {
+  // Trusted bridge: materialize only an existing, currently approved fresh sample.
+  // Never accepts raw sample body or consent claims from request parameters.
+  async recordSourceVersion({tenantId:t,channelId:ch,sourceId,versionId,sampleFingerprint}={}){
+   if(!safeId(t)||!safeChannel(ch)||!safeId(sourceId)||!safeId(versionId)||!validFingerprint(sampleFingerprint))return fail('invalid_source');
+   return tx(t,async c=>{
+    const time=iso(now());
+    const row=await one(c,sampleSelect+' AND sm.source_id=$4 AND sm.fingerprint=$5',[t,ch,time,sourceId,sampleFingerprint]);
+    if(!row)return fail('source_not_approved');
+    const saved=await saveVersion(c,row,versionId,time);
+    return saved?{ok:true,versionId,duplicate:saved.duplicate}:fail('version_conflict');
    })
   },
+  prepare:input=>prepareInternal(input),
+  prepareScheduled:(tenantId,slotId)=>prepareInternal({tenantId},slotId),
   async status({tenantId:t,actorId,requestId}={}){
    if(!safeId(t)||!safeActor(actorId)||!safeId(requestId))return fail('invalid_request');
    return tx(t,async c=>{if(!await member(c,t,actorId))return fail('permission_denied');const j=await requestRow(c,t,requestId);return j?.actor_id===actorId?response(j):fail('request_not_found')})

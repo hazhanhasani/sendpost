@@ -3,6 +3,7 @@ import {canAdmin} from '../admin/auth.js';
 import {verifiedAILimits,aiChannelWithinLimit} from './postgres.js';
 import {boundAttemptId,modelFingerprint,validPhase} from './attempt-policy.js';
 import {readAIRuntime,disableAIRuntimeForRotation,claimAIRuntimeSpend} from './runtime-admission.js';
+import {validateScheduledDraft} from '../scheduling/scheduled-drafts.js';
 
 const domain='sendpost-saas:commercial-ai-credential:v1';
 const providerAllowed=x=>x==='freemodel'; // Only the compiled fixed-endpoint commercial transport is supported.
@@ -208,7 +209,7 @@ export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabl
    const limits=verifiedAILimits(active?.limits);
    if(!limits||!await aiChannelWithinLimit(c,tenantId,arg.channelId,active.limits,true)||!limits.allowedModelIds.includes(arg.modelId)||!integer(limits.maxOutputTokens,16,4096)||arg.maxOutputTokens>limits.maxOutputTokens)return null;
    const r=await one(c,`SELECT res.max_tokens,res.max_microusd,res.created_at,m.input_microusd_per_million_tokens AS iprice,
-    m.output_microusd_per_million_tokens AS oprice,m.id,m.provider_id,m.enabled,m.roles,m.priority,m.timeout_ms,d.plan_hash,d.policy_snapshot,d.runtime_revision
+    m.output_microusd_per_million_tokens AS oprice,m.id,m.provider_id,m.enabled,m.roles,m.priority,m.timeout_ms,d.id AS request_id,d.plan_hash,d.policy_snapshot,d.runtime_revision
     FROM saas_ai_reservations res
     JOIN saas_ai_claims claim ON claim.tenant_id=res.tenant_id AND claim.channel_id=res.channel_id AND claim.job_id=res.job_id
     JOIN saas_ai_models m ON m.id=res.model_id AND m.provider_id=res.provider_id
@@ -231,6 +232,7 @@ export function createCommercialCredentialRuntime(pool,{tenantId,masterKey,enabl
    if(!await quotaStillFits(c,tenantId,arg.channelId,arg.modelId,t,limits))return null;
    const admission=await readAIRuntime(c,t),model=admission.eligibleModels.find(x=>x.id===arg.modelId);
    if(!admission.enabled||r.runtime_revision!==admission.revision||!model||arg.inputTokenBound+arg.maxOutputTokens>model.contextWindow)return null;
+   if(!await validateScheduledDraft(c,{tenantId,requestId:r.request_id,aiRevision:r.runtime_revision,when:t}))return null;
    const credential=await one(c,`SELECT ${metadataColumns},encrypted_key FROM saas_commercial_ai_credentials
      WHERE provider_id=$1 AND state='configured' FOR SHARE`,[arg.providerId]);
    if(!credential)return null;

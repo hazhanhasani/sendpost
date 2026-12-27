@@ -1,4 +1,5 @@
 import {canAdmin} from '../admin/auth.js';
+import {createScheduledDraftControl} from './scheduled-drafts.js';
 import {int,hash,validDay,validZone,validQuiet,localDate,dayWindow,calendarMinutes,channelSlots,allocateSlots} from './planner.js';
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const safeChannel=x=>typeof x==='string'&&/^-[1-9]\d{0,19}$/.test(x);
@@ -155,6 +156,7 @@ export function createScheduleSubsystem(pool,{now=()=>Date.now(),planningEnabled
   }catch{return {...counts,enabled:false,failed:counts.failed+1}}finally{ticking=false;}
  }
  return {
+  scheduled:createScheduledDraftControl(pool,{now,enabled:planningEnabled}),
   customer:{listConfig:user=>listConfig(who(user)),configure:(user,input)=>configure(who(user),input),preview:(user,input)=>preview(who(user),input)},
   admin:{status:runtimeStatus,setRuntime:changeGate,listConfig:(principal,tenantId)=>listConfig(admin(principal,tenantId,'channels.read')),configure:(principal,tenantId,input)=>configure(admin(principal,tenantId,'channels.write'),input),preview:(principal,tenantId,input)=>preview(admin(principal,tenantId,'channels.read'),input)},
   planner:{async planDay(tenantId,input){
