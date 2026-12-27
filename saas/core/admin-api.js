@@ -224,6 +224,9 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
    if(canAdmin(principal,'billing.read')){
     const r=(await store.query("SELECT COALESCE(sum(amount) FILTER(WHERE paid_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS today, COALESCE(sum(amount) FILTER(WHERE paid_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS month FROM billing_payments WHERE currency='XTR'")).rows[0];
     metrics.push({key:'revenue_today_xtr',value:r.today,label:'Non-refunded Stars receipts today (UTC)'},{key:'revenue_month_xtr',value:r.month,label:'Non-refunded Stars receipts this month (UTC)'});
+    // Internal global journal: aggregate only. No raw payer, charge, invoice or receipt identifiers.
+    const receipt=(await store.query("SELECT count(*) FILTER(WHERE state='pending')::text AS pending,count(*) FILTER(WHERE state='processing')::text AS processing,count(*) FILTER(WHERE state='applied')::text AS applied,count(*) FILTER(WHERE state='review')::text AS review FROM billing_receipt_inbox")).rows[0];
+    for(const state of ['pending','processing','applied','review'])metrics.push({key:'receipt_'+state,value:receipt[state]});
    }
    if(canAdmin(principal,'channels.read')||canAdmin(principal,'system.read')){
     const tenantRows=(await store.query('SELECT id FROM saas_tenants ORDER BY id LIMIT 201')).rows;
