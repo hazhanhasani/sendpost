@@ -152,3 +152,46 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .monitor-progress::-webkit-progress-bar {background:var(--border,#e6e9f2);border-radius:.5rem}
 .monitor-progress::-webkit-progress-value {background:#6552df;border-radius:.5rem}
 .monitor-progress::-moz-progress-bar {background:#6552df;border-radius:.5rem}
+
+/* Staged setup readiness checklist uses the SendPost dashboard's existing theme. */
+.readiness-gates{margin-block:1.1rem}
+.readiness-gate{font-size:clamp(1rem,2.4vw,1.35rem);font-weight:750}
+.readiness-list{display:grid;gap:.65rem;margin-block:1.1rem}
+.readiness-check{display:grid;grid-template-columns:42px minmax(0,1fr) auto;align-items:center;gap:.85rem;padding:1rem;border:1px solid var(--border,#dfe3ef);border-radius:16px;background:var(--surface,#fff)}
+.readiness-symbol{width:42px;height:42px;display:grid;place-items:center;border-radius:12px;background:rgba(101,82,223,.12);color:#6552df}
+.readiness-symbol[data-state="ready"]{background:rgba(18,158,103,.12);color:#129e67}
+.readiness-symbol[data-state="blocked"]{background:rgba(211,77,85,.12);color:#d34d55}
+.readiness-check h3,.readiness-check p{margin:0;overflow-wrap:anywhere}
+.readiness-row-head{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;margin-block-end:.35rem}
+.readiness-check p{font-size:.875rem;line-height:1.7;color:var(--muted,#667085)}
+.readiness-content{min-width:0}
+@media(max-width:620px){.readiness-check{grid-template-columns:36px minmax(0,1fr)}.readiness-symbol{width:36px;height:36px}.readiness-check .secondary{grid-column:2;justify-self:start}}
+
+/* Confirmed delivery records, never audience engagement. */
+.analytics-overview .metrics{margin-block:1rem}
+.delivery-legend{display:flex;flex-wrap:wrap;gap:.65rem 1rem;margin-block:1rem}
+.delivery-legend-key{display:flex;align-items:center;gap:.4rem;font-size:.8rem;color:var(--muted)}
+.delivery-swatch{display:inline-block;width:10px;height:10px;border-radius:3px}
+[data-outcome="sent"].delivery-swatch,[data-outcome="sent"].delivery-bar{background:#159f80}
+[data-outcome="failed"].delivery-swatch,[data-outcome="failed"].delivery-bar{background:#cf4b68}
+[data-outcome="uncertain"].delivery-swatch,[data-outcome="uncertain"].delivery-bar{background:#db992e}
+[data-outcome="rateLimited"].delivery-swatch,[data-outcome="rateLimited"].delivery-bar{background:#7a69e8}
+.delivery-chart{margin-block:1.5rem}
+.delivery-row{display:grid;grid-template-columns:74px minmax(0,1fr) repeat(1,minmax(140px,auto));gap:.65rem;align-items:center;min-height:30px}
+.delivery-row-label{font-size:.84rem;overflow-wrap:anywhere}
+.delivery-bars{display:flex;direction:ltr;align-items:center;border-radius:6px;overflow:hidden;background:var(--muted-surface);height:12px}
+.delivery-bar{height:100%;flex-shrink:0}
+.delivery-counts{display:grid;grid-template-columns:repeat(4,1fr);gap:.3rem;direction:ltr;font-variant-numeric:tabular-nums;text-align:center;font-size:.82rem}
+.delivery-counts [data-outcome="sent"]{color:var(--mint)}.delivery-counts [data-outcome="failed"]{color:var(--danger)}.delivery-counts [data-outcome="uncertain"]{color:#b77e20}.delivery-counts [data-outcome="rateLimited"]{color:var(--accent)}
+.delivery-missing{font-size:.75rem;color:var(--muted)}
+@media(max-width:620px){.delivery-row{grid-template-columns:54px minmax(0,1fr);gap:.4rem;min-height:42px}.delivery-counts{grid-column:2;grid-row:auto}.delivery-row-label{grid-row:span 2}}
+
+.finance-report .metric-section{margin-block:1.4rem}
+.finance-controls{display:flex;flex-wrap:wrap;gap:.45rem;align-items:flex-start}
+.finance-exact{font-variant-numeric:tabular-nums;unicode-bidi:isolate;overflow-wrap:anywhere;font-size:clamp(1.05rem,2.4vw,1.65rem)}
+@media(max-width:620px){.finance-controls{inline-size:100%}.finance-controls button{flex:1;min-width:9rem}}
+
+.planner-preview-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));align-items:end;gap:.8rem;margin-block:1.2rem}
+.planner-preview-form .field{margin:0}.planner-preview-form .primary{min-height:44px}
+.planner-preview .metric-section{margin-block:1rem}
+@media(max-width:620px){.planner-preview-form{grid-template-columns:1fr}}

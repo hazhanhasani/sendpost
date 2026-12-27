@@ -8,7 +8,7 @@ try{
  await client.query("SELECT pg_advisory_xact_lock(hashtext('sendpost-saas-migrations'))");
  await client.query('CREATE TABLE IF NOT EXISTS saas_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())');
  if((await client.query("SELECT 1 FROM pg_roles WHERE rolname='sendpost_app'")).rowCount){await client.query('REVOKE ALL ON saas_migrations FROM sendpost_app');await client.query('GRANT SELECT ON saas_migrations TO sendpost_app')}
- const dirs=['migrations','billing','ai/migrations','admin/migrations','bot/migrations','queue/migrations','billing/refund-migrations','prompts/migrations','sources/migrations','ai/draft-migrations','profiles/migrations','billing/promo-migrations','ai/credential-migrations','support/migrations','media/migrations','sources/refresh-migrations','billing/lifecycle-migrations'];
+ const dirs=['migrations','billing','ai/migrations','admin/migrations','bot/migrations','queue/migrations','billing/refund-migrations','prompts/migrations','sources/migrations','ai/draft-migrations','profiles/migrations','billing/promo-migrations','ai/credential-migrations','support/migrations','media/migrations','sources/refresh-migrations','billing/lifecycle-migrations','scheduling/migrations'];
  for(const dir of dirs){
   let files;try{files=await readdir(new URL('./'+dir+'/',import.meta.url))}catch(e){if(e.code==='ENOENT')continue;throw e}
   for(const name of files.filter(x=>x.endsWith('.sql')).sort()){

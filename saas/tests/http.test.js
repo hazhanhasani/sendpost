@@ -62,3 +62,23 @@ test('source quality/supplied text routes are authenticated, scoped and CSRF gua
   assert.deepEqual(await(await fetch(base+'media',{headers:{cookie}})).json(),{enabled:false,items:[],code:'media_storage_unavailable'});
  }finally{await new Promise(r=>server.close(r))}
 });
+test('analytics, finance CSV and calendar routes preserve scoped identities and fail closed',async()=>{
+ const {readSession}=await import('../core/auth.js');const seen=[];
+ const analytics={report:async(u,x)=>{seen.push({tenantId:u.tenantId,...x});return {ok:true,engagementAvailable:false}}};
+ const financeReporting={customerCsv:async x=>{seen.push(x);return {csv:'actual,event\r\n',filename:'sendpost-xtr-ledger-2026-12-01-2026-12-27.csv',contentType:'text/csv; charset=utf-8'}},customerReport:async x=>{seen.push(x);return {scope:{tenantId:x.tenantId}}}};
+ const scheduleSubsystem={customer:{preview:async(u,x)=>{seen.push({tenantId:u.tenantId,...x});return {ok:true,slots:[]}},listConfig:async()=>({ok:true,items:[]}),configure:async(u,x)=>{seen.push({tenantId:u.tenantId,input:x});return {ok:true}}}};
+ const server=createServer(createHandler({store:{getCustomer:async()=>user},redis:{incr:async()=>1,expire:async()=>true},ready:async()=>{},sessionKey:secret,origin:'https://example.test',analytics,financeReporting,scheduleSubsystem}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port+'/subscription/api/',token=createSession('42',secret),cookie='sp_session='+token;
+ try{
+  assert.equal((await fetch(base+'finance-report-csv')).status,401);
+  assert.equal((await fetch(base+'finance-report?tenantId=foreign',{headers:{cookie}})).status,400);
+  assert.equal((await fetch(base+'analytics?timezone=UTC&timezone=Asia/Tehran',{headers:{cookie}})).status,400);
+  const a=await fetch(base+'analytics?timezone=UTC',{headers:{cookie}});assert.equal(a.status,200);assert.deepEqual(seen[0],{tenantId:'tenant-a',timezone:'UTC'});
+  const exportResult=await fetch(base+'finance-report-csv',{headers:{cookie}});assert.equal(exportResult.status,200);assert.match(exportResult.headers.get('content-disposition'),/^attachment; filename=/);assert.equal(exportResult.headers.get('cache-control'),'no-store');assert.equal(await exportResult.text(),'actual,event\r\n');assert.deepEqual(seen[1],{tenantId:'tenant-a',userId:'42'});
+  assert.equal((await fetch(base+'schedule-preview',{headers:{cookie}})).status,400);
+  assert.equal((await fetch(base+'schedule-preview?day=2026-12-27',{headers:{cookie}})).status,200);assert.equal(seen[2].tenantId,'tenant-a');
+  const opts={method:'POST',headers:{cookie,origin:'https://example.test','content-type':'application/json'},body:JSON.stringify({channelId:'-100123',cadence:2,jitterMinutes:0,enabled:true,expectedRevision:0,quotaTimezone:'UTC'})};
+  assert.equal((await fetch(base+'schedule-config',opts)).status,400);
+  assert.equal((await fetch(base+'schedule-config',{...opts,headers:{...opts.headers,'x-csrf-token':readSession(token,secret).csrf}})).status,200);
+ }finally{await new Promise(r=>server.close(r))}
+});

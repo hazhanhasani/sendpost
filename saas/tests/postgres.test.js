@@ -20,6 +20,10 @@ import {createCommercialDraftSubsystem} from '../ai/draft-worker.js';
 import {createAdminControlService,createAdminControlRepository} from '../admin/controls.js';
 import {createSubscriptionAdminService,createSubscriptionAdminRepository} from '../billing/subscription-admin.js';
 import {createSourceRefreshSubsystem} from '../sources/refresh.js';
+import {createLaunchReadiness,createReadinessSnapshot} from '../admin/readiness.js';
+import {createAnalyticsService,createAnalyticsRepository} from '../analytics/index.js';
+import {createFinanceReportingService,createFinanceReportingRepository} from '../billing/finance-reporting.js';
+import {createScheduleSubsystem} from '../scheduling/service.js';
 import {createAdminApi} from '../core/admin-api.js';
 import {createStore} from '../core/store.js';
 import {tenantTransaction} from '../core/store.js';
@@ -32,7 +36,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');
   await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../support/migrations/0001-support.sql','../media/migrations/0001-media.sql','../sources/refresh-migrations/0001-refresh.sql','../billing/lifecycle-migrations/0001-subscription-proposals.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../support/migrations/0001-support.sql','../media/migrations/0001-media.sql','../media/migrations/0002-media-validation.sql','../sources/refresh-migrations/0001-refresh.sql','../billing/lifecycle-migrations/0001-subscription-proposals.sql','../scheduling/migrations/0001-scheduling.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
   await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA '+schema+' TO '+role);
@@ -112,7 +116,9 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   now+=31000;const logged=await auth.login({username,password:attempt.password,otp:generateTotp(raw,now),clientKey:'fixture'});assert.ok(logged.principal);
   const lifecycle=createBotLifecycle(createBotLifecycleRepository(restricted),{configuration,masterKey:key,legacyBotId:'9088653821',publicOrigin:'https://obs.bluepanel.sbs',webhookSecret:'',fetcher:async()=>{throw Error('network prohibited')}});
   const support=createSupportService(createSupportRepository(restricted));
-  const api=createAdminApi(createStore(restricted),createBillingRepository(restricted),null,null,null,createCommercialCredentialAdmin(restricted,{masterKey:key}),createPromotionService(createPromotionRepository(restricted)),lifecycle,support,createAdminControlService(createAdminControlRepository(restricted)),{sample:async()=>({scope:'api_container',services:{database:{state:'ready'}}})},createSubscriptionAdminService(createSubscriptionAdminRepository(restricted),{lifecycleExecutionEnabled:false}));
+  const readiness=createLaunchReadiness({snapshot:createReadinessSnapshot(restricted),monitoring:{sample:async()=>({services:{database:{state:'ready'},redis:{state:'ready'},worker:{state:'ready'}}})},botLifecycle:lifecycle});
+  const finance=createFinanceReportingService(createFinanceReportingRepository(restricted)),schedule=createScheduleSubsystem(restricted,{planningEnabled:false});
+  const api=createAdminApi(createStore(restricted),createBillingRepository(restricted),null,null,null,createCommercialCredentialAdmin(restricted,{masterKey:key}),createPromotionService(createPromotionRepository(restricted)),lifecycle,support,createAdminControlService(createAdminControlRepository(restricted)),{sample:async()=>({scope:'api_container',services:{database:{state:'ready'}}})},createSubscriptionAdminService(createSubscriptionAdminRepository(restricted),{lifecycleExecutionEnabled:false}),readiness,finance,schedule);
   const m={id:'fixture-model',providerId:'freemodel',roles:['writer','editor'],priority:3,inputMicrousdPerMillionTokens:100,outputMicrousdPerMillionTokens:120,timeoutMs:1000,enabled:false};
   assert.equal((await api({principal:logged.principal,section:'providers',method:'POST',body:m})).status,200);
   assert.equal((await api({principal:logged.principal,section:'providers',method:'GET'})).body.items[0].roles,'writer,editor');
@@ -148,6 +154,15 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   const proposal=await api({principal:logged.principal,section:'subscription-proposals',method:'POST',body:{action:'create',requestId:randomUUID(),kind:'extension',tenantId:'a',targetSubscriptionId:subscriptions[0].subscriptionId,durationDays:7,reason:'customer_support'}});assert.equal(proposal.status,200);assert.equal(proposal.body.executionEnabled,false);
   const proposed=(await api({principal:logged.principal,section:'subscription-proposals',method:'GET'})).body.items;assert.equal(proposed.length,1);
   const refresh=createSourceRefreshSubsystem(restricted,{networkEnabled:false});assert.equal((await refresh.worker.tick()).attempted,0);
+  const check=(await api({principal:logged.principal,section:'readiness',method:'GET'})).body;assert.equal(check.productionReady,false);assert.equal(check.items.find(x=>x.key==='customer_bot').state,'staged');
+  const f=(await api({principal:logged.principal,section:'finance-report',method:'GET',query:new URLSearchParams('tenantId=a')})).body;assert.equal(f.receipts.confirmedReceivedXtr,'10');
+  const csv=await api({principal:logged.principal,section:'finance-report-csv',method:'GET',query:new URLSearchParams('tenantId=a')});assert.equal(csv.status,200);assert.equal(csv.attachment.contentType,'text/csv; charset=utf-8');
+  const cfg=(await api({principal:logged.principal,section:'schedule-config',method:'GET',query:new URLSearchParams('tenantId=a')})).body.items;assert.ok(cfg.some(x=>x.channelId==='-1001'&&x.configured===false&&x.revision===0));
+  const configured=await api({principal:logged.principal,section:'schedule-config',method:'POST',body:{tenantId:'a',channelId:'-1001',cadence:2,jitterMinutes:0,enabled:true,expectedRevision:0,quotaTimezone:'Asia/Tehran'}});assert.equal(configured.status,200);
+  const tomorrow=new Date(Date.now()+86400000).toISOString().slice(0,10);const preview=await api({principal:logged.principal,section:'schedule-preview',method:'GET',query:new URLSearchParams({tenantId:'a',day:tomorrow})});assert.equal(preview.status,200);assert.equal(preview.body.planningEnabled,false);assert.equal(preview.body.slots.length,2);
+  assert.equal((await schedule.planner.planDay('a',{day:tomorrow})).code,'planning_disabled');
+  const analytics=createAnalyticsService(createAnalyticsRepository(restricted));const delivery=await analytics.report({tenantId:'a',id:'42',role:'customer'},{timezone:'UTC'});assert.equal(delivery.ok,true);assert.equal(delivery.totals.sent,1);assert.equal(delivery.engagementAvailable,false);
+
 
 
 

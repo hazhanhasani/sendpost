@@ -1,8 +1,13 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
+import {exactQuery,financeQuery} from './query.js';
 import {validateInitData,createSession,readSession,requireCsrf} from './auth.js';
 const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 const send=(res,status,value,extra={})=>{res.writeHead(status,{...headers,...extra});res.end(JSON.stringify(value))};
+const sendCsv=(res,r)=>{
+ if(!r||typeof r.csv!=='string'||Buffer.byteLength(r.csv)>1048576||r.contentType!=='text/csv; charset=utf-8'||typeof r.filename!=='string'||!/^sendpost-xtr-ledger-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.csv$/.test(r.filename))return send(res,503,{error:'export_unavailable'});
+ res.writeHead(200,{...headers,'Content-Type':r.contentType,'Content-Disposition':'attachment; filename="'+r.filename+'"'});res.end(r.csv)
+};
 function equal(a,b){if(typeof a!=='string'||typeof b!=='string')return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y)}
 async function body(req){if(!String(req.headers['content-type']||'').startsWith('application/json'))throw Error('invalid_content_type');const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>128*1024)throw Error('body_too_large');chunks.push(c)}return JSON.parse(Buffer.concat(chunks).toString())}
 const adminCookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_admin='))?.slice(16);
@@ -18,7 +23,7 @@ const sectionQueries={
  profiles:['SELECT id,title,profile FROM saas_channels WHERE tenant_id=$1 LIMIT 100',['id','title','profile']]
 };
 const files={'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,profileService,supportService,draftSubsystem,sourceRefresh}){
+export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -70,21 +75,35 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
     if(method==='POST'&&path==='/subscription/api/admin/bot-health'){
      const k='saas:bot-health:'+principal.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);if(n>3)return send(res,429,{error:'rate_limit'});
     }
-    const result=await adminApi({principal,section:path.slice('/subscription/api/admin/'.length),method,body:method==='POST'?await body(req):undefined});
-    return send(res,result.status,result.body)
+    const result=await adminApi({principal,section:path.slice('/subscription/api/admin/'.length),method,body:method==='POST'?await body(req):undefined,query:url.searchParams});
+    return result.status===200&&result.attachment?sendCsv(res,result.attachment):send(res,result.status,result.body)
    }
    const session=readSession(cookie(req),sessionKey);if(!session)return send(res,401,{error:'authentication_required'});
    const u=await store.getCustomer(session.userId);if(!u)return send(res,403,{error:'account_disabled'});
    // Admin requires separate enrolled MFA; Telegram login alone is not sufficient.
    if(path.startsWith('/subscription/api/admin/')||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'privileged_mfa_required'});
    const key='saas:api:'+u.id;const count=await redis.incr(key);if(count===1)await redis.expire(key,60);if(count>120)return send(res,429,{error:'rate_limit'});
-   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(section==='source-supplied'){if(!sourceRefresh)return send(res,503,{error:'source_ingestion_unavailable'});const r=await sourceRefresh.customer.ingestSupplied(u,await body(req));return send(res,r.ok?200:409,r)}if(section==='draft-generate'){if(!draftSubsystem)return send(res,503,{error:'ai_disabled'});const r=await draftSubsystem.customer.prepare(u,await body(req));return send(res,r.ok?200:409,r)}if(!customerActions||!['settings','support','drafts','channels','sources','schedule','source-consent','source-revoke','profiles','profile-samples','profile-sample-revoke','support-reply','notification-read'].includes(section))return send(res,501,{error:'operation_not_enabled'});const r=await customerActions(u,section,await body(req));return send(res,r.ok?200:409,r)}
+   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(section==='schedule-config'){if(!scheduleSubsystem)return send(res,503,{error:'schedule_unavailable'});const r=await scheduleSubsystem.customer.configure(u,await body(req));return send(res,r.ok?200:409,{...r,planningEnabled:false})}if(section==='source-supplied'){if(!sourceRefresh)return send(res,503,{error:'source_ingestion_unavailable'});const r=await sourceRefresh.customer.ingestSupplied(u,await body(req));return send(res,r.ok?200:409,r)}if(section==='draft-generate'){if(!draftSubsystem)return send(res,503,{error:'ai_disabled'});const r=await draftSubsystem.customer.prepare(u,await body(req));return send(res,r.ok?200:409,r)}if(!customerActions||!['settings','support','drafts','channels','sources','schedule','source-consent','source-revoke','profiles','profile-samples','profile-sample-revoke','support-reply','notification-read'].includes(section))return send(res,501,{error:'operation_not_enabled'});const r=await customerActions(u,section,await body(req));return send(res,r.ok?200:409,r)}
    if(method!=='GET')return send(res,405,{error:'method_not_allowed'});
    if(path==='/subscription/api/session')return send(res,200,{user:{displayName:u.displayName,role:u.role,locale:u.locale},tenant:{name:u.tenantName},csrfToken:session.csrf});
    const section=path.slice('/subscription/api/'.length);
    if(section==='dashboard'){
     const [channels,posts]=await Promise.all([store.listChannels(u.id),store.tenantQuery(u.tenantId,"SELECT count(*)::int AS count FROM saas_posts WHERE tenant_id=$1 AND state='sent'",[u.tenantId])]);
     return send(res,200,{metrics:[{key:'channels',value:channels.length},{key:'published',value:posts.rows[0].count}],channels,entitlement:billing?await billing.entitlement(u.tenantId):null})
+   }
+   if(section==='analytics'){
+    if(!analytics)return send(res,503,{error:'analytics_unavailable'});
+    const x=exactQuery(url.searchParams,['channelId','from','to','timezone']);const r=await analytics.report(u,x);return send(res,r.ok?200:409,r);
+   }
+   if(['finance-report','finance-report-csv'].includes(section)){
+    if(u.role!=='customer')return send(res,403,{error:'permission_denied'});
+    if(!financeReporting)return send(res,503,{error:'finance_unavailable'});
+    try{const x=financeQuery(url.searchParams);const r=await financeReporting[section==='finance-report'?'customerReport':'customerCsv']({tenantId:u.tenantId,userId:u.id,...x});return section==='finance-report'?send(res,200,r):sendCsv(res,r)}catch(e){const code=['ACCESS_DENIED','EXPORT_ROW_LIMIT'].includes(e?.code)?e.code:'invalid_finance_request';return send(res,code==='ACCESS_DENIED'?403:400,{error:code})}
+   }
+   if(['schedule-config','schedule-preview'].includes(section)){
+    if(!scheduleSubsystem)return send(res,503,{error:'schedule_unavailable'});
+    const x=exactQuery(url.searchParams,section==='schedule-preview'?['day']:[]);if(section==='schedule-preview'&&!x.day)return send(res,400,{error:'invalid_request'});
+    const r=section==='schedule-preview'?await scheduleSubsystem.customer.preview(u,x):await scheduleSubsystem.customer.listConfig(u);return send(res,r.ok?200:409,{...r,planningEnabled:false});
    }
    if(section==='source-quality'){
     if(!sourceRefresh)return send(res,503,{error:'source_quality_unavailable'});
@@ -118,6 +137,6 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
    if(section==='subscription'&&billing)return send(res,200,{items:[await billing.entitlement(u.tenantId)].filter(Boolean)});
    if(sectionQueries[section]){const [sql,columns]=sectionQueries[section];const r=await store.tenantQuery(u.tenantId,sql,[u.tenantId]);return send(res,200,{items:r.rows,columns:columns.map(key=>({key}))})}
    return send(res,501,{error:'section_not_enabled'})
-  }catch(e){if(!res.headersSent)send(res,['invalid_content_type','body_too_large','csrf_failed','invalid_action'].includes(e.message)?400:503,{error:'request_failed'});else res.end()}
+  }catch(e){if(!res.headersSent)send(res,['invalid_content_type','body_too_large','csrf_failed','invalid_action','invalid_query'].includes(e.message)?400:503,{error:'request_failed'});else res.end()}
  }
 }
