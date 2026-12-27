@@ -10,10 +10,10 @@ export function createBillingRepository(pool) {
       await q('BEGIN');
       const tx={
         getPlan:id=>one(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits
-          FROM billing_plans p JOIN billing_plan_versions v ON v.id=p.current_version_id AND v.plan_id=p.id WHERE p.id=$1 AND p.active`,[id]),
+          FROM billing_plans p JOIN billing_plan_versions v ON v.id=p.current_version_id AND v.plan_id=p.id WHERE p.id=$1 AND p.active AND v.currency='XTR' AND v.amount>0`,[id]),
         currentVersion:v=>one(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits
           FROM billing_plans p JOIN billing_plan_versions v ON p.current_version_id=v.id AND p.id=v.plan_id
-          WHERE p.active AND v.id=$1 FOR SHARE OF p`,[v]),
+          WHERE p.active AND v.id=$1 AND v.currency='XTR' AND v.amount>0 FOR SHARE OF p`,[v]),
         lookupIntent:(t,p,r)=>one(`SELECT o.*,i.channel_id FROM billing_invoice_intents i JOIN billing_orders o
           ON (i.order_id,i.tenant_id,i.payer_id)=(o.id,o.tenant_id,o.payer_id)
           WHERE i.tenant_id=$1 AND i.payer_id=$2 AND i.request_id=$3 FOR UPDATE OF o`,[t,p,r]),
@@ -39,17 +39,20 @@ export function createBillingRepository(pool) {
         insertSubscription:s=>one('INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8) RETURNING *',[s.id,s.order_id,s.tenant_id,s.plan_id,s.plan_version_id,JSON.stringify(s.limits),s.starts_at,s.ends_at]),
         markPaid:id=>one("UPDATE billing_orders SET state='paid' WHERE id=$1 AND state='checkout' RETURNING *",[id]),
         entitlement:(id,at)=>one('SELECT * FROM billing_subscriptions WHERE tenant_id=$1 AND starts_at<=$2 AND ends_at>$2 AND revoked_at IS NULL ORDER BY starts_at DESC LIMIT 1',[id,at]),
+        lockActiveOwner:id=>one("SELECT id FROM saas_admins WHERE id=$1::uuid AND active AND role='super_admin' FOR SHARE",[id]),
         // Admin-only operations; authorized admin/audited caller must invoke explicitly.
-        publishPlanVersion:async ({planId,name,amount,durationDays,limits,active=false,actorId})=>{
-          if(typeof planId!=='string'||!planId||typeof name!=='string'||!name.trim()||!Number.isSafeInteger(amount)||amount<1||amount>2147483647||!Number.isSafeInteger(durationDays)||durationDays<1||durationDays>3660||!limits||typeof limits!=='object'||Array.isArray(limits)||typeof active!=='boolean')throw new Error('INVALID_PLAN');
-          await q('INSERT INTO billing_plans(id,name) VALUES($1,$2) ON CONFLICT(id) DO NOTHING',[planId,name]);
+        publishPlanVersion:async ({planId,name,amount,durationDays,limits,active=false,actorId,starsEnabled=true,createOnly=false})=>{
+          if(typeof planId!=='string'||!planId||typeof name!=='string'||!name.trim()||typeof starsEnabled!=='boolean'||(starsEnabled?(!Number.isSafeInteger(amount)||amount<1||amount>2147483647):amount!==null)||!Number.isSafeInteger(durationDays)||durationDays<1||durationDays>3660||!limits||typeof limits!=='object'||Array.isArray(limits)||typeof active!=='boolean')throw new Error('INVALID_PLAN');
+          const created=await q('INSERT INTO billing_plans(id,name) VALUES($1,$2) ON CONFLICT(id) DO NOTHING',[planId,name]);
+          if(createOnly && !created.rowCount)return null;
           await one('SELECT id FROM billing_plans WHERE id=$1 FOR UPDATE',[planId]);
           const ver=randomUUID();
-          await q("INSERT INTO billing_plan_versions(id,plan_id,name,amount,currency,duration_days,limits) VALUES($1,$2,$3,$4,'XTR',$5,$6::jsonb)",[ver,planId,name,amount,durationDays,JSON.stringify(limits)]);
+          if(starsEnabled)await q("INSERT INTO billing_plan_versions(id,plan_id,name,amount,currency,duration_days,limits) VALUES($1,$2,$3,$4,'XTR',$5,$6::jsonb)",[ver,planId,name,amount,durationDays,JSON.stringify(limits)]);
+          else await q("INSERT INTO billing_plan_versions(id,plan_id,name,amount,currency,stars_enabled,duration_days,limits) VALUES($1,$2,$3,NULL,NULL,false,$4,$5::jsonb)",[ver,planId,name,durationDays,JSON.stringify(limits)]);
           if(actorId)await q('INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES(NULL,$1,$2,$3)',[actorId,'admin.plan.publish',planId]);
           return one('UPDATE billing_plans SET name=$2,current_version_id=$3,active=$4 WHERE id=$1 RETURNING *',[planId,name,ver,active]);
         },
-        listPlans:async()=> (await q(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits FROM billing_plans p JOIN billing_plan_versions v ON v.plan_id=p.id AND p.current_version_id=v.id WHERE p.active ORDER BY v.amount,p.id`)).rows,
+        listPlans:async()=> (await q(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits FROM billing_plans p JOIN billing_plan_versions v ON v.plan_id=p.id AND p.current_version_id=v.id WHERE p.active AND v.currency='XTR' AND v.amount>0 ORDER BY v.amount,p.id`)).rows,
       };
       const result=await fn(tx);await q('COMMIT');return result;
     } catch (e) {try{await q('ROLLBACK');}catch{} throw e;} finally {db.release();}

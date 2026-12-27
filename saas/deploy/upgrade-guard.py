@@ -9,7 +9,7 @@ from pathlib import Path
 SHA = re.compile(r"[a-f0-9]{64}\Z")
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
 SAFE_NAME = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)+\.sql\Z")
-DIRS = {"migrations", "billing", "ai/migrations", "admin/migrations", "bot/migrations", "queue/migrations", "billing/refund-migrations", "prompts/migrations", "sources/migrations", "ai/draft-migrations", "profiles/migrations", "billing/promo-migrations", "ai/credential-migrations", "support/migrations", "media/migrations", "sources/refresh-migrations", "billing/lifecycle-migrations", "scheduling/migrations", "queue/media-migrations", "notifications/migrations", "media/admission-migrations", "billing/receipt-migrations"}
+DIRS = {"migrations", "billing", "ai/migrations", "admin/migrations", "bot/migrations", "queue/migrations", "billing/refund-migrations", "prompts/migrations", "sources/migrations", "ai/draft-migrations", "profiles/migrations", "billing/promo-migrations", "ai/credential-migrations", "support/migrations", "media/migrations", "sources/refresh-migrations", "billing/lifecycle-migrations", "scheduling/migrations", "queue/media-migrations", "notifications/migrations", "media/admission-migrations", "billing/receipt-migrations","billing/bluepal-migrations"}
 WORKFLOWS = {
     ".github/workflows/test.yml", ".github/workflows/panel.yml",
     ".github/workflows/subscription.yml",
