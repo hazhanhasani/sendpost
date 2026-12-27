@@ -3,10 +3,11 @@
 Apply `promo-migrations/0001-promotions.sql` **after** core, billing and central-admin
 migrations. There are no seeded prices, promotions or provider calls. Both operational
 gates default false: `createPromotionService(createPromotionRepository(pool), {enabled:false,
-settlementEnabled:false})`. **Do not enable on production** until exact discounted-order
-creation, checkout and receipt reconciliation have been integrated/tested end-to-end.
-Current billing creates full-price orders and is purposely unchanged; those orders cannot
-bind to a discounted quote. No Stars are spent, transferred or refunded by this module.
+settlementEnabled:false})`. **Do not enable on production** until real Stars checkout/receipt acceptance is independently approved.
+Apply the additive 0002 migration and see [integrated discounted orders](DISCOUNTED-ORDERS.md).
+Synthetic transaction tests now cover exact discounted-order creation and binding, checkout,
+receipt settlement and refund; separate staging bind/settle methods remain disabled.
+No Stars are spent, transferred or refunded by this module.
 
 Central Finance/Super Admin may call `createPromotion({principal,code,kind,discountType,
 discountValue,planId,startsAt,expiresAt,maxRedemptions,referrerTenantId?,eligibleTenantId?,
@@ -38,12 +39,13 @@ pipeline has inserted the actual matching, paid, non-refunded XTR payment. It ch
 order plus all monetary and tenant/payer fields. Repeat settlement with same charge is
 idempotent. A payment after quote expiry or conflicting/unknown receipt requires manual
 reconciliation rather than invented credit. Never invoke settlement from customer JSON.
-Actual checkout integration must serialize first-purchase eligibility with paid-order
-activation, lock using a consistent global order, and atomically bind discounted order
-before invoice dispatch. These requirements are not implemented in the legacy checkout.
+For integrated checkout use createBillingService's quoteId option instead; never call standalone
+settleQuote for an integrated order. The integrated path atomically binds before invoice dispatch
+and settles a verified payment receipt in the same transaction as entitlement activation.
 
 Audit events record IDs/state changes, never raw codes or private payment information.
 Quote/rule snapshots have database-level immutability triggers and unique reservation
 constraints. Revenue reporting in this stage is still the actual billing payment ledger,
 not quote amounts. Telegram digital services use integer XTR (Stars) inside Telegram;
 see https://core.telegram.org/bots/payments-stars and https://core.telegram.org/bots/api#sendinvoice.
+

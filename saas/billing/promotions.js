@@ -38,7 +38,7 @@ export function createPromotionService(repo,{enabled=false,settlementEnabled=fal
   async reserveQuote({tenantId,payerId,planId,code}={}){
    if(!enabled)fail('PROMOTIONS_DISABLED');const tid=stringId(tenantId),pid=payer(payerId),plan=stringId(planId),hash=codeDigest(code);
    return repo.transaction(async tx=>{
-    if(!await tx.getMember(tid,pid))fail('ACCESS_DENIED');await tx.lockTenant(tid);const p=await tx.lockPromotionByCode(hash),now=clock();
+    if(!await tx.getMember(tid,pid))fail('ACCESS_DENIED');await tx.lockTenant(tid);await tx.lockPayer(pid);const p=await tx.lockPromotionByCode(hash),now=clock();
     if(!p||!p.active||p.plan_id!==plan||new Date(p.starts_at)>now||new Date(p.expires_at)<=now||p.eligible_tenant_id&&p.eligible_tenant_id!==tid||p.eligible_payer_id&&p.eligible_payer_id!==pid)fail('PROMOTION_INELIGIBLE');
     if(p.referrer_tenant_id&&(p.referrer_tenant_id===tid||await tx.getMember(p.referrer_tenant_id,pid)))fail('SELF_REFERRAL');
     await tx.expireQuotes(p.id,now);const previous=await tx.findPrevious(p.id,tid,pid);if(previous){if(previous.state==='reserved'&&previous.tenant_id===tid&&previous.payer_id===pid&&previous.plan_id===plan)return result(previous);fail('PROMOTION_ALREADY_USED');}
@@ -68,6 +68,7 @@ export function createPromotionService(repo,{enabled=false,settlementEnabled=fal
    return repo.transaction(async tx=>{
     const q=await tx.lockQuote(quoteId);if(!q)fail('QUOTE_NOT_FOUND');if(q.state==='settled'&&q.charge_id===chargeId)return result(q);if(q.state!=='bound')fail('QUOTE_UNAVAILABLE');
     const payment=await tx.getPayment(chargeId),order=await tx.getOrder(q.order_id);
+    if(order?.promo_quote_id)fail('INTEGRATED_BILLING_REQUIRED');
     if(!payment||!orderMatches(q,order)||order.state!=='paid'||payment.order_id!==q.order_id||payment.tenant_id!==q.tenant_id||payment.payer_id!==q.payer_id||payment.currency!=='XTR'||amount(payment.amount)!==q.payable_amount||payment.refunded_at||new Date(payment.paid_at)<new Date(q.bound_at)||new Date(payment.paid_at)>new Date(q.expires_at))fail('PAYMENT_MISMATCH');
     const now=clock(),settled=await tx.settleQuote(q.id,chargeId,now);if(!settled)fail('QUOTE_UNAVAILABLE');await audit(tx,q.promotion_id,q.id,'settled',now);return result(settled);
    });
@@ -79,6 +80,7 @@ export function createPromotionRepository(pool){return {async transaction(fn){co
   getAdmin:id=>one('SELECT id,role,active FROM saas_admins WHERE id=$1 FOR SHARE',[id]),
   getMember:async(t,p)=>!!await one("SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id JOIN saas_tenants t ON t.id=m.tenant_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role IN ('customer','channel_manager') AND NOT u.disabled AND NOT t.disabled",[t,p]),
   lockTenant:id=>one('SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[id]),
+  lockPayer:id=>one('SELECT id FROM saas_users WHERE id=$1 FOR UPDATE',[id]),
   tenantExists:async t=>!!await one('SELECT 1 FROM saas_tenants WHERE id=$1 AND NOT disabled',[t]),
   hasPaid:async(t,p)=>!!await one('SELECT 1 FROM billing_payments WHERE tenant_id=$1 OR payer_id=$2 LIMIT 1',[t,p]),
   getPlan:id=>one('SELECT p.id,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits FROM billing_plans p JOIN billing_plan_versions v ON v.id=p.current_version_id AND v.plan_id=p.id WHERE p.id=$1 AND p.active',[id]),
@@ -100,3 +102,4 @@ export function createPromotionRepository(pool){return {async transaction(fn){co
   settleQuote:(id,charge,now)=>one("UPDATE billing_promo_quotes SET charge_id=$2,settled_at=$3,state='settled' WHERE id=$1 AND state='bound' RETURNING *",[id,charge,now]),
   audit:a=>q('INSERT INTO billing_promo_audit(promotion_id,quote_id,event,at,admin_id) VALUES($1,$2,$3,$4,$5)',[a.promotion_id,a.quote_id,a.event,a.at,a.admin_id]),
  };const result=await fn(tx);await q('COMMIT');return result;}catch(e){try{await q('ROLLBACK');}catch{}throw e;}finally{db.release();}}};}
+
