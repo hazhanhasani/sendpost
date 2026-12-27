@@ -12,7 +12,7 @@ export function createTelegramAdapter(token,{fetcher=fetch}={}){
   const data=await r.json();if(!r.ok||data.ok!==true)throw Error('telegram_request_failed');return data.result
  }}
 }
-export function createStagingBot({store,pool,repo,billing,token,content,profileService}){
+export function createStagingBot({store,pool,repo,billing,token,content,profileService,receiptRecovery}){
  const getScope=async(userId,channelId)=>{const u=await store.getCustomer(userId);return u?{tenantId:u.tenantId,actorId:u.id,...(channelId?{channelId}:{})}:null};
  const customerStore={...store,
   async listProfiles(userId){const scope=await getScope(userId);return scope&&profileService?profileService.list(scope):[]},
@@ -40,7 +40,7 @@ export function createStagingBot({store,pool,repo,billing,token,content,profileS
   // Paid checkout is deliberately disabled in this release. No live purchase,
   // even when a plan exists, pending full production financial certification.
   startCheckout:async()=>null,preCheckout:async()=>false,
-  async successfulPayment({userId,payment}){const u=await store.getCustomer(userId);if(!u)return false;try{const result=await billing.successfulPayment({from:{id:userId},successful_payment:payment});return !!result}catch{return false}},
+  async successfulPayment(receipt){if(!receiptRecovery)throw Error('receipt_recovery_unavailable');return receiptRecovery.acceptSuccessful(receipt)},
   async isEntitled({userId,planId}){const u=await store.getCustomer(userId);if(!u)return false;const active=await billing.entitlement(u.tenantId);return !!active&&active.plan_version_id===planId}
  };
  return createCustomerBot({store:customerStore,telegram:createTelegramAdapter(token),billing:adapter,content:content??{preview:async()=>null}})

@@ -29,7 +29,7 @@ function fixture(overrides={}) {
     async startCheckout(){return {title:'Monthly',description:'30 day subscription',payload:'opaque-order-key',currency:'XTR',prices:[{label:'Monthly',amount:42}]}},
     async isEntitled(){return entitled},
     async preCheckout(q){return q.currency==='XTR'&&q.total_amount===42},
-    async successfulPayment(e){paymentEvents.push(e);return true}
+    async successfulPayment(e){if(paymentEvents.some(x=>x.updateId===e.updateId))return {status:'duplicate',notify:false};paymentEvents.push(e);return {status:'applied',notify:true}}
   };
   const content={async preview(){previewCount++;return 'Private draft text'}};
   const bot=createCustomerBot({store,telegram,billing,content,...overrides});
@@ -44,7 +44,7 @@ function fixture(overrides={}) {
   const say=async(text)=>bot.handleUpdate(message(text));
   const untilVerify=async()=>{await say('/start');await click('locale:en');await click('register');await click('add');await click('topic:technology');await say('@my_test_channel')};
   const untilPayment=async()=>{await untilVerify();await click('verify');await click('lang:ckb');await click('style:professional');await click('nosources');await click('types:text');await click('plan:0')};
-  return {bot, calls,sessions,accounts,activations,invoices,paymentEvents,message,callback,click,say,untilVerify,untilPayment,findButton,setPermitted(v){permitted=v},setBotPosts(v){botPosts=v},setMember(v){memberStatus=v},setEntitled(v){entitled=v},previewCount:()=>previewCount};
+  return {bot, store,calls,sessions,accounts,activations,invoices,paymentEvents,message,callback,click,say,untilVerify,untilPayment,findButton,setPermitted(v){permitted=v},setBotPosts(v){botPosts=v},setMember(v){memberStatus=v},setEntitled(v){entitled=v},previewCount:()=>previewCount};
 }
 
 test('private customer starts a persisted onboarding and localized home, not an ordinary group or bot message',async()=>{
@@ -123,3 +123,9 @@ test('false/invalid Stars checkout does not send an invoice or activate',async()
  const f=fixture({billing:{startCheckout:async()=>({currency:'USD',prices:[{amount:42}]}),isEntitled:async()=>false,preCheckout:async()=>false,successfulPayment:async()=>false}});
  await f.untilPayment();await f.click('pay');assert.equal(f.invoices.length,0);assert.equal(f.activations.length,0);
 });
+
+test('receipt recovery pending is not acknowledged as recorded or silently rejected',async()=>{const f=fixture({billing:{startCheckout:async()=>null,isEntitled:async()=>false,preCheckout:async()=>false,successfulPayment:async()=>({status:'retry',notify:false})}});const update={update_id:111,message:{from:{id:7,is_bot:false},chat:{id:7,type:'private'},successful_payment:{currency:'XTR',total_amount:42,invoice_payload:'opaque-order-key',telegram_payment_charge_id:'fake-charge'}}};await assert.rejects(f.bot.handleUpdate(update),/payment_reconciliation_pending/);assert.equal(f.calls.length,0);});
+test('paysupport fallback gives actionable support without a payment link',async()=>{const f=fixture();delete f.store.getSection;await f.say('/paysupport');assert.match(f.calls.at(-1).payload.text,/dashboard.*Support.*ticket/);assert.match(f.calls.at(-1).payload.text,/Do not pay again/);});
+test('unimplemented native recurring invoice is rejected',async()=>{const f=fixture({billing:{startCheckout:async()=>({title:'Monthly',description:'30 day',payload:'opaque-order-key',currency:'XTR',prices:[{amount:42}],subscription_period:2592000}),isEntitled:async()=>false,preCheckout:async()=>false,successfulPayment:async()=>({status:'review',notify:true})}});await f.untilPayment();await f.click('pay');assert.equal(f.invoices.length,0);});
+
+test('precheckout replay answers from order adapter rather than generic claim',async()=>{const f=fixture();const q={update_id:300,pre_checkout_query:{id:'q-repeat',from:{id:7,is_bot:false},currency:'XTR',total_amount:42,invoice_payload:'opaque-order-key'}};await f.bot.handleUpdate(q);await f.bot.handleUpdate(q);assert.equal(f.calls.filter(x=>x.method==='answerPreCheckoutQuery').length,2);});

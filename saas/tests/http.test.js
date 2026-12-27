@@ -130,3 +130,26 @@ test('media bridge absent by default and never reads a body or creates real ingr
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port+'/subscription/api/',token=createSession('42',secret);
  try{const r=await fetch(base+'media-upload',{method:'POST',headers:{cookie:'sp_session='+token,origin:'https://example.test','x-csrf-token':readSession(token,secret).csrf,'content-type':'application/json'},body:'{}'});assert.equal(r.status,503)}finally{await new Promise(r=>server.close(r))}
 });
+test('staged Telegram receipt ingress requires verification and refuses unconfirmed acknowledgement',async()=>{
+ const webSecret='fixture-dedicated-webhook-secret',seen=[];let outcome={status:'retry'},refund={status:'retry'};
+ const bot={handleUpdate:async(u,ctx)=>{seen.push({kind:'receipt',updateId:u.update_id,verified:ctx.webhookSecret===webSecret});return outcome}};
+ const receiptRecovery={acceptRefund:async({update,secret})=>{seen.push({kind:'refund',updateId:update.update_id,verified:secret===webSecret});return refund}};
+ const server=createServer(createHandler({store:{},redis:{},ready:async()=>{},sessionKey:secret,origin:'https://example.test',bot,webhookSecret:webSecret,receiptRecovery}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/subscription/telegram';
+ const post=(body,key=webSecret)=>fetch(url,{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':key},body:JSON.stringify(body)});
+ const paid={update_id:111,message:{successful_payment:{fixture:true}}},refunded={update_id:112,message:{refunded_payment:{fixture:true}}};
+ try{
+  assert.equal((await post(paid,'invalid-secret')).status,401);assert.equal(seen.length,0);
+  assert.equal((await post(paid)).status,503);assert.equal(seen[0].verified,true);
+  outcome={status:'ignored'};assert.equal((await post(paid)).status,503);
+  outcome={status:'payment_recorded'};assert.equal((await post(paid)).status,200);
+  outcome={status:'duplicate'};assert.equal((await post(paid)).status,200);
+  assert.equal((await post(refunded)).status,503);refund={status:'applied'};assert.equal((await post(refunded)).status,200);
+  refund={status:'duplicate'};assert.equal((await post(refunded)).status,200);
+  assert.ok(seen.every(x=>x.verified));
+ }finally{await new Promise(r=>server.close(r))}
+});
+test('successful receipt cannot reach future bot without durable recovery configured',async()=>{
+ let called=false;const server=createServer(createHandler({store:{},redis:{},ready:async()=>{},sessionKey:secret,origin:'https://example.test',bot:{handleUpdate:async()=>{called=true;return {status:'payment_recorded'}}},webhookSecret:'fixture-secret'}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));try{const r=await fetch('http://127.0.0.1:'+server.address().port+'/subscription/telegram',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':'fixture-secret'},body:JSON.stringify({update_id:1,message:{successful_payment:{fixture:true}}})});assert.equal(r.status,503);assert.equal(called,false)}finally{await new Promise(r=>server.close(r))}
+});

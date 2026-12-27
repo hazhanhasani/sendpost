@@ -77,3 +77,18 @@ test('provider catalog is owner-only explicitly confirmed POST with current revi
  const bad=createAdminApi({}, {},null,null,null,{inspectCatalog:async()=>{throw Error('secret-never-echo')}});
  assert.deepEqual(await bad(req),{status:409,body:{error:'catalog_unavailable'}});
 });
+test('receipt recovery dashboard shows only exact aggregate states to billing roles',async()=>{
+ const {createAdminAuth}=await import('../admin/auth.js');let queried=false;
+ const auth=role=>createAdminAuth({transaction:fn=>fn({getSession:async()=>({admin_id:'fixture',username:'owner',role})})},{masterKey:Buffer.alloc(32,7)}).authenticate('a'.repeat(43));
+ const store={query:async sql=>{
+  if(sql.includes('billing_receipt_inbox')){queried=true;assert.ok(!/payer_id|charge_id|invoice_payload|receipt_hash/.test(sql));return {rows:[{pending:'2',processing:'0',applied:'1',review:'1'}]}}
+  if(sql.includes('billing_subscriptions'))return {rows:[{active:0,expired:0}]};
+  if(sql.includes('billing_payments'))return {rows:[{today:'0',month:'0'}]};
+  if(sql.includes('saas_users'))return {rows:[{users:0,active:0}]};
+  if(sql.includes('saas_tenants'))return {rows:[]};
+  throw Error('unexpected query')
+ }};
+ const api=createAdminApi(store,{});const finance=await auth('finance_manager');
+ const r=await api({principal:finance,section:'dashboard',method:'GET'});assert.equal(r.status,200);assert.equal(queried,true);assert.equal(r.body.metrics.find(x=>x.key==='receipt_pending').value,'2');assert.equal(r.body.metrics.find(x=>x.key==='receipt_review').value,'1');assert.equal(JSON.stringify(r.body).includes('charge_id'),false);
+ queried=false;const support=await auth('support_agent');const denied=await api({principal:support,section:'dashboard',method:'GET'});assert.ok([200,403].includes(denied.status));assert.equal(queried,false);assert.ok(!denied.body?.metrics?.some(x=>x.key.startsWith('receipt_')));
+});
