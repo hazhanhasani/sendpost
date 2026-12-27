@@ -25,6 +25,7 @@ import {createAnalyticsService,createAnalyticsRepository} from '../analytics/ind
 import {createFinanceReportingService,createFinanceReportingRepository} from '../billing/finance-reporting.js';
 import {createScheduleSubsystem} from '../scheduling/service.js';
 import {createAdminApi} from '../core/admin-api.js';
+import {createNotificationService,createNotificationRepository} from '../notifications/service.js';
 import {createPrivateWeb} from '../core/private-web.js';
 import {createStore} from '../core/store.js';
 import {tenantTransaction} from '../core/store.js';
@@ -187,6 +188,22 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   const attempts=await Promise.all(['one_user','two_user'].map(username=>web.authenticate({...claim,username},true)));
   assert.equal(attempts.filter(Boolean).length,1);
   const secret=attempts.find(Boolean),webSession=await web.session(secret);
+  const inbox=createNotificationService(createNotificationRepository(restricted));
+  const scope={tenantId:webSession.tenantId,actorId:webSession.userId};
+  assert.equal((await inbox.list(scope)).unreadCount,'0');
+  await assert.rejects(inbox.list({...scope,tenantId:'a'}),{code:'ACCESS_DENIED'});
+  await inbox.updatePreferences({...scope,preferences:{paymentEvents:false}});
+  assert.equal((await inbox.preferences(scope)).paymentEvents,false);
+  const question=await support.open({...scope,subject:'Private web ticket',text:'Question'});
+  assert.equal(question.ok,true);
+  const answer=await api({principal:logged.principal,section:'support',method:'POST',
+    body:{action:'reply',tenantId:scope.tenantId,ticketId:question.ticketId,text:'Response',close:false}});
+  assert.equal(answer.status,200);
+  const updated=await inbox.list(scope);
+  assert.equal(updated.unreadCount,'1');
+  assert.equal(updated.items[0].kind,'support_reply');
+  await inbox.acknowledge({...scope,notificationId:updated.items[0].id});
+  assert.equal((await inbox.list(scope)).unreadCount,'0');
   const fields={topic:'topic',language:'ckb',style:'spoken',signature:'',restrictions:'',references:'',sample:'',draft:'private'};
   const writes=await Promise.all([0,1].map(()=>web.brief(secret,'POST',{revision:0,fields})));
   assert.deepEqual(writes.map(r=>r.status).sort(),[200,409]);
