@@ -44,13 +44,25 @@ test('real PostgreSQL ledger, tenant checks, immutable price, credentials, dupli
   await assert.rejects(service.admin(principal,{action:'set-price',planVersionId:'v',amountToman:199001,expectedPriceId:null,confirm:true}),{code:'revision_conflict'});
   const requestId=randomUUID(),start={action:'start',planVersionId:'v',expectedPriceId:p1.priceId,requestId,confirm:true};await assert.rejects(make(false).customer(session,start),{code:'bluepal_disabled'});
   const o=await service.customer(session,start);assert.equal(o.amountToman,199000);assert.equal(o.state,'pending');assert.equal(requests,1);
+  assert.equal((await make(false).customer(session)).orders[0].paymentUrl,null);
+  at+=1800001;assert.equal((await service.customer(session)).orders[0].paymentUrl,null);
   const p2=await service.admin(principal,{action:'set-price',planVersionId:'v',amountToman:299000,expectedPriceId:p1.priceId,confirm:true});assert.equal((await service.customer(session,start)).orderId,o.orderId);assert.equal(requests,1);
   const verified=await service.customer(session,{action:'verify',orderId:o.orderId});assert.equal(verified.state,'verified');assert.equal(verifies,1);
   assert.equal((await make(true).customer(session,{action:'verify',orderId:o.orderId})).state,'verified');assert.equal(verifies,1);
   const payment=(await query('SELECT amount,currency FROM billing_payments')).rows[0];assert.deepEqual(payment,{amount:1990000,currency:'IRR'});assert.equal((await query('SELECT count(*)::int AS n FROM billing_subscriptions')).rows[0].n,1);
   await assert.rejects(service.customer(session,{...start,requestId:randomUUID()}),{code:'price_changed'});
-  mismatch=true;const bad=await service.customer(session,{...start,expectedPriceId:p2.priceId,requestId:randomUUID()});assert.equal((await service.customer(session,{action:'verify',orderId:bad.orderId})).state,'review');assert.equal((await query('SELECT count(*)::int AS n FROM billing_subscriptions')).rows[0].n,1);
-  const status=await service.admin(principal);assert.equal(status.revenue.grossrial??status.revenue.grossRial,'1990000');assert.ok(!JSON.stringify(status).includes('synthetic-key'));
+  const afterExpiry=await service.customer(session,{...start,expectedPriceId:p2.priceId,requestId:randomUUID()});
+  const rotated=await service.admin(principal,{action:'configure',merchantId:'merchant-next',apiKey:'synthetic-rotated-999',mode:'sandbox',expectedRevision:config.revision,confirm:true});
+  assert.equal((await service.customer(session)).orders[0].paymentUrl,null);
+  await query("UPDATE saas_web_invites SET revoked_at=now() WHERE id=$1",[inviteId]);await assert.rejects(service.customer(session,{action:'verify',orderId:afterExpiry.orderId}),{code:'permission_denied'});
+  await assert.rejects(service.admin({id:ownerId,role:'super_admin'},{action:'reconcile',orderId:afterExpiry.orderId,confirm:true}),{code:'permission_denied'});
+  assert.equal((await service.admin(principal,{action:'reconcile',orderId:afterExpiry.orderId,confirm:true})).state,'verified');
+  assert.equal((await service.admin(principal,{action:'reconcile',orderId:afterExpiry.orderId,confirm:true})).state,'verified');
+  assert.equal((await query('SELECT count(*)::int AS n FROM billing_subscriptions')).rows[0].n,2);
+  await query("UPDATE saas_web_invites SET revoked_at=NULL WHERE id=$1",[inviteId]);
+  await service.admin(principal,{action:'configure',merchantId:'merchant-next',apiKey:'synthetic-rotated-999',mode:'live',expectedRevision:rotated.revision,confirm:true});
+  mismatch=true;const bad=await service.customer(session,{...start,expectedPriceId:p2.priceId,requestId:randomUUID()});assert.equal((await service.customer(session,{action:'verify',orderId:bad.orderId})).state,'review');assert.equal((await query('SELECT count(*)::int AS n FROM billing_subscriptions')).rows[0].n,2);
+  const status=await service.admin(principal);assert.equal(status.revenue.grossrial??status.revenue.grossRial,'4980000');assert.ok(!JSON.stringify(status).includes('synthetic-key'));
   const sealed=(await query('SELECT sealed_key FROM billing_bluepal_credentials')).rows[0].sealed_key;assert.ok(!sealed.includes('synthetic-key'));
  }finally{await db.close()}
 });
