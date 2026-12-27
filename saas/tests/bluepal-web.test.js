@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {canWebCheckout, safeBluePalUrl, normalizeBluePal, renderBluePal} from '../web/bluepal-web.js';
+import {mutationPayload,workspaceViews} from '../web/dashboard.js';
+const web={user:{role:'customer'},authMode:'web',webUntil:new Date(Date.now()+3600000).toISOString(),csrfToken:'test'};
+const u='a1234567-1234-4234-8234-123456789abc', v='b1234567-1234-4234-8234-123456789abc';
+const plan={planId:'basic',planVersionId:u,priceId:v,name:'Basic',durationDays:30,limits:{channels:1,posts:3},amountToman:139000,active:true};
+const payload={enabled:true,plans:[plan],orders:[]};
+test('checkout requires explicit standalone web identity and no Telegram signal',()=>{
+ assert.equal(canWebCheckout(web,{}),true);
+ for(const id of [{...web,authMode:'telegram'},{...web,authMode:undefined},{...web,webUntil:null},{...web,user:{role:'channel_manager'}}])assert.equal(canWebCheckout(id,{}),false);
+ for(const ctx of [{Telegram:{WebApp:{initData:'data'}}},{location:{hash:'#tgWebAppData=x'}},{location:{search:'?tgWebAppVersion=1'}}])assert.equal(canWebCheckout(web,ctx),false);
+ assert.ok(workspaceViews(web).some(v=>v.id==='bluepal'));
+ assert.ok(!workspaceViews({...web,authMode:'telegram'}).some(v=>v.id==='bluepal'));
+});
+test('checkout URL uses only exact provider path and host; no arbitrary links',()=>{
+ const url='https://www.bluepal.ir/pay/TRK-1234';assert.equal(safeBluePalUrl(url),url);
+ for(const bad of ['https://www.bluepal.ir.evil.test/pay/TRK-1234',url+'?x=1',url+'#x',url.replace('https','http'),'https://www.bluepal.ir/other/TRK-1234','https://foo@www.bluepal.ir/pay/TRK-1234'])assert.equal(safeBluePalUrl(bad),null);
+ assert.deepEqual(normalizeBluePal({...payload,apiKey:'secret',plans:[{...plan,apiKey:'secret'}]},false).plans,[plan]);
+});
+test('Stars-free plans have no pretend XTR amount',()=>{
+ const p={planId:'basic',name:'Basic',amount:null,starsEnabled:false,durationDays:30,limits:{channels:1,posts:3,postTypes:['text']},active:false};
+ assert.deepEqual(mutationPayload('admin-plans',p),p);
+ assert.throws(()=>mutationPayload('admin-plans',{...p,amount:1}));
+ assert.throws(()=>mutationPayload('admin-plans',{...p,starsEnabled:true}));
+});
+class E{constructor(tag){this.tagName=tag;this.children=[];this.handlers={};this.textContent='';this.value='';this.checked=false;}append(...xs){this.children.push(...xs);}setAttribute(k,v){this[k]=v;}addEventListener(n,f){this.handlers[n]=f;}}
+const walk=r=>[r,...r.children.flatMap(walk)];const fixture={createElement:t=>new E(t)};
+test('localized DOM renders disabled empty-state; owner controls clear API key; customer purchase only after consent',async()=>{
+ for(const lang of ['en','fa','ckb']){
+ const calls=[];const env={document:fixture,crypto:{randomUUID:()=>u}};
+ const make=(data,admin=false,identity=web)=>renderBluePal(data,{lang,identity,admin,env,send:async x=>{calls.push({...x});return admin?{configured:true,revision:u}: {orderId:u,planVersionId:u,name:'Basic',amountToman:139000,state:'pending',createdAt:'2026-12-27T00:00:00Z',paymentUrl:'https://www.bluepal.ir/pay/TRK-1234'}},reload:()=>{}});
+ let dom=make({...payload,enabled:false});
+ assert.ok(!walk(dom).some(n=>n.name==='bluepal-start'));
+ dom=make(payload);const buy=walk(dom).find(n=>n.name==='bluepal-start');const check=walk(dom).find(n=>n.name==='bluepal-consent');
+ await buy.handlers.click();assert.equal(calls.length,0);check.checked=true;await buy.handlers.click();assert.equal(calls.length,1);assert.deepEqual(calls[0],{action:'start',planVersionId:u,expectedPriceId:v,requestId:u,confirm:true});
+ assert.ok(walk(dom).some(n=>n.href==='https://www.bluepal.ir/pay/TRK-1234'));
+ dom=make({enabled:false,credential:null,plans:[plan],orders:[]},true,{user:{role:'super_admin'},csrfToken:'test'});
+ const field=n=>walk(dom).find(x=>x.name===n);field('merchantId').value='fixture';field('apiKey').value='secret-fixture';field('mode').value='sandbox';field('configure-confirm').checked=true;await field('configure-submit').handlers.click();
+ assert.equal(field('apiKey').value,'');assert.equal(calls.at(-1).apiKey,'secret-fixture');
+ }
+});
+
+test('owner reconciliation only appears for eligible pending orders and requires explicit confirmation',async()=>{
+ const calls=[];const env={document:fixture};const identity={user:{role:'super_admin'},csrfToken:'test'};
+ const data={enabled:true,credential:null,plans:[],orders:[],reviewOrders:[{orderId:u,tenantId:'tenant-fixture',amountToman:139000,state:'pending',canReconcile:true},{orderId:v,tenantId:'tenant-fixture',amountToman:139000,state:'review',canReconcile:true}]};
+ const make=(d,id=identity)=>renderBluePal(d,{identity:id,admin:true,lang:'fa',env,send:async b=>{calls.push(b);return {orderId:u,planVersionId:u,name:'Basic',amountToman:139000,state:'verified',paymentUrl:null}},reload:()=>{}});
+ assert.equal(walk(make({...data,enabled:false})).filter(n=>n.name==='reconcile-submit').length,0);
+ assert.equal(walk(make(data,{user:{role:'finance_manager'},csrfToken:'test'})).filter(n=>n.name==='reconcile-submit').length,0);
+ const dom=make(data),buttons=walk(dom).filter(n=>n.name==='reconcile-submit');assert.equal(buttons.length,1);
+ await buttons[0].handlers.click();assert.equal(calls.length,0);walk(dom).find(n=>n.name==='reconcile-confirm').checked=true;await buttons[0].handlers.click();assert.deepEqual(calls,[{action:'reconcile',orderId:u,confirm:true}]);assert.equal(buttons[0].disabled,true);
+});
+test('confirmed toman revenue and notices stay separate from XTR in every locale',async()=>{
+ const {metricGroups,normalizeNotifications,normalizeSubscriptionAdmin}=await import('../web/dashboard.js');
+ for(const locale of ['en','fa','ckb']){
+  const rows=metricGroups([{key:'revenue_today_toman',value:'139000'},{key:'revenue_month_toman',value:'900000'},{key:'revenue_today_xtr',value:42}],locale);
+  assert.equal(rows.length,1);assert.equal(rows[0].key,'finance');assert.equal(rows[0].items[0].value,'139000');assert.notEqual(rows[0].items[0].label,'revenue today toman');assert.notEqual(rows[0].items[0].label,rows[0].items[2].label);
+ }
+ const n={id:'payment',targetId:'order',kind:'payment_confirmed',createdAt:'2026-12-27T00:00:00Z',readAt:null,details:{currency:'IRR',amountToman:'139000',amountXtr:'100',eventAt:'2026-12-27T00:00:00Z'}};
+ const owner=normalizeNotifications({items:[n]},'customer');assert.equal(owner.items[0].amountToman,'139000');assert.equal(owner.items[0].amountXtr,null);
+ assert.equal(normalizeNotifications({items:[n]},'channel_manager').items.length,0);
+ const wrong=normalizeNotifications({items:[{...n,details:{currency:'XTR',amountToman:'139000',amountXtr:'100'}}]},'customer');assert.equal(wrong.items[0].amountXtr,'100');assert.equal(wrong.items[0].amountToman,undefined);
+ const history=normalizeSubscriptionAdmin({items:[{versionId:u,planId:'basic',name:'Basic',stars_enabled:false,amount:null,currency:null}]},'admin-plan-versions');assert.equal(history.items[0].starsEnabled,false);assert.equal(history.items[0].amount,null);
+});

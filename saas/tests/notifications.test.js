@@ -15,7 +15,7 @@ function fixture(opts={}){
   claimRecipients:async n=>{visited.push(t);return members.filter(m=>m.tenant===t&&m.active).slice(0,n).map(m=>m.id);},
   subscriptionEvents:async()=>t==='t1'?[{kind:'subscription_expiring',target_id:sub,ends_at:new Date('2026-01-05')}]:[],
   quotaState:async()=>t==='t1'?{quota_day:'2026-01-03',cap:10,published:'3',uncertain:'2',pending:'3'}:null,
-  paymentEvents:async()=>t==='t1'?[{kind:'payment_confirmed',target_id:order,amount_xtr:'80',event_at:new Date('2026-01-02')}]:[],
+  paymentEvents:async()=>t==='t1'?[{kind:'payment_confirmed',target_id:order,amount_value:'80',currency:'XTR',event_at:new Date('2026-01-02')}]:[],
   insertNotice:async n=>{if(notices.some(x=>x.tenant_id===t&&x.recipient_id===n.recipient_id&&x.dedup_key===n.dedup_key))return false;notices.push({...n,tenant_id:t});return true;}
  })};
  return {service:createNotificationService(repo,{sweepEnabled:true,clock:()=>now,...opts}),members,prefs,notices,visited};

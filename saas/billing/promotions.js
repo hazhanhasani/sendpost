@@ -83,7 +83,7 @@ export function createPromotionRepository(pool){return {async transaction(fn){co
   lockPayer:id=>one('SELECT id FROM saas_users WHERE id=$1 FOR UPDATE',[id]),
   tenantExists:async t=>!!await one('SELECT 1 FROM saas_tenants WHERE id=$1 AND NOT disabled',[t]),
   hasPaid:async(t,p)=>!!await one('SELECT 1 FROM billing_payments WHERE tenant_id=$1 OR payer_id=$2 LIMIT 1',[t,p]),
-  getPlan:id=>one('SELECT p.id,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits FROM billing_plans p JOIN billing_plan_versions v ON v.id=p.current_version_id AND v.plan_id=p.id WHERE p.id=$1 AND p.active',[id]),
+  getPlan:id=>one('SELECT p.id,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits FROM billing_plans p JOIN billing_plan_versions v ON v.id=p.current_version_id AND v.plan_id=p.id WHERE p.id=$1 AND p.active AND v.currency=\'XTR\' AND v.amount>0',[id]),
   insertPromotion:p=>one('INSERT INTO billing_promotions(id,code_hash,kind,discount_type,discount_value,plan_id,starts_at,expires_at,max_redemptions,referrer_tenant_id,eligible_tenant_id,eligible_payer_id,first_purchase_only,active,created_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT(code_hash) DO NOTHING RETURNING *',[p.id,p.code_hash,p.kind,p.discount_type,p.discount_value,p.plan_id,p.starts_at,p.expires_at,p.max_redemptions,p.referrer_tenant_id,p.eligible_tenant_id,p.eligible_payer_id,p.first_purchase_only,p.active,p.created_at,p.created_by]),
   lockPromotionByCode:hash=>one('SELECT * FROM billing_promotions WHERE code_hash=$1 FOR UPDATE',[hash]),
   lockPromotion:id=>one('SELECT * FROM billing_promotions WHERE id=$1 FOR UPDATE',[id]),

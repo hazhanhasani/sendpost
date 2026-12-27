@@ -3,7 +3,7 @@ import {canAdmin} from '../admin/auth.js';
 const cols=(keys)=>keys.map(key=>({key}));
 const spec={
  users:{perm:'users.read',sql:'SELECT u.id,u.display_name,u.locale,u.disabled,m.role,m.tenant_id FROM saas_users u JOIN saas_members m ON u.id=m.user_id ORDER BY u.created_at DESC LIMIT 200',cols:['id','display_name','locale','disabled','role','tenant_id']},
- plans:{perm:'billing.read',sql:'SELECT p.id,p.name,p.active,v.amount,v.currency,v.duration_days FROM billing_plans p LEFT JOIN billing_plan_versions v ON p.current_version_id=v.id ORDER BY p.id LIMIT 200',cols:['id','name','active','amount','currency','duration_days']},
+ plans:{perm:'billing.read',sql:'SELECT p.id,p.name,p.active,v.amount,v.currency,v.stars_enabled,v.duration_days FROM billing_plans p LEFT JOIN billing_plan_versions v ON p.current_version_id=v.id ORDER BY p.id LIMIT 200',cols:['id','name','active','amount','currency','stars_enabled','duration_days']},
  financial:{perm:'billing.read',sql:'SELECT p.order_id,p.tenant_id,p.amount,p.currency,p.paid_at,p.refunded_at,r.state AS refund_state,r.requested_at AS refund_requested_at FROM billing_payments p LEFT JOIN billing_refunds r ON r.charge_id=p.charge_id ORDER BY p.paid_at DESC LIMIT 200',cols:['order_id','tenant_id','amount','currency','paid_at','refunded_at','refund_state','refund_requested_at']},
  providers:{perm:'system.read',sql:"SELECT id,provider_id,array_to_string(roles, ',') AS roles,enabled,priority,input_microusd_per_million_tokens,output_microusd_per_million_tokens,timeout_ms FROM saas_ai_models ORDER BY priority LIMIT 200",cols:['id','provider_id','roles','enabled','priority','input_microusd_per_million_tokens','output_microusd_per_million_tokens','timeout_ms']},
  audit:{perm:'audit.read',sql:'SELECT tenant_id,actor_id,action,target_id,created_at FROM saas_audit ORDER BY created_at DESC LIMIT 200',cols:['tenant_id','actor_id','action','target_id','created_at']},
@@ -32,13 +32,13 @@ export function validateModel(m){
  return structuredClone(m);
 }
 export function validatePlan(p){
- if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!['planId','name','amount','durationDays','active','limits'].includes(k)))return null;
+ if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!['planId','name','amount','durationDays','active','limits','starsEnabled'].includes(k)))return null;
  const l=p.limits,types=['text','image','album','mixed','video','poll','file'];
- if(typeof p.planId!=='string'||!/^[a-z0-9_-]{1,64}$/.test(p.planId)||typeof p.name!=='string'||!p.name.trim()||p.name.length>128||!validPositive(p.amount,2147483647)||!validPositive(p.durationDays,3660)||typeof p.active!=='boolean'||!l||Object.keys(l).some(k=>!['channels','posts','postTypes','ai','media'].includes(k))||!validPositive(l.channels)||!validPositive(l.posts)||!Array.isArray(l.postTypes)||!l.postTypes.length||new Set(l.postTypes).size!==l.postTypes.length||!l.postTypes.every(x=>types.includes(x)))return null;
+ if(typeof p.planId!=='string'||!/^[a-z0-9_-]{1,64}$/.test(p.planId)||typeof p.name!=='string'||!p.name.trim()||p.name.length>128||(p.starsEnabled===false?p.amount!==null:(![true,undefined].includes(p.starsEnabled)||!validPositive(p.amount,2147483647)))||!validPositive(p.durationDays,3660)||typeof p.active!=='boolean'||!l||Object.keys(l).some(k=>!['channels','posts','postTypes','ai','media'].includes(k))||!validPositive(l.channels)||!validPositive(l.posts)||!Array.isArray(l.postTypes)||!l.postTypes.length||new Set(l.postTypes).size!==l.postTypes.length||!l.postTypes.every(x=>types.includes(x)))return null;
  const media=l.media===undefined?undefined:l.media;
  if(media!==undefined&&(!exact(media,['maxFileBytes','maxTenantBytes','maxTenantAssets'])||!integer(media.maxFileBytes,1,32*1024*1024)||!validPositive(media.maxTenantBytes)||!integer(media.maxTenantAssets,1,1000)||media.maxTenantBytes<media.maxFileBytes))return null;
  const ai=l.ai===undefined?undefined:validateAI(l.ai);if(l.ai!==undefined&&(!ai||!l.postTypes.includes('text')))return null;
- return {planId:p.planId,name:p.name.trim(),amount:p.amount,durationDays:p.durationDays,active:p.active,limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes],...(ai?{ai}:{}),...(media?{media:structuredClone(media)}:{})}}
+ return {planId:p.planId,name:p.name.trim(),amount:p.amount,durationDays:p.durationDays,active:p.active,...(p.starsEnabled!==undefined?{starsEnabled:p.starsEnabled}:{}),limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes],...(ai?{ai}:{}),...(media?{media:structuredClone(media)}:{})}}
 }
 export function createAdminApi(store,repo,botConfiguration,promptService,sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem){
  return async function({principal,section,method,body,query}){
@@ -98,7 +98,7 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
     }
     const route={
      subscriptions:['listSubscriptions',['subscriptionId','tenantId','orderId','planId','planVersionId','name','durationDays','startsAt','endsAt','paidAmount','currency','paidAt','revokedAt','refundedAt','status']],
-     'plan-versions':['listPlanVersions',['versionId','planId','name','amount','currency','durationDays','createdAt','active','current']],
+     'plan-versions':['listPlanVersions',['versionId','planId','name','amount','currency','starsEnabled','durationDays','createdAt','active','current']],
      'subscription-proposals':['listProposals',['proposalId','requestId','tenantId','kind','targetSubscriptionId','reason','state','createdAt','reviewedAt','createdBy','reviewedBy','executionEnabled']]
     }[section];
     const items=await subscriptionAdmin[route[0]]({principal,limit:100});return {status:200,body:{items,columns:cols(route[1]),executionEnabled:false}};
@@ -224,6 +224,8 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
    if(canAdmin(principal,'billing.read')){
     const r=(await store.query("SELECT COALESCE(sum(amount) FILTER(WHERE paid_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS today, COALESCE(sum(amount) FILTER(WHERE paid_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS month FROM billing_payments WHERE currency='XTR'")).rows[0];
     metrics.push({key:'revenue_today_xtr',value:r.today,label:'Non-refunded Stars receipts today (UTC)'},{key:'revenue_month_xtr',value:r.month,label:'Non-refunded Stars receipts this month (UTC)'});
+    const toman=(await store.query("SELECT COALESCE(sum(amount/10) FILTER(WHERE paid_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS today, COALESCE(sum(amount/10) FILTER(WHERE paid_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS month FROM billing_payments WHERE currency='IRR' AND amount%10=0")).rows[0];
+    metrics.push({key:'revenue_today_toman',value:toman.today},{key:'revenue_month_toman',value:toman.month});
     // Internal global journal: aggregate only. No raw payer, charge, invoice or receipt identifiers.
     const receipt=(await store.query("SELECT count(*) FILTER(WHERE state='pending')::text AS pending,count(*) FILTER(WHERE state='processing')::text AS processing,count(*) FILTER(WHERE state='applied')::text AS applied,count(*) FILTER(WHERE state='review')::text AS review FROM billing_receipt_inbox")).rows[0];
     for(const state of ['pending','processing','applied','review'])metrics.push({key:'receipt_'+state,value:receipt[state]});

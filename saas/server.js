@@ -33,12 +33,13 @@ import {createPromotionService,createPromotionRepository} from './billing/promot
 import {createSourceService} from './sources/service.js';
 import {createSourceRepository} from './sources/postgres.js';
 import {createPromptService,createPromptRepository} from './prompts/service.js';
+import {createBluePalService} from './billing/bluepal.js';
 import {createBillingService} from './billing/service.js';
 import {createRefundService,createRefundRepository} from './billing/refunds.js';
 import {createBillingRepository} from './billing/postgres.js';
 const env=process.env, sessionKey=env.SESSION_SECRET;
 if(!env.DATABASE_URL||!env.REDIS_URL||!sessionKey||sessionKey.length<32)throw Error('missing_required_secrets');
-if(env.SAAS_PUBLISH_ENABLED==='true'||env.SAAS_BILLING_ENABLED==='true'||env.SAAS_AI_ENABLED==='true'||env.SAAS_SOURCE_REFRESH_ENABLED==='true'||env.SAAS_SCHEDULE_PLANNING_ENABLED==='true'||env.SAAS_MEDIA_ENABLED==='true'||env.SAAS_MEDIA_UPLOAD_ENABLED==='true'||env.SAAS_MEDIA_DOWNLOAD_ENABLED==='true')throw Error('live_processing_not_certified');
+if(env.SAAS_PUBLISH_ENABLED==='true'||env.SAAS_BILLING_ENABLED==='true'||env.SAAS_AI_ENABLED==='true'||env.SAAS_SOURCE_REFRESH_ENABLED==='true'||env.SAAS_SCHEDULE_PLANNING_ENABLED==='true'||env.SAAS_MEDIA_ENABLED==='true'||env.SAAS_MEDIA_UPLOAD_ENABLED==='true'||env.SAAS_MEDIA_DOWNLOAD_ENABLED==='true'||env.SAAS_BLUEPAL_ENABLED==='true')throw Error('live_processing_not_certified');
 const pool=new Pool({connectionString:env.DATABASE_URL,max:8,connectionTimeoutMillis:4000});
 pool.on('error',()=>console.error('database_idle_connection_error'));
 const redis=createClient({url:env.REDIS_URL,socket:{connectTimeout:4000}});redis.on('error',()=>console.error('redis_connection_error'));
@@ -70,7 +71,8 @@ const scheduleSubsystem=createScheduleSubsystem(pool,{planningEnabled:false});
 const sourceRefresh=createSourceRefreshSubsystem(pool,{networkEnabled:false});
 const sourceService=createSourceService(createSourceRepository(pool),{transport:{get:async()=>{throw Error('source_ingestion_disabled')}}});
 const privateWeb=adminAuth?createPrivateWeb(pool,Buffer.from(env.SAAS_MASTER_KEY,'hex')):null;
-const handler=createHandler({operations:createOperations(pool),privateWeb,refundService,store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo,botConfiguration,createPromptService(createPromptRepository(pool)),sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem),customerActions:createCustomerActions(pool,createQueueRepository(pool),sourceService,profileService,supportService),profileService,supportService,notificationService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,sessionKey,botToken:null,webhookSecret:null,origin:env.SAAS_PUBLIC_ORIGIN,billing});
+const bluepalService=adminAuth&&env.SAAS_PUBLIC_ORIGIN?createBluePalService(pool,{enabled:false,masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex'),publicOrigin:env.SAAS_PUBLIC_ORIGIN}):null;
+const handler=createHandler({bluepalService,operations:createOperations(pool),privateWeb,refundService,store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo,botConfiguration,createPromptService(createPromptRepository(pool)),sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem),customerActions:createCustomerActions(pool,createQueueRepository(pool),sourceService,profileService,supportService),profileService,supportService,notificationService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,sessionKey,botToken:null,webhookSecret:null,origin:env.SAAS_PUBLIC_ORIGIN,billing});
 const server=createServer(handler);server.requestTimeout=30000;server.headersTimeout=10000;server.listen(Number(env.PORT||8080),'0.0.0.0',()=>console.log('SendPost Subscription staging API ready'));
 let stopping=false;async function shutdown(){if(stopping)return;stopping=true;server.close();await Promise.allSettled([pool.end(),redis.quit()])}
 process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);

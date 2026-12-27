@@ -9,6 +9,8 @@ const sendCsv=(res,r)=>{
  if(!r||typeof r.csv!=='string'||Buffer.byteLength(r.csv)>1048576||r.contentType!=='text/csv; charset=utf-8'||typeof r.filename!=='string'||!/^sendpost-xtr-ledger-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.csv$/.test(r.filename))return send(res,503,{error:'export_unavailable'});
  res.writeHead(200,{...headers,'Content-Type':r.contentType,'Content-Disposition':'attachment; filename="'+r.filename+'"'});res.end(r.csv)
 };
+const safeBluePalCodes=new Set(['permission_denied','invalid_request','invalid_order','invalid_price','invalid_config','invalid_credential','revision_conflict','price_changed','bluepal_disabled','bluepal_unavailable','order_conflict','request_conflict','payment_pending','payment_review','payment_unavailable','not_found','invalid_state','payment_mismatch','confirmation_required','plan_not_found','invalid_action','checkout_outstanding','bluepal_not_configured','plan_not_available','order_not_found','credential_unavailable','provider_permission_unconfirmed']);
+function bluepalError(res,e){const code=safeBluePalCodes.has(e?.code)?e.code:'bluepal_unavailable';return send(res,code==='permission_denied'?403:code==='bluepal_unavailable'||code==='bluepal_disabled'?503:409,{error:code})}
 function equal(a,b){if(typeof a!=='string'||typeof b!=='string')return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y)}
 async function body(req){if(!String(req.headers['content-type']||'').startsWith('application/json'))throw Error('invalid_content_type');const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>128*1024)throw Error('body_too_large');chunks.push(c)}return JSON.parse(Buffer.concat(chunks).toString())}
 const adminCookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_admin='))?.slice(16);
@@ -25,8 +27,8 @@ const sectionQueries={
 };
 const webCookie=req=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_web='))?.slice('__Host-sp_web='.length);
 const webHeader=(value,ttl)=>({'Set-Cookie':'__Host-sp_web='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+ttl});
-const files={'/subscription/private-web.js':['private-web.js','text/javascript; charset=utf-8'],'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge}){
+const files={'/subscription/bluepal-web.js':['bluepal-web.js','text/javascript; charset=utf-8'],'/subscription/private-web.js':['private-web.js','text/javascript; charset=utf-8'],'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
+export function createHandler({operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge,bluepalService}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -94,6 +96,13 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     if(method==='POST'&&['/subscription/api/admin/bot-health','/subscription/api/admin/provider-catalog'].includes(path)){
      const catalog=path.endsWith('/provider-catalog');const k='saas:'+(catalog?'provider-catalog':'bot-health')+':'+principal.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);if(n>(catalog?2:3))return send(res,429,{error:'rate_limit'});
     }
+    if(path==='/subscription/api/admin/bluepal'){
+     if(principal.role!=='super_admin')return send(res,403,{error:'permission_denied'});
+     if(url.search)return send(res,400,{error:'invalid_request'});
+     if(!bluepalService)return send(res,503,{error:'bluepal_unavailable'});
+     if(method==='POST'){const k='saas:bluepal-admin:'+principal.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);if(n>12)return send(res,429,{error:'rate_limit'})}
+     try{const r=await bluepalService.admin(principal,method==='POST'?await body(req):undefined);return send(res,200,r)}catch(e){return bluepalError(res,e)}
+    }
     if(operations&&['/subscription/api/admin/operations','/subscription/api/admin/plan-templates'].includes(path)){
      if(url.search)return send(res,400,{error:'invalid_request'});
      const r=await operations.handle(principal,path.split('/').at(-1),method,method==='POST'?await body(req):null);
@@ -127,6 +136,13 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
       await privateWeb.logout(webToken);return send(res,200,{ok:true},webHeader('',0));
      }
     }
+    if(bridgeSection==='bluepal'){
+     if(!['GET','POST'].includes(method))return send(res,405,{error:'method_not_allowed'});
+     if(url.search)return send(res,400,{error:'invalid_request'});
+     if(!bluepalService)return send(res,503,{error:'bluepal_unavailable'});
+     if(method==='POST'){const k='saas:bluepal-customer:'+u.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);if(n>6)return send(res,429,{error:'rate_limit'})}
+     try{const r=await bluepalService.customer({userId:u.id,tenantId:u.tenantId,authMode:'web'},method==='POST'?await body(req):undefined);return send(res,200,r)}catch(e){return bluepalError(res,e)}
+    }
     if(bridgeSection==='web-brief'&&['GET','POST'].includes(method)&&!url.search){
      const r=await privateWeb.brief(webToken,method,method==='POST'?await body(req):null);
      return send(res,r.status,r.body);
@@ -135,6 +151,7 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
      ['session','dashboard','notifications','notification-preferences','support','support-messages','settings'];
     if(!sections.includes(bridgeSection))return send(res,403,{error:'private_workspace_only'});
    }
+   if(bridgeSection==='bluepal')return send(res,403,{error:'standalone_web_only'});
    if(isMediaBridgeRoute(bridgeSection)){
     if(method==='POST')requireCsrf(session.csrf,req.headers['x-csrf-token']);
     if(!mediaBridge)return send(res,503,{error:'media_unavailable'});
@@ -153,7 +170,7 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     catch(e){return send(res,e?.code==='ACCESS_DENIED'?403:400,{error:'notification_operation_denied'})}
    }if(section==='schedule-config'){if(!scheduleSubsystem)return send(res,503,{error:'schedule_unavailable'});const r=await scheduleSubsystem.customer.configure(u,await body(req));return send(res,r.ok?200:409,{...r,planningEnabled:false})}if(section==='source-supplied'){if(!sourceRefresh)return send(res,503,{error:'source_ingestion_unavailable'});const r=await sourceRefresh.customer.ingestSupplied(u,await body(req));return send(res,r.ok?200:409,r)}if(section==='draft-generate'){if(!draftSubsystem)return send(res,503,{error:'ai_disabled'});const r=await draftSubsystem.customer.prepare(u,await body(req));return send(res,r.ok?200:409,r)}if(!customerActions||!['settings','support','drafts','channels','sources','schedule','source-consent','source-revoke','profiles','profile-samples','profile-sample-revoke','support-reply'].includes(section))return send(res,501,{error:'operation_not_enabled'});const r=await customerActions(u,section,await body(req));return send(res,r.ok?200:409,r)}
    if(method!=='GET')return send(res,405,{error:'method_not_allowed'});
-   if(path==='/subscription/api/session')return send(res,200,{user:{displayName:u.displayName,role:u.role,locale:u.locale},tenant:{name:u.tenantName},csrfToken:session.csrf,...(webToken?{webUntil:session.webUntil}:{})});
+   if(path==='/subscription/api/session')return send(res,200,{user:{displayName:u.displayName,role:u.role,locale:u.locale},tenant:{name:u.tenantName},csrfToken:session.csrf,authMode:webToken?'web':'telegram',...(webToken?{webUntil:session.webUntil}:{})});
    const section=path.slice('/subscription/api/'.length);
    if(section==='dashboard'){
     const [channels,posts]=await Promise.all([store.listChannels(u.id),store.tenantQuery(u.tenantId,"SELECT count(*)::int AS count FROM saas_posts WHERE tenant_id=$1 AND state='sent'",[u.tenantId])]);
