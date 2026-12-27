@@ -140,7 +140,7 @@ export function createBotLifecycle(repo,{configuration,masterKey,legacyBotId,leg
   async status({principal}={}){
    try{
     await requireMfa(principal,'status');
-    return await repo.transaction(async tx=>{await requireOwner(tx,principal);return currentStatus(await tx.getConfiguration(),await tx.getLifecycle(),now())});
+    return await repo.transaction(async tx=>{await requireOwner(tx,principal);const c=await tx.getConfiguration(),row=await tx.getLifecycle(),result=currentStatus(c,row,now());return {...result,pilotEnabled:!!(await tx.pilotActive?.(c,row,dedicated?createHmac('sha256',masterKey).update('sendpost.saas.customer-pilot.v1\0'+webhookSecret).digest('hex'):null))}});
    }catch(e){throw sanitized(e)}
   },
   async verify({principal,confirm}={}){
@@ -182,6 +182,7 @@ export function createBotLifecycle(repo,{configuration,masterKey,legacyBotId,leg
     await requireMfa(principal,'suspend');if(confirm!==true)fail('explicit_confirmation_required');
     return await repo.transaction(async tx=>{await tx.lock();await requireOwner(tx,principal);
      const c=await tx.getConfiguration();if(!c)return metadata(null,'unconfigured');requireConfig(c);
+     await tx.revokePilot?.();
      const old=await tx.getLifecycle(),at=now();if(old?.state==='suspended'&&old.bot_id===c.botId)return metadata(c,'suspended',old);
      const row=newRow(c,old,'suspended',at,principal);await record(tx,row,old?.revision??0,principal,'suspended',at);
      return metadata(c,'suspended',row);
@@ -207,6 +208,8 @@ export function createBotLifecycleRepository(pool){
     lock:()=>q("SELECT pg_advisory_xact_lock(hashtext('sendpost.saas.customer-bot.configuration'))"),
     getConfiguration:()=>one('SELECT bot_id AS "botId",username,revision FROM saas_customer_bot_config WHERE singleton=1'),
     getLifecycle:()=>one('SELECT '+columns+' FROM saas_customer_bot_lifecycle WHERE singleton=1'),
+    async pilotActive(c,row,digest){if(!c||!row||row.state!=='suspended'||!digest||!(await one("SELECT to_regclass('saas_customer_bot_pilot') AS t"))?.t)return false;return !!await one("SELECT 1 FROM saas_customer_bot_pilot p JOIN saas_admins a ON a.id=p.authorized_by AND a.active AND a.role='super_admin' WHERE p.singleton=1 AND p.enabled AND p.expires_at>now() AND p.bot_id=$1 AND p.config_revision=$2 AND p.suspended_revision=$3 AND p.secret_digest=$4",[c.botId,c.revision,row.revision,digest])},
+    async revokePilot(){if((await one("SELECT to_regclass('saas_customer_bot_pilot') AS t"))?.t)await q('UPDATE saas_customer_bot_pilot SET enabled=false,revoked_at=now() WHERE singleton=1 AND enabled')},
     async saveLifecycle(r,expected){
      const result=await q(
       'INSERT INTO saas_customer_bot_lifecycle(singleton,'+columns+') VALUES(1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) '+
