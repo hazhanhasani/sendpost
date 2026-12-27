@@ -16,3 +16,12 @@ async function run(fn){
 test('unauthenticated requests cannot read customer or admin data',()=>run(async(base,calls)=>{for(const path of ['channels','admin/users'])assert.equal((await fetch(base+'/subscription/api/'+path)).status,401);assert.equal(calls.length,0)}));
 test('tenant identity is sourced from session and DB not query parameter',()=>run(async(base,calls)=>{const cookie='sp_session='+createSession('42',secret);const r=await fetch(base+'/subscription/api/channels?tenantId=tenant-b',{headers:{cookie}});assert.equal(r.status,200);assert.equal(calls[0][0],'tenant-a');assert.deepEqual(calls[0][2],['tenant-a']);assert.equal((await fetch(base+'/subscription/api/admin/users',{headers:{cookie}})).status,403)}));
 test('live webhook is unavailable without separate secret/token, health remains ready',()=>run(async(base)=>{assert.equal((await fetch(base+'/subscription/telegram',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,503);assert.equal((await fetch(base+'/healthz')).status,200)}));
+test('admin enrollment requires exact HTTPS origin and only forwards body to enrollment adapter',async()=>{
+ const seen=[];const server=createServer(createHandler({store:{},redis:{},ready:async()=>{},sessionKey:'s'.repeat(48),origin:'https://example.test',adminEnrollment:{enroll:async input=>{seen.push(input);return {adminId:'fixture'}}}}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/subscription/api/auth/enroll';const payload={token:'synthetic',username:'fixture',password:'synthetic',seed:'synthetic',otp:'123456'};
+ try{
+  const blocked=await fetch(url,{method:'POST',headers:{origin:'https://other.test','content-type':'application/json'},body:JSON.stringify(payload)});assert.equal(blocked.status,403);assert.equal(seen.length,0);
+  const ok=await fetch(url,{method:'POST',headers:{origin:'https://example.test','content-type':'application/json'},body:JSON.stringify(payload)});
+  assert.equal(ok.status,200);assert.deepEqual(await ok.json(),{ok:true});assert.equal(seen.length,1);assert.equal(seen[0].username,'fixture');assert.ok(seen[0].clientKey);assert.equal(ok.headers.get('set-cookie'),null);
+ }finally{await new Promise(r=>server.close(r))}
+});

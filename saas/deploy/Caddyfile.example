@@ -1,0 +1,15 @@
+# The owner panel and existing Telegram webhook remain separate routes.
+obs.bluepanel.sbs {
+ encode zstd gzip
+ header Strict-Transport-Security "max-age=86400"
+ @subscription path /subscription /subscription/*
+ handle @subscription {
+  reverse_proxy 127.0.0.1:18768
+ }
+ handle /telegram {
+  reverse_proxy 127.0.0.1:18767
+ }
+ handle {
+  reverse_proxy 127.0.0.1:18765
+ }
+}
