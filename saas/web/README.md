@@ -22,3 +22,6 @@ Use HTTPS and set Content-Security-Policy restricting default-src, connect-src, 
 - Administration remains scoped read-only unless additional verified mutation controls are implemented.
 
 Private data stays in page memory, not local storage. Preferences only (locale and theme) are stored locally. API and DOM code reject untrusted URL routing and never use HTML injection. Test with `node --test saas/tests/web.test.js`. Server integration and production deployment must be independently verified.
+
+## Release notes
+For every subscription release, update `package.json`, its lockfile, and `web/release.json` together. The release JSON must describe **only that release** in Persian, Sorani and English (1–8 short plain text bullet items per locale). The public version endpoint binds the notes to the actual installed asset revision; the browser rejects mismatched notes and displays them once after authentication. No account data, provider secrets or historical release notes belong in that file. CI rejects mismatched package/release versions.

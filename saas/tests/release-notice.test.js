@@ -29,3 +29,24 @@ test('release monitor ignores transient or identical versions and waits for safe
  now+=2999;w.tick();assert.equal(reloads,0);
  now+=1;w.tick();w.tick();assert.equal(reloads,1);
 });
+test('version endpoint contains only the installed version and localized latest changes',async()=>{
+ const server=createServer(createHandler({store:{},ready:async()=>{},redis:{}}));
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  const result=await (await fetch('http://127.0.0.1:'+server.address().port+'/subscription/version.json')).json();
+  const {readFile}=await import('node:fs/promises');
+  const pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
+  assert.equal(result.version,pkg.version);
+  assert.deepEqual(Object.keys(result).sort(),['changes','revision','version']);
+  for(const lang of ['fa','ckb','en']){assert.ok(Array.isArray(result.changes[lang]));assert.ok(result.changes[lang].length>0);}
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
+test('release notes render only when revision matches the loaded document and is not dismissed',async()=>{
+ const {releaseNotesFor}=await import('../web/dashboard.js');
+ const revision='a'.repeat(64),data={revision,version:'0.1.9',changes:{fa:['تغییر جدید'],en:['New change'],ckb:['گۆڕانکاریی نوێ']}};
+ assert.deepEqual(releaseNotesFor(data,revision,'fa',null),{version:'0.1.9',items:['تغییر جدید']});
+ assert.equal(releaseNotesFor(data,revision,'fa',revision),null);
+ assert.equal(releaseNotesFor({...data,revision:'b'.repeat(64)},revision,'fa',null),null);
+ assert.equal(releaseNotesFor({...data,changes:{fa:['one',42]}},revision,'fa',null),null);
+ assert.equal(releaseNotesFor({...data,version:'<script>'},revision,'fa',null),null);
+});

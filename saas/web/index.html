@@ -11,6 +11,13 @@
 <body>
 <div id="session-progress" class="session-progress" role="status"><span class="sr-only">SendPost</span></div>
 <div id="release-notice" class="release-notice" role="status" hidden><span id="release-message"></span></div>
+<dialog id="release-details" class="release-details" aria-labelledby="release-title">
+ <div class="release-detail-card">
+  <span class="release-icon" aria-hidden="true">✦</span><p class="release-version" id="release-version" dir="ltr"></p>
+  <h2 id="release-title"></h2><ul id="release-changes"></ul>
+  <button class="primary" type="button" id="release-dismiss" autofocus></button>
+ </div>
+</dialog>
 <a class="skip" id="skip-link" href="#public-title" hidden>Skip to content</a>
 <svg class="artwork" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
  <defs>

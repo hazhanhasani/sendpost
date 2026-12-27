@@ -1768,6 +1768,11 @@ export function releaseWatcher({current,read,busy,notice,reload,now=Date.now}){
  }
  return {check,tick};
 }
+export function releaseNotesFor(data,revision,language,dismissed){
+ if(typeof revision!=='string'||!/^[a-f0-9]{64}$/.test(revision)||data?.revision!==revision||dismissed===revision||typeof data.version!=='string'||!/^\d+\.\d+\.\d+(?:[-.][a-zA-Z0-9.-]+)?$/.test(data.version))return null;
+ const items=data.changes?.[language];
+ return Array.isArray(items)&&items.length>=1&&items.length<=8&&items.every(x=>typeof x==='string'&&x.trim()&&x.length<=240)?{version:data.version,items:[...items]}:null;
+}
 function monitorReleases(){
  // Telegram can replay a consumed signed launch proof on reload. This watcher
  // is for standalone web; Mini App still shares the quiet startup flow.
@@ -1782,16 +1787,32 @@ function monitorReleases(){
   ckb:{ready:'وەشانێکی نوێ بەردەستە؛ پەڕەکە خۆکار نوێ دەکرێتەوە…',waiting:'وەشانێکی نوێ بەردەستە؛ دوای تەواوبوونی دەستکاری پەڕەکە نوێ دەکرێتەوە.'},
   en:{ready:'A new version is available. Reloading automatically…',waiting:'A new version is available. The page will reload when you finish editing.'}
  };
- const w=releaseWatcher({current:revision,read:async()=>{
-  const r=await fetch('/subscription/version.json',{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});
-  if(!r.ok)return null;return (await r.json()).revision;
- },busy:()=>{
+ const notesKey='sendpost_release_dismissed';
+ let latest=null,notesShown=false;
+ const details=$('release-details');
+ const noteText={fa:['تازه‌های این نسخه','متوجه شدم'],ckb:['نوێییەکانی ئەم وەشانە','تێگەیشتم'],en:["What's new","Got it"]};
+ function dismissed(){try{return localStorage.getItem(notesKey);}catch{return null;}}
+ const busy=()=>{
   for(const node of touched)if(!node.isConnected||node.closest('[hidden]'))touched.delete(node);
   return document.hidden||activeWrites>0||!$('session-progress').hidden||!!document.querySelector('dialog[open]')||
    !!document.activeElement?.matches(field)||touched.size>0;
- },notice:state=>{$('release-notice').hidden=!state;if(state)setText('release-message',copy[lang][state]);},reload:()=>location.reload()});
+ };
+ function showNotes(){
+  if(notesShown||!session||busy()||!latest)return;
+  const notes=releaseNotesFor(latest,revision,lang,dismissed());if(!notes)return;
+  notesShown=true;
+  setText('release-version','v'+notes.version);setText('release-title',noteText[lang][0]);setText('release-dismiss',noteText[lang][1]);
+  $('release-changes').replaceChildren(...notes.items.map(x=>el('li','',x)));
+  details.showModal();
+ }
+ details.addEventListener('close',()=>{try{localStorage.setItem(notesKey,revision)}catch{}});
+ $('release-dismiss').addEventListener('click',()=>details.close());
+ const w=releaseWatcher({current:revision,read:async()=>{
+  const r=await fetch('/subscription/version.json',{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});
+  if(!r.ok)return null;const value=await r.json();latest=value.revision===revision?value:null;showNotes();return value.revision;
+ },busy,notice:state=>{$('release-notice').hidden=!state;if(state)setText('release-message',copy[lang][state]);},reload:()=>location.reload()});
  void w.check();setInterval(()=>{if(!document.hidden)void w.check()},20000);
- setInterval(w.tick,250);
+ setInterval(()=>{w.tick();showNotes();},250);
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void w.check()});
 }
 function boot(){

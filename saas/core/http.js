@@ -36,8 +36,12 @@ const accountHeader=(value,ttl)=>({'Set-Cookie':'__Host-sp_account='+value+'; Pa
 const webHeader=(value,ttl)=>({'Set-Cookie':'__Host-sp_web='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+ttl});
 const files={'/subscription/media-web.js':['media-web.js','text/javascript; charset=utf-8'],'/subscription/ai-runtime-web.js':['ai-runtime-web.js','text/javascript; charset=utf-8'],'/subscription/economics.js':['economics.js','text/javascript; charset=utf-8'],'/subscription/bluepal-web.js':['bluepal-web.js','text/javascript; charset=utf-8'],'/subscription/private-web.js':['private-web.js','text/javascript; charset=utf-8'],'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/miniapp/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
 // Immutable per-process revision of shipped public assets and package release.
-const releaseHash=createHash('sha256').update(readFileSync(new URL('../package.json',import.meta.url)));
-for(const name of readdirSync(new URL('../web/',import.meta.url)).filter(n=>/\.(?:js|css|html)$/.test(n)).sort()){
+const packageBytes=readFileSync(new URL('../package.json',import.meta.url));
+const releaseNotes=JSON.parse(readFileSync(new URL('../web/release.json',import.meta.url),'utf8'));
+const packageVersion=JSON.parse(packageBytes).version;
+if(releaseNotes.version!==packageVersion||!/^\d+\.\d+\.\d+(?:[-.][a-zA-Z0-9.-]+)?$/.test(packageVersion)||!['fa','ckb','en'].every(lang=>Array.isArray(releaseNotes.changes?.[lang])&&releaseNotes.changes[lang].length>=1&&releaseNotes.changes[lang].length<=8&&releaseNotes.changes[lang].every(x=>typeof x==='string'&&x.trim().length>0&&x.length<=240)))throw Error('Missing or invalid current release notes');
+const releaseHash=createHash('sha256').update(packageBytes);
+for(const name of readdirSync(new URL('../web/',import.meta.url)).filter(n=>/\.(?:js|css|html|json)$/.test(n)).sort()){
  releaseHash.update(name).update(readFileSync(new URL('../web/'+name,import.meta.url)));
 }
 const webRevision=releaseHash.digest('hex');
@@ -49,7 +53,7 @@ export function createHandler({starsRuntime,mediaRuntime,aiAdmission,publication
    if(method==='GET'&&path==='/subscription/setup'){res.writeHead(308,{Location:'/subscription/setup/'});return res.end()}
    if(method==='GET'&&path==='/subscription/miniapp'){res.writeHead(308,{Location:'/subscription/miniapp/'});return res.end()}
    if(method==='GET'&&path==='/subscription'){res.writeHead(308,{Location:'/subscription/'});return res.end()}
-   if(method==='GET'&&path==='/subscription/version.json')return send(res,200,{revision:webRevision});
+   if(method==='GET'&&path==='/subscription/version.json')return send(res,200,{revision:webRevision,version:packageVersion,changes:{fa:releaseNotes.changes.fa,ckb:releaseNotes.changes.ckb,en:releaseNotes.changes.en}});
    if(method==='GET'&&files[path]){
     const [file,type]=files[path];let data;try{data=await readFile(new URL('../web/'+file,import.meta.url))}catch{return send(res,404,{error:'asset_unavailable'})}
     const isSetup=path.startsWith('/subscription/setup'),isMiniApp=path==='/subscription/miniapp/';
