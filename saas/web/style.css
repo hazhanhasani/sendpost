@@ -143,3 +143,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .sample-entry {border-block-start:1px solid var(--border,#dfe3ef);padding-block:12px;white-space:normal;overflow-wrap:anywhere}
 .sample-entry .sample-text {white-space:pre-wrap;line-height:1.75;margin-block:8px;font-size:.92rem}
 .sample-entry small {opacity:.85}
+/* Monitoring is container-scoped; actual values and unavailable states share base metrics. */
+.monitor-overview .metric-section {margin-block-start:1.35rem}
+.monitor-group-title {display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
+.monitor-value {direction:ltr;unicode-bidi:isolate;text-align:start;font-size:clamp(1.05rem,2.4vw,1.65rem);overflow-wrap:anywhere}
+.monitor-service .record-status {align-self:flex-start;margin-block:.6rem;font-weight:650}
+.monitor-progress {inline-size:100%;block-size:.38rem;margin-block-start:.8rem;appearance:none;border:0;border-radius:.5rem;overflow:hidden;background:var(--border,#e6e9f2)}
+.monitor-progress::-webkit-progress-bar {background:var(--border,#e6e9f2);border-radius:.5rem}
+.monitor-progress::-webkit-progress-value {background:#6552df;border-radius:.5rem}
+.monitor-progress::-moz-progress-bar {background:#6552df;border-radius:.5rem}

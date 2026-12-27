@@ -40,6 +40,7 @@ jobs:
       DRAFT_WORKER_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
       BILLING_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
       SUPPORT_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
+      SOURCE_REFRESH_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

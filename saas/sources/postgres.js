@@ -29,6 +29,14 @@ const scopeArgs=input=>[input.tenantId,input.channelId,input.sourceId,new Date(i
 async function approvalRow(c,input,locked=true){
  return meta(await one(c,'SELECT '+columns+join+permissionJoin+' WHERE p.tenant_id=$1 AND p.channel_id=$2 AND p.source_id=$3'+current+approved+(locked?' FOR UPDATE OF p,s FOR SHARE OF t,ch,m,u':''),scopeArgs(input)));
 }
+// The staged scheduler and supplied-text facade require an active subscription.
+// Existing manual internal service semantics remain unchanged.
+async function refreshAuthorized(c,input,row){
+ if(input.expectedRevision!==undefined&&row.revision!==input.expectedRevision)return false;
+ if(!input.scheduled&&!input.requireSubscription)return true;
+ if(input.scheduled&&!await one(c,"SELECT name FROM saas_feature_flags WHERE name='source_refresh' AND enabled FOR SHARE"))return false;
+ return !!await one(c,"SELECT id FROM billing_subscriptions WHERE tenant_id=$1 AND starts_at<=$2 AND ends_at>$2 AND revoked_at IS NULL ORDER BY ends_at DESC LIMIT 1 FOR SHARE",[input.tenantId,new Date(input.time)]);
+}
 const audit=(c,input,actorId,action)=>c.query('INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,$3,$4)',[input.tenantId,actorId,action,input.sourceId]);
 const safeReviewUri=(kind,uri)=>{if(typeof uri!=='string')return null;if(networkKinds.has(kind)){try{return normalizeSourceUrl(uri)}catch{return null}}if(!directKinds.has(kind)||uri.length>500||/[\p{Cc}]/u.test(uri))return null;if(uri.includes('://')){try{const u=new URL(uri);if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||u.search||u.hostname!=='t.me'||!/^\/[A-Za-z0-9_]{5,32}(?:\/\d+)?\/?$/.test(u.pathname))return null}catch{return null}}return uri};
 function safeSample(r,row){
@@ -94,7 +102,7 @@ export function createSourceRepository(pool){
   })},
   async claimApproved(input){return tx(input,async c=>{
    const row=await approvalRow(c,input);
-   if(!row)return null;
+   if(!row||!await refreshAuthorized(c,input,row))return null;
    if(directKinds.has(row.kind))return row;
    if(networkKinds.has(row.kind)){
     if(row.lastFetchAt&&Date.parse(row.lastFetchAt)>input.time-minFetchIntervalMs)return {...row,cooldown:true};
@@ -103,11 +111,11 @@ export function createSourceRepository(pool){
    }
    return null;
   })},
-  async getApprovedSupplied(input){return tx(input,async c=>await member(c,input)?approvalRow(c,input):null)},
+  async getApprovedSupplied(input){return tx(input,async c=>{if(!await member(c,input))return null;const row=await approvalRow(c,input);return row&&await refreshAuthorized(c,input,row)?row:null})},
   async commitSamples(input){return tx(input,async c=>{
    if(input.actorId!==null&&input.actorId!==undefined&&!await member(c,input))return null;
    const row=await approvalRow(c,input);
-   if(!row||row.revision!==input.revision||!Array.isArray(input.samples)||input.samples.length>20||
+   if(!row||row.revision!==input.revision||!await refreshAuthorized(c,input,row)||!Array.isArray(input.samples)||input.samples.length>20||
       (input.actorId!=null?!directKinds.has(row.kind):!networkKinds.has(row.kind))||input.samples.some(s=>!safeSample(s,row)))return null;
    let inserted=0,duplicates=0,skipped=0;
    // Bounded per-source retention; consent withdrawal removes all content.
