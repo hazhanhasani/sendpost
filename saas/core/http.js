@@ -23,8 +23,10 @@ const sectionQueries={
  support:['SELECT id,subject,state,created_at FROM saas_support_tickets WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100',['id','subject','state','created_at']],
  profiles:['SELECT id,title,profile FROM saas_channels WHERE tenant_id=$1 LIMIT 100',['id','title','profile']]
 };
-const files={'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge}){
+const webCookie=req=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_web='))?.slice('__Host-sp_web='.length);
+const webHeader=(value,ttl)=>({'Set-Cookie':'__Host-sp_web='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+ttl});
+const files={'/subscription/private-web.js':['private-web.js','text/javascript; charset=utf-8'],'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
+export function createHandler({privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -33,7 +35,7 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
    if(method==='GET'&&path==='/subscription'){res.writeHead(308,{Location:'/subscription/'});return res.end()}
    if(method==='GET'&&files[path]){
     const [file,type]=files[path];let data;try{data=await readFile(new URL('../web/'+file,import.meta.url))}catch{return send(res,404,{error:'asset_unavailable'})}
-    const isSetup=path.startsWith('/subscription/setup');const script=isSetup?"'self'":"'self' https://telegram.org",frame=isSetup?"'none'":"https://web.telegram.org https://*.telegram.org";
+    const isSetup=path.startsWith('/subscription/setup');const script="'self'",frame=isSetup?"'none'":"https://web.telegram.org https://*.telegram.org";
     res.writeHead(200,{...headers,'Content-Type':type,'Content-Security-Policy':"default-src 'self'; script-src "+script+"; style-src 'self'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; frame-ancestors "+frame+"; base-uri 'none'; form-action 'self'; object-src 'none'"});return res.end(data)
    }
    if(method==='POST'&&path==='/subscription/telegram'){
@@ -43,6 +45,20 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
    }
    if(!path.startsWith('/subscription/api/'))return send(res,404,{error:'not_found'});
    if(method==='POST'&&(!origin||req.headers.origin!==origin))return send(res,403,{error:'invalid_origin'});
+   if(method==='POST'&&['/subscription/api/auth/web-login','/subscription/api/auth/web-claim'].includes(path)){
+    if(!privateWeb)return send(res,503,{error:'web_unavailable'});
+    if(url.search)return send(res,400,{error:'invalid_request'});
+    if(adminCookie(req)&&await adminAuth?.authenticate(adminCookie(req)))return send(res,409,{error:'sign_out_first'});
+    const input=await body(req);
+    const key=createHash('sha256').update(String(typeof input?.username==='string'?input.username:'').slice(0,48)).digest('hex');
+    // Shared hard ceiling protects the memory-limited API behind the reverse proxy.
+    for(const [name,max] of [['all',60],[key,6]]){
+     const n=await redis.eval("local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n",{keys:['saas:web-auth:'+name],arguments:[]});
+     if(!Number.isSafeInteger(n)||n>max)return send(res,429,{error:'rate_limit'});
+    }
+    const token=await privateWeb.authenticate(input,path.endsWith('/web-claim'));
+    return token?send(res,200,{ok:true},webHeader(token,43200)):send(res,401,{error:'invalid_credentials'});
+   }
    if(method==='POST'&&path==='/subscription/api/auth/telegram'){
     if(!botToken)return send(res,503,{error:'bot_disabled'});
     const b=await body(req);let identity;
@@ -76,15 +92,41 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
     if(method==='POST'&&['/subscription/api/admin/bot-health','/subscription/api/admin/provider-catalog'].includes(path)){
      const catalog=path.endsWith('/provider-catalog');const k='saas:'+(catalog?'provider-catalog':'bot-health')+':'+principal.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);if(n>(catalog?2:3))return send(res,429,{error:'rate_limit'});
     }
+    if(path==='/subscription/api/admin/web-invites'&&privateWeb){
+     if(url.search)return send(res,400,{error:'invalid_request'});
+     if(method==='POST'){
+      const k='saas:invite:'+principal.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);
+      if(n>12)return send(res,429,{error:'rate_limit'});
+     }
+     const result=await privateWeb.admin(principal,method,method==='POST'?await body(req):null);
+     return send(res,result.status,result.body);
+    }
     const result=await adminApi({principal,section:path.slice('/subscription/api/admin/'.length),method,body:method==='POST'?await body(req):undefined,query:url.searchParams});
     return result.status===200&&result.attachment?sendCsv(res,result.attachment):send(res,result.status,result.body)
    }
-   const session=readSession(cookie(req),sessionKey);if(!session)return send(res,401,{error:'authentication_required'});
+   const webToken=webCookie(req);
+   const session=webToken?await privateWeb?.session(webToken):readSession(cookie(req),sessionKey);if(!session)return send(res,401,{error:'authentication_required'});
    const u=await store.getCustomer(session.userId);if(!u)return send(res,403,{error:'account_disabled'});
    // Admin requires separate enrolled MFA; Telegram login alone is not sufficient.
    if(path.startsWith('/subscription/api/admin/')||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'privileged_mfa_required'});
    const key='saas:api:'+u.id;const count=await redis.incr(key);if(count===1)await redis.expire(key,60);if(count>120)return send(res,429,{error:'rate_limit'});
    const bridgeSection=path.slice('/subscription/api/'.length);
+   if(webToken){
+    if(session.tenantId!==u.tenantId||u.role!=='customer')return send(res,403,{error:'permission_denied'});
+    if(method==='POST'){
+     requireCsrf(session.csrf,req.headers['x-csrf-token']);
+     if(bridgeSection==='auth/logout'){
+      await privateWeb.logout(webToken);return send(res,200,{ok:true},webHeader('',0));
+     }
+    }
+    if(bridgeSection==='web-brief'&&['GET','POST'].includes(method)&&!url.search){
+     const r=await privateWeb.brief(webToken,method,method==='POST'?await body(req):null);
+     return send(res,r.status,r.body);
+    }
+    const sections=method==='POST'?['support','support-reply','notification-preferences','notification-read','settings']:
+     ['session','dashboard','notifications','notification-preferences','support','support-messages','settings'];
+    if(!sections.includes(bridgeSection))return send(res,403,{error:'private_workspace_only'});
+   }
    if(isMediaBridgeRoute(bridgeSection)){
     if(method==='POST')requireCsrf(session.csrf,req.headers['x-csrf-token']);
     if(!mediaBridge)return send(res,503,{error:'media_unavailable'});
@@ -103,7 +145,7 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
     catch(e){return send(res,e?.code==='ACCESS_DENIED'?403:400,{error:'notification_operation_denied'})}
    }if(section==='schedule-config'){if(!scheduleSubsystem)return send(res,503,{error:'schedule_unavailable'});const r=await scheduleSubsystem.customer.configure(u,await body(req));return send(res,r.ok?200:409,{...r,planningEnabled:false})}if(section==='source-supplied'){if(!sourceRefresh)return send(res,503,{error:'source_ingestion_unavailable'});const r=await sourceRefresh.customer.ingestSupplied(u,await body(req));return send(res,r.ok?200:409,r)}if(section==='draft-generate'){if(!draftSubsystem)return send(res,503,{error:'ai_disabled'});const r=await draftSubsystem.customer.prepare(u,await body(req));return send(res,r.ok?200:409,r)}if(!customerActions||!['settings','support','drafts','channels','sources','schedule','source-consent','source-revoke','profiles','profile-samples','profile-sample-revoke','support-reply'].includes(section))return send(res,501,{error:'operation_not_enabled'});const r=await customerActions(u,section,await body(req));return send(res,r.ok?200:409,r)}
    if(method!=='GET')return send(res,405,{error:'method_not_allowed'});
-   if(path==='/subscription/api/session')return send(res,200,{user:{displayName:u.displayName,role:u.role,locale:u.locale},tenant:{name:u.tenantName},csrfToken:session.csrf});
+   if(path==='/subscription/api/session')return send(res,200,{user:{displayName:u.displayName,role:u.role,locale:u.locale},tenant:{name:u.tenantName},csrfToken:session.csrf,...(webToken?{webUntil:session.webUntil}:{})});
    const section=path.slice('/subscription/api/'.length);
    if(section==='dashboard'){
     const [channels,posts]=await Promise.all([store.listChannels(u.id),store.tenantQuery(u.tenantId,"SELECT count(*)::int AS count FROM saas_posts WHERE tenant_id=$1 AND state='sent'",[u.tenantId])]);

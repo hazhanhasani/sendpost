@@ -25,6 +25,7 @@ import {createAnalyticsService,createAnalyticsRepository} from '../analytics/ind
 import {createFinanceReportingService,createFinanceReportingRepository} from '../billing/finance-reporting.js';
 import {createScheduleSubsystem} from '../scheduling/service.js';
 import {createAdminApi} from '../core/admin-api.js';
+import {createPrivateWeb} from '../core/private-web.js';
 import {createStore} from '../core/store.js';
 import {tenantTransaction} from '../core/store.js';
 const url=process.env.SAAS_TEST_DATABASE_URL;
@@ -36,7 +37,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');
   await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../support/migrations/0001-support.sql','../media/migrations/0001-media.sql','../media/migrations/0002-media-validation.sql','../sources/refresh-migrations/0001-refresh.sql','../billing/lifecycle-migrations/0001-subscription-proposals.sql','../scheduling/migrations/0001-scheduling.sql','../queue/media-migrations/0001-media-publication.sql','../notifications/migrations/0001-notification-lifecycle.sql','../media/admission-migrations/0001-admission.sql','../billing/receipt-migrations/0001-receipt-inbox.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../admin/migrations/0003-private-web.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../support/migrations/0001-support.sql','../media/migrations/0001-media.sql','../media/migrations/0002-media-validation.sql','../sources/refresh-migrations/0001-refresh.sql','../billing/lifecycle-migrations/0001-subscription-proposals.sql','../scheduling/migrations/0001-scheduling.sql','../queue/media-migrations/0001-media-publication.sql','../notifications/migrations/0001-notification-lifecycle.sql','../media/admission-migrations/0001-admission.sql','../billing/receipt-migrations/0001-receipt-inbox.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
   await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA '+schema+' TO '+role);
@@ -169,5 +170,20 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
 
 
 
+  { const web=createPrivateWeb(restricted,Buffer.alloc(32,5));
+  const invite=await web.admin(logged.principal,'POST',{action:'issue',label:'Postgres',days:1,confirm:true});
+  assert.equal(invite.status,200);
+  const claim={token:invite.body.token,password:randomUUID(),locale:'ckb'};
+  const attempts=await Promise.all(['one_user','two_user'].map(username=>web.authenticate({...claim,username},true)));
+  assert.equal(attempts.filter(Boolean).length,1);
+  const secret=attempts.find(Boolean),webSession=await web.session(secret);
+  const fields={topic:'topic',language:'ckb',style:'spoken',signature:'',restrictions:'',references:'',sample:'',draft:'private'};
+  const writes=await Promise.all([0,1].map(()=>web.brief(secret,'POST',{revision:0,fields})));
+  assert.deepEqual(writes.map(r=>r.status).sort(),[200,409]);
+  assert.equal((await restricted.query('SELECT * FROM saas_channel_briefs')).rowCount,0);
+  assert.equal((await tenantTransaction(restricted,'a',c=>c.query('SELECT * FROM saas_channel_briefs'))).rowCount,0);
+  assert.equal((await tenantTransaction(restricted,webSession.tenantId,c=>c.query('SELECT * FROM saas_channel_briefs'))).rowCount,1);
+  assert.equal((await web.admin(logged.principal,'POST',{action:'revoke',id:invite.body.id,confirm:true})).status,200);
+  assert.equal(await web.session(secret),null); }
  }finally{if(restricted)await restricted.end();if(scoped)await scoped.end();await admin.query('ROLLBACK').catch(()=>{});await admin.query('RESET ROLE');await admin.query('RESET search_path');await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.query('DROP ROLE IF EXISTS '+role);admin.release();await pool.end()}
 })

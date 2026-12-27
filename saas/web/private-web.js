@@ -1,0 +1,133 @@
+// Only the owner sees newly generated invitation codes. No URL, storage or clipboard persistence.
+const words={
+ admin:['مدیریت','بەڕێوەبردن','Admin'],login:['ورود مشتری','چوونەژوورەوە','Customer login'],claim:['فعال‌سازی دعوت','چالاککردنی بانگهێشت','Use invitation'],
+ title:['فضای خصوصی مشتری','شوێنی تایبەتی کڕیار','Private workspace'],
+ about:['با دعوت‌نامه می‌توانید قبل از اتصال تلگرام، متن آماده کنید و با پشتیبانی در تماس باشید.','بە بانگهێشتنامە دەتوانیت پێش بەستنەوەی تێلیگرام ڕەشنووس بنووسیت و پەیوەندی بە پشتگیری بکەیت.','An invitation gives you access to private drafts and support before connecting Telegram.'],
+ token:['کد یک‌بارمصرف دعوت','کۆدی یەکجاری بانگهێشت','One-time invitation code'],
+ username:['نام کاربری انگلیسی','ناوی بەکارهێنەر بە ئینگلیزی','Username'],
+ hint:['۴ تا ۴۸ نویسه، حروف کوچک انگلیسی، عدد، نقطه، خط تیره و زیرخط','٤ تا ٤٨ پیتی بچووکی لاتینی، ژمارە، خاڵ، هێڵ یان ژێرهێڵ','4–48 lowercase letters, digits, dot, dash or underscore'],
+ password:['رمز عبور','وشەی نهێنی','Password'],newPassword:['رمز جدید، حداقل ۱۲ نویسه','وشەی نهێنی نوێ، لانیکەم ١٢ پیت','New password, at least 12 characters'],
+ failure:['اطلاعات ورود یا اعتبار دعوت را بررسی کنید.','زانیارییەکان یان ماوەی بانگهێشت بپشکنە.','Check your credentials or invitation.'],
+ rate:['یک دقیقه دیگر تلاش کنید.','یەک خولەکی دیکە هەوڵ بدەوە.','Try again in one minute.'],
+ note:['بدون خرید، اتصال به کانال یا ارسال پیام. کد دعوت تا ۲۴ ساعت و فقط برای یک ثبت‌نام معتبر است.','هیچ کڕین، بەستنەوەی کەناڵ یان ناردنێک ناکرێت. کۆد بۆ ٢٤ کاتژمێر و تەنها یەک تۆمارکردنە.','No purchase, channel connection or messaging. Each invitation can be used once within 24 hours.'],
+ issue:['ساخت دعوت‌نامه','دروستکردنی بانگهێشت','Create invitation'],label:['برچسب خصوصی مدیر','ناوی تایبەتی بەڕێوەبەر','Private admin label'],
+ days:['مدت دسترسی از امروز، به روز','ماوەی دەستگەیشتن لە ئەمڕۆوە بە ڕۆژ','Days of access from today'],
+ shown:['این کد فقط یک بار نمایش داده می‌شود. آن را از مسیر امن به گیرنده بدهید.','تەنها یەک جار کۆد دەبینیت. بە ڕێگایەکی پارێزراو بیگەیەنە.','Shown once. Share the code privately with the intended recipient.'],
+ hide:['بستن و پنهان کردن کد','داخستن و شاردنەوەی کۆد','Dismiss and hide code'],
+ revoke:['لغو دسترسی','هەڵوەشاندنەوە','Revoke access'],confirm:['دسترسی و نشست فعال این حساب لغو شود؟','دەستگەیشتن و دانیشتنی ئەم هەژمارە هەڵبوەشێتەوە؟','Revoke this invitation and any active session?'],
+ active:['فعال','چالاک','Active'],pending:['در انتظار ثبت‌نام','چاوەڕوانی تۆمارکردن','Pending'],revoked:['لغو شده','هەڵوەشاوە','Revoked'],expired:['منقضی','بەسەرچووە','Expired'],
+ end:['پایان دسترسی','کۆتایی دەستگەیشتن','Access ends'],until:['مهلت ثبت‌نام','کۆتا کاتی تۆمارکردن','Claim by'],
+ empty:['هنوز دعوت‌نامه‌ای نساخته‌اید.','هێشتا بانگهێشتت دروست نەکردووە.','No invitations yet.'],
+ more:['۲۰۰ دعوت آخر نمایش داده می‌شود.','٢٠٠ بانگهێشتی کۆتایی پیشان دەدرێن.','Showing the 200 most recent invitations.'],
+ error:['ثبت نشد. وضعیت را دوباره بررسی کنید.','تۆمار نەکرا. دۆخەکە بپشکنە.','Could not confirm the change. Refresh to check.'],
+ intro:['این صفحه خصوصی است. متن‌ها ذخیره می‌شوند و برای تلگرام یا مدل هوش مصنوعی ارسال نمی‌شوند.','ئەم پەڕەیە تایبەتە. دەقەکان پاشەکەوت دەکرێن و بۆ تێلیگرام یان زیرەکی دەستکرد نانێردرێن.','Private preparation only. Your text stays here and is never sent to Telegram or an AI provider.'],
+ topic:['موضوع کانال','بابەتی کەناڵ','Channel topic'],language:['زبان محتوا','زمانی ناوەڕۆک','Content language'],style:['لحن و سبک','شێوازی نووسین','Voice & style'],signature:['امضا','واژۆ','Signature'],
+ restrictions:['محدودیت‌های محتوا','سنوورەکانی ناوەڕۆک','Content restrictions'],references:['یادداشت منابع مجاز','تێبینی سەرچاوە ڕێپێدراوەکان','Approved source notes'],sample:['نمونهٔ سبک مورد علاقه','نموونەی شێوازی دڵخواز','Writing sample'],
+ draft:['پیش‌نویس شخصی','ڕەشنووسی تایبەتی','Private draft'],preview:['پیش‌نمایش متن','پێشبینینی دەق','Text preview'],
+ save:['ذخیرهٔ تغییرات','پاشەکەوتکردن','Save changes'],saved:['ذخیره شد','پاشەکەوت کرا','Saved'],
+ conflict:['نسخهٔ جدیدتری وجود دارد. متن را کپی و صفحه را تازه کنید.','وەشانێکی نوێتر هەیە. دەقەکە کۆپی بکە و پەڕەکە نوێ بکەرەوە.','A newer revision exists. Copy your text before refreshing.']
+};
+export const webText=(lang,k)=>words[k]?.[lang==='fa'?0:lang==='ckb'?1:2]??'';
+function box(tag,cls='',value){
+ const node=document.createElement(tag);node.className=cls;
+ if(value!==undefined)node.textContent=value;
+ return node;
+}
+function field(form,name,label,opts={},multi=false){
+ const wrap=box('label','field'),input=box(multi?'textarea':'input');
+ wrap.append(box('span','',label),input);Object.assign(input,{name,dir:'auto',...opts});form.append(wrap);return input;
+}
+function button(label,submit=false,cls='primary'){
+ const b=box('button',cls,label);b.type=submit?'submit':'button';return b;
+}
+function message(){
+ const node=box('div','action-response');node.setAttribute('role','status');return node;
+}
+export function webTabs({lang,parent,mode,change,submit,renderAdmin}){
+ const w=k=>webText(lang,k),tabs=box('div','web-tabs');
+ for(const id of ['admin','login','claim']){
+  const choice=button(w(id),false,'web-tab');choice.dataset.mode=id;choice.setAttribute('aria-pressed',String(mode===id));choice.onclick=()=>change(id);tabs.append(choice);
+ }
+ parent.append(tabs);
+ if(mode==='admin'){renderAdmin();return}
+ const claim=mode==='claim',form=box('form','signin-form public-signin web-form');
+ form.method='post';form.action='/subscription/api/auth/'+(claim?'web-claim':'web-login');
+ const token=claim?field(form,'token',w('token'),{required:true,type:'password',maxLength:43,minLength:43,dir:'ltr',autocomplete:'off'}):null;
+ const user=field(form,'username',w('username'),{required:true,minLength:4,maxLength:48,dir:'ltr',autocomplete:'username',pattern:'[a-z0-9_][a-z0-9_.\\-]{3,47}',title:w('hint')});
+ if(claim)form.append(box('small','web-hint',w('hint')));
+ const pass=field(form,'password',w(claim?'newPassword':'password'),{required:true,type:'password',minLength:12,maxLength:512,autocomplete:claim?'new-password':'current-password'});
+ const send=button(w(mode),true),status=message();form.append(send,status);parent.append(form);
+ form.onsubmit=async e=>{
+  e.preventDefault();if(send.disabled)return;send.disabled=true;
+  const data={username:user.value.trim(),password:pass.value,...(claim?{token:token.value.trim(),locale:lang}:{})};
+  pass.value='';if(token)token.value='';
+  try{await submit(claim?'web-claim':'web-login',data)}
+  catch(e){status.classList.add('error');status.textContent=w(e.status===429?'rate':'failure')}
+  finally{data.password='';data.token='';send.disabled=false}
+ };
+}
+export function renderInvites(data,{lang,send,reload}){
+ const w=k=>webText(lang,k),wrap=box('div','web-stack');
+ const form=box('form','web-box web-invite');form.method='post';form.autocomplete='off';
+ form.append(box('p','web-wide',w('note')));
+ const label=field(form,'label',w('label'),{required:true,maxLength:80});
+ const days=field(form,'days',w('days'),{required:true,type:'number',min:1,max:366});
+ const issue=button(w('issue'),true),notice=message();form.append(issue,notice);wrap.append(form);
+ form.onsubmit=async e=>{
+  e.preventDefault();if(issue.disabled)return;
+  issue.disabled=true;notice.replaceChildren();
+  try{
+   const r=await send({action:'issue',label:label.value.trim(),days:Number(days.value),confirm:true});
+   if(!r?.ok||!/^[A-Za-z0-9_-]{43}$/.test(r.token))throw Error();
+   const display=field(notice,'invitation',w('shown'),{readOnly:true,dir:'ltr',autocomplete:'off',value:r.token});
+   display.onclick=()=>display.select();
+   const hide=button(w('hide'),false,'secondary');hide.onclick=()=>{display.value='';reload()};notice.append(hide);
+   setTimeout(()=>{if(display.isConnected)hide.click()},120000);
+  }catch{notice.textContent=w('error');issue.disabled=false}
+ };
+ if(!data.items.length)wrap.append(box('p','web-box',w('empty')));
+ if(data.more)wrap.append(box('strong','web-box',w('more')));
+ for(const row of data.items){
+  const card=box('article','web-box web-row'),meta=box('div','web-grow');
+  const pending=row.state==='pending';
+  meta.append(box('strong','',row.label),box('div','web-hint',w(pending?'until':'end')+' · '+new Date(pending?row.claim_until:row.valid_until).toLocaleString(lang)));
+  if(row.tenant_id)meta.append(box('bdi','web-hint',row.tenant_id));
+  card.append(meta,box('span','web-badge',w(row.state)));
+  if(pending||row.state==='active'){
+   const revoke=button(w('revoke'),false,'secondary web-danger');
+   revoke.onclick=async()=>{
+    if(!globalThis.confirm(w('confirm')))return;
+    revoke.disabled=true;
+    try{if(!(await send({action:'revoke',id:row.id,confirm:true}))?.ok)throw Error();reload()}
+    catch{revoke.disabled=false;meta.append(box('p','error',w('error')))}
+   };card.append(revoke);
+  }
+  wrap.append(card);
+ }
+ return wrap;
+}
+export function renderBrief(data,{lang,send,identity}){
+ const w=k=>webText(lang,k),form=box('form','web-stack');form.method='post';form.autocomplete='off';
+ const intro=box('div','web-box');intro.append(box('strong','',w('intro')),box('p','web-hint',w('end')+' · '+new Date(identity.webUntil).toLocaleString(lang)));form.append(intro);
+ const grid=box('section','web-box web-grid'),inputs={};
+ for(const [name,maxLength] of Object.entries({topic:160,language:50,style:120,signature:180,restrictions:1000,references:2000,sample:4000,draft:4096})){
+  const large=maxLength>=1000;
+  inputs[name]=field(grid,name,w(name),{maxLength,value:data.fields[name]??'',...(large?{rows:maxLength>2000?5:3}:{})},large);
+ }
+ const preview=box('div','web-preview'),body=box('div');body.dir='auto';preview.append(box('strong','',w('preview')),body);
+ const update=()=>{body.textContent=[inputs.draft.value,inputs.signature.value].filter(Boolean).join('\n\n')||'…'};
+ update();inputs.draft.oninput=inputs.signature.oninput=update;
+ const row=box('div','web-row'),save=button(w('save'),true),result=message();row.append(save,result);form.append(grid,preview,row);
+ form.oninput=()=>{result.textContent=''};
+ form.onsubmit=async e=>{
+  e.preventDefault();if(save.disabled)return;save.disabled=true;
+  const fields=Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.value]));
+  try{
+   const r=await send({fields,revision:data.revision});if(!r?.ok)throw Error();
+   data.revision=r.revision;data.fields=fields;
+   if(Object.keys(inputs).every(k=>inputs[k].value===fields[k]))result.textContent=w('saved');
+  }catch(e){result.textContent=w(e.status===409?'conflict':'error')}
+  finally{save.disabled=false}
+ };
+ return form;
+}

@@ -206,3 +206,18 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .owner-check-chip{display:flex;align-items:center;justify-content:space-between;gap:.4rem;flex-wrap:wrap;font-size:.81rem}
 .owner-step-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:auto}
 @media(max-width:800px){.owner-steps{grid-template-columns:1fr}}
+
+/* Web account switch, invitation management and unpublished channel preparation. */
+.web-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px;border-radius:14px;background:var(--muted-surface);margin:14px 0}
+.web-tab{border:0;background:transparent;color:var(--body);font-weight:600;min-height:42px;border-radius:11px;font-size:13px;padding:5px}
+.web-tab[aria-pressed=true]{background:var(--surface);color:var(--accent-ink);box-shadow:0 2px 6px #15182f14}
+.web-stack{display:grid;gap:14px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.web-box,.web-preview{padding:clamp(16px,2.1vw,28px);border:1px solid var(--border);border-radius:20px;background:var(--surface);box-shadow:var(--shadow);overflow-wrap:anywhere}
+.web-preview{background:var(--accent-soft);white-space:pre-wrap;min-height:96px}.web-preview strong{display:block;color:var(--accent-ink);margin-bottom:10px}
+.web-grid,.web-invite{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:end}
+.web-invite{grid-template-columns:2fr 1.4fr auto}.web-invite .action-response,.web-wide{grid-column:1/-1;margin:0}
+.web-box :is(input,textarea){width:100%;min-width:0;color:var(--text);font:inherit;border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--muted-surface);resize:vertical}
+.web-box input[readonly]{font-family:monospace;text-align:center}.web-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.web-grow{min-width:0;flex:1 1 200px}.web-badge{border-radius:12px;background:var(--accent-soft);color:var(--accent-ink);padding:5px 12px;font-weight:650}
+.web-hint{color:var(--muted);font-size:13px;overflow-wrap:anywhere}.web-danger{color:var(--danger)}.web-box .action-response button{margin-top:10px}
+@media(max-width:850px){.web-invite,.web-grid{grid-template-columns:minmax(0,1fr)}.web-tab{font-size:12px}.web-box{border-radius:16px}}
