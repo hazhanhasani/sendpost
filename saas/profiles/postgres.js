@@ -7,6 +7,7 @@ const selector='id AS "channelId",title,profile,profile_revision AS revision';
 const validId=x=>typeof x==='string'&&x===x.trim()&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 async function tenantTx(pool,input,fn){
  if(!validId(input.tenantId))throw Error('invalid_profile_context');
+ if(pool.scoped){await pool.scoped.query("SELECT set_config('app.tenant_id',$1,true)",[input.tenantId]);return fn(pool.scoped)}
  const c=await pool.connect();try{await c.query('BEGIN');await c.query("SELECT set_config('app.tenant_id',$1,true)",[input.tenantId]);const r=await fn(c);await c.query('COMMIT');return r}
  catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}
 }
@@ -31,7 +32,7 @@ function validSample(i){
 const purgeExpired=(c,i)=>c.query('DELETE FROM saas_profile_samples WHERE tenant_id=$1 AND channel_id=$2 AND expires_at<=$3',[i.tenantId,i.channelId,new Date(i.time)]);
 /** No production network, billing action, model call or publisher dependency. */
 export function createProfileRepository(pool){
- if(typeof pool?.connect!=='function')throw Error('invalid_profile_repository');
+ if(!pool?.scoped&&typeof pool?.connect!=='function')throw Error('invalid_profile_repository');
  const tx=(i,fn)=>tenantTx(pool,i,fn);
  return {
   async list(i){return tx(i,async c=>{

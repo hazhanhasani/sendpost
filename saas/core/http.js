@@ -32,7 +32,7 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
-   if(method==='GET'&&path==='/healthz'){try{await ready();return send(res,200,{status:'ready',customerBot:!!bot,livePublish:false})}catch{return send(res,503,{status:'unready'})}}
+   if(method==='GET'&&path==='/healthz'){try{await ready();return send(res,200,{status:'ready',customerBot:bot?.canReceive?await bot.canReceive():!!bot,livePublish:false})}catch{return send(res,503,{status:'unready'})}}
    if(method==='GET'&&path==='/subscription/setup'){res.writeHead(308,{Location:'/subscription/setup/'});return res.end()}
    if(method==='GET'&&path==='/subscription'){res.writeHead(308,{Location:'/subscription/'});return res.end()}
    if(method==='GET'&&files[path]){
@@ -64,14 +64,18 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
    }
    if(method==='POST'&&path==='/subscription/api/auth/telegram'){
     if(await operations?.maintenance())return send(res,503,{error:'maintenance'});
-    if(!botToken)return send(res,503,{error:'bot_disabled'});
+    const token=typeof botToken==='function'?await botToken():botToken;
+    if(!token)return send(res,503,{error:'bot_disabled'});
+    if(adminCookie(req)||webCookie(req))return send(res,409,{error:'sign_out_first'});
+    const n=await redis.eval("local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n",{keys:['saas:tg:auth'],arguments:[]});
+    if(!Number.isSafeInteger(n)||n>180)return send(res,429,{error:'rate_limit'});
     const b=await body(req);let identity;
-    try{identity=validateInitData(b.initData,botToken)}catch{return send(res,401,{error:'invalid_telegram_proof'})}
+    try{identity=validateInitData(b.initData,token)}catch{return send(res,401,{error:'invalid_telegram_proof'})}
     const proof=new URLSearchParams(b.initData).get('hash');
     const fresh=await store.query('INSERT INTO saas_login_proofs(proof,expires_at) VALUES($1,now()+interval \'15 minutes\') ON CONFLICT DO NOTHING',[createHash('sha256').update(proof).digest('hex')]);
     if(fresh.rowCount!==1){const existing=readSession(cookie(req),sessionKey);if(existing?.userId!==identity.id)return send(res,409,{error:'proof_already_used'})}
-    const u=await store.upsertCustomer({userId:identity.id,displayName:identity.displayName});if(!u)return send(res,403,{error:'account_disabled'});
-    const s=createSession(u.id,sessionKey);return send(res,200,{ok:true},{'Set-Cookie':'sp_session='+s+'; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400'})
+    const u=await store.getCustomer(identity.id);if(!u||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'account_disabled'});
+    const s=createSession(u.id,sessionKey);return send(res,200,{ok:true},{'Set-Cookie':'sp_session='+s+'; Path=/subscription/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=86400'})
    }
    if(method==='POST'&&path==='/subscription/api/auth/enroll'){
     if(!adminEnrollment)return send(res,503,{error:'enrollment_unavailable'});
@@ -122,6 +126,7 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
    }
    const webToken=webCookie(req);
    const session=webToken?await privateWeb?.session(webToken):readSession(cookie(req),sessionKey);if(!session)return send(res,401,{error:'authentication_required'});
+   if(!webToken&&bot?.canReceive&&!await bot.canReceive())return send(res,503,{error:'bot_disabled'});
    const u=await store.getCustomer(session.userId);if(!u)return send(res,403,{error:'account_disabled'});
    // Admin requires separate enrolled MFA; Telegram login alone is not sufficient.
    if(path.startsWith('/subscription/api/admin/')||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'privileged_mfa_required'});
@@ -162,7 +167,7 @@ export function createHandler({operations,privateWeb,store,ready,redis,bot,sessi
     if(r.bytes){res.writeHead(r.status,{...headers,...r.headers});return res.end(r.bytes)}
     return send(res,r.status,r.body);
    }
-   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(['notification-preferences','notification-read'].includes(section)){
+   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(['notification-preferences','notification-read'].includes(section)){
     if(!notificationService)return send(res,503,{error:'notification_unavailable'});
     const b=await body(req),field=section==='notification-preferences'?'preferences':'notificationId';
     if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).length!==1||!Object.hasOwn(b,field))return send(res,400,{error:'invalid_notification_request'});

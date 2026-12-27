@@ -293,12 +293,12 @@ export async function fetchSupportMessages(ticketId,identity,tenantId=null,fetch
  if(!canMutate('support',identity))throw Error('forbidden');
  return normalizeSupportMessages(await api(PATH+'support-messages?ticketId='+ticketId,{signal},fetcher));
 }
-const lifecycleStates=['unconfigured','suspended','secret_missing','configured_unverified','checking','verification_stale','webhook_unregistered','webhook_conflict','webhook_backlog','webhook_error','ready_for_certification','identity_mismatch','provider_unavailable'];
+const lifecycleStates=['public_active','unconfigured','suspended','secret_missing','configured_unverified','checking','verification_stale','webhook_unregistered','webhook_conflict','webhook_backlog','webhook_error','ready_for_certification','identity_mismatch','provider_unavailable'];
 const lifeFields=['configured','botId','username','configRevision','state','expectedWebhook','secretConfigured','observedWebhook','pendingUpdates','lastErrorAt','customCertificate','attemptedAt','checkedAt','checkExpiresAt','admissionEnabled','webhookRegistrationEnabled','certified'];
 function lifeRow(r){
  if(!r||!lifecycleStates.includes(r.state)||typeof r.configured!=='boolean'||typeof r.secretConfigured!=='boolean')return null;
- const flags=['admissionEnabled','webhookRegistrationEnabled','certified'];
- const row={configured:r.configured,botId:typeof r.botId==='string'&&/^\d{5,16}$/.test(r.botId)?r.botId:null,username:typeof r.username==='string'&&/^[A-Za-z0-9_]{5,32}$/.test(r.username)?r.username:null,configRevision:boundedInt(r.configRevision,1,2147483646)?r.configRevision:null,state:r.state,secretConfigured:r.secretConfigured,observedWebhook:['unknown','empty','exact','different'].includes(r.observedWebhook)?r.observedWebhook:null,pendingUpdates:boundedInt(r.pendingUpdates,0,2147483647)?r.pendingUpdates:null,customCertificate:typeof r.customCertificate==='boolean'?r.customCertificate:null};
+ const flags=['publicAvailable','admissionEnabled','webhookRegistrationEnabled','certified'];
+ const row={lifecycleRevision:boundedInt(r.lifecycleRevision,1)?r.lifecycleRevision:null,configured:r.configured,botId:typeof r.botId==='string'&&/^\d{5,16}$/.test(r.botId)?r.botId:null,username:typeof r.username==='string'&&/^[A-Za-z0-9_]{5,32}$/.test(r.username)?r.username:null,configRevision:boundedInt(r.configRevision,1,2147483646)?r.configRevision:null,state:r.state,secretConfigured:r.secretConfigured,observedWebhook:['unknown','empty','exact','different'].includes(r.observedWebhook)?r.observedWebhook:null,pendingUpdates:boundedInt(r.pendingUpdates,0,2147483647)?r.pendingUpdates:null,customCertificate:typeof r.customCertificate==='boolean'?r.customCertificate:null};
  try{const u=new URL(r.expectedWebhook);row.expectedWebhook=u.protocol==='https:'&&u.pathname==='/subscription/telegram'&&!u.search&&!u.hash&&!u.username&&!u.password&&!u.port?u.href:null;}catch{row.expectedWebhook=null;}
  for(const key of ['lastErrorAt','attemptedAt','checkedAt','checkExpiresAt'])row[key]=isoTime(r[key])?r[key]:null;
  for(const key of flags)row[key]=typeof r[key]==='boolean'?r[key]:null;
@@ -306,6 +306,11 @@ function lifeRow(r){
 }
 export function normalizeBotHealth(payload){return {metrics:[],columns:lifeFields.map(key=>({key})),items:(Array.isArray(payload?.items)?payload.items:[]).map(lifeRow).filter(Boolean).slice(0,1)};}
 export function botHealthActions(row){
+ if(row?.publicAvailable===true&&row.configured&&row.botId&&row.username==='post_airbot'&&row.secretConfigured&&row.configRevision&&row.lifecycleRevision){
+  if(row.state==='suspended')return ['enable'];
+  if(row.state==='public_active')return ['verify','suspend'];
+  if(row.state!=='checking')return ['verify','suspend','enable'];
+ }
  if(!row||row.configured!==true||!row.botId||!row.username||!boundedInt(row.configRevision,1,2147483646)||row.state==='suspended'||row.admissionEnabled!==false||row.webhookRegistrationEnabled!==false||row.certified!==false)return [];
  return [...(row.secretConfigured===true&&row.state!=='checking'?['verify']:[]),'suspend'];
 }
@@ -535,6 +540,7 @@ export function mutationPayload(section,input){
   return {action:'set_channel',tenantId:input.tenantId,channelId:input.channelId,paused:input.paused,timezone:input.timezone,quietStart:input.quietStart,quietEnd:input.quietEnd,publicationMode:input.publicationMode,confirm:true};
  }
 
+ if(section==='admin-bot-health'&&input?.action==='enable'&&exactFields(input,['action','configRevision','lifecycleRevision','confirm'])&&input.confirm===true&&boundedInt(input.configRevision,1)&&boundedInt(input.lifecycleRevision,1))return {...input};
  if(section==='admin-bot-health'){if(!exactFields(input,mutationKeys[section])||!['verify','suspend'].includes(input.action)||input.confirm!==true)throw Error('invalid_bot_health');return {action:input.action,confirm:true};}
  if(section==='draft-generate'){if(!exactFields(input,mutationKeys[section])||!validChannelId(input.channelId)||!requestUuid(input.requestId))throw Error('invalid_generation_request');return {channelId:input.channelId,requestId:input.requestId};}
  if(section==='draft-generation')throw Error('use_explicit_generation_workflow');
@@ -769,7 +775,12 @@ const providerInspectionCopy={
  ckb:{'admin-provider-catalog':'پشکنینی لیستی فەرمی مۆدێلەکان',providerInspectTitle:'پشکنینی تەنها خوێندنەوەی لیستی FreeModel',providerInspectNote:'بە پشتڕاستکردنەوەی ڕوون لیستی فەرمی /v1/models بە کلیلی تایبەت و مۆڵەتی models:read دەخوێندرێتەوە. هیچ پردازشی پارەیی یان چالاککردن یان هەڵگرتنی خۆکار ناکرێت.',providerInspectMissing:'کلیلی تایبەت بە وەشانی پشتڕاستکراو بەردەست نییە؛ سەرەتا فۆڕمی پارێزراوی کلیل بکەرەوە.',providerInspectConfirm:'ئێستا خوێندنەوەی لیستی فەرمی FreeModel پشتڕاست دەکەمەوە، بێ پردازش و چالاککردنی خۆکار.',providerInspectObserved:'کاتی وەرگرتنی لیستی دابینکەر',providerInspectUnverified:'پردازشی مۆدێل پشتڕاست نەکراوە.',providerInspectPrices:'نرخی فەرمی هاتنەژوورەوە و دەرچوون بە microUSD بۆ ملیۆن تۆکێن، ئەگەر وەرگیرابێت. خەرجی ڕاستەقینە یان وەسڵی دابینکەر یان نرخی پلان نین. نرخی ونبوو نادیار دەمێنێتەوە.',providerInspectEmpty:'هیچ زانیارییەکی پشتڕاستکراوی مۆدێل وەرنەگیرا.',providerInspectLimited:'پیشاندانی لیستی مۆدێل سنووردارە.',providerInspectSaved:'لیستی فەرمی وەرگیرا؛ هیچ مۆدێلێک تۆمار یان چالاک نەکرا.',providerInspectFailed:'پشکنین بەردەست نەبوو یان وەشانی کلیل گۆڕا؛ کلیل بپشکنە و بە ڕوونی پشتڕاست بکەرەوە.',providerInspectModelId:'ناسنامەی مۆدێل',providerInspectContext:'پەنجەرەی چوارچێوە',providerInspectType:'جۆری مۆدێل',providerInspectCapabilities:'تواناکان',providerInspectInput:'نرخی هاتنەژوورەوە (microUSD / ملیۆن تۆکێن)',providerInspectOutput:'نرخی دەرچوون (microUSD / ملیۆن تۆکێن)'}
 };
 const bluepalPlanCopy={en:{stars_enabled:'Telegram Stars enabled',starsEnabled:'Offer this plan for Telegram Stars too',webOnlyPlanNote:'Uncheck to create a web-only plan without an XTR price. Set its toman price separately in BluePal settings.'},fa:{stars_enabled:'پرداخت استارز فعال است',starsEnabled:'عرضه این پلن برای Telegram Stars نیز فعال باشد',webOnlyPlanNote:'برای پلن فقط وب، تیک را بردارید؛ قیمت تومانی را جداگانه در بخش بلوپال تعیین کنید.'},ckb:{stars_enabled:'پارەدانی ستارز چالاکە',starsEnabled:'ئەم پلانە بۆ Telegram Stars ـیش بەردەست بێت',webOnlyPlanNote:'بۆ پلانی تەنها وێب، نیشانەکە لاببە و نرخ بە تمەن لە ڕێکخستنی بلوپاڵ دابنێ.'}};
-const M=k=>bluepalPlanCopy[lang][k]??providerInspectionCopy[lang][k]??noticeCopy[lang][k]??ownerSetupCopy[lang][k]??plannerCopy[lang][k]??financeReportCopy[lang][k]??deliveryCopy[lang][k]??setupReadinessCopy[lang][k]??sourceYieldCopy[lang][k]??proposalCopy[lang][k]??monitorCopy[lang][k]??adminControlCopy[lang][k]??readinessCopy[lang][k]??supportCopy[lang][k]??sampleCopy[lang][k]??commerceCopy[lang][k]??profileCopy[lang][k]??aiSourceCopy[lang][k]??reviewCopy[lang][k]??adminCopy[lang][k]??mutationCopy[lang][k]??authCopy[lang][k]??k;
+const publicBotCopy={
+ fa:{enable:'فعال‌سازی عمومی',enableConfirm:'اتصال وب‌هوک و ثبت‌نام عمومی را تأیید می‌کنم',botHealthNote:'تعلیق، ثبت‌نام و پاسخ‌گویی را متوقف می‌کند. فعال‌سازی، هویت و نشانی وب‌هوک را بررسی و پیام‌های در صف را حفظ می‌کند.',botHealthSaved:'وضعیت ربات به‌روز شد.',suspendConfirm:'توقف دسترسی عمومی ربات را تأیید می‌کنم'},
+ en:{enable:'Enable public access',enableConfirm:'Register the webhook and open public registration',botHealthNote:'Suspending stops customer access. Enabling checks the bot and webhook and retains queued updates.',botHealthSaved:'Bot status updated.',suspendConfirm:'Suspend public bot access'},
+ ckb:{enable:'چالاککردن بۆ هەمووان',enableConfirm:'وێبهووک و تۆمارکردنی گشتی چالاک بکە',botHealthNote:'ڕاگرتن دەستگەیشتنی کڕیار ڕادەگرێت. چالاککردن ناسنامە و وێبهووک دەپشکنێت و پەیامەکان دەپارێزێت.',botHealthSaved:'دۆخی بۆت نوێ کرایەوە.',suspendConfirm:'ڕاگرتنی دەستگەیشتنی گشتی'}
+};
+const M=k=>publicBotCopy[lang][k]??bluepalPlanCopy[lang][k]??providerInspectionCopy[lang][k]??noticeCopy[lang][k]??ownerSetupCopy[lang][k]??plannerCopy[lang][k]??financeReportCopy[lang][k]??deliveryCopy[lang][k]??setupReadinessCopy[lang][k]??sourceYieldCopy[lang][k]??proposalCopy[lang][k]??monitorCopy[lang][k]??adminControlCopy[lang][k]??readinessCopy[lang][k]??supportCopy[lang][k]??sampleCopy[lang][k]??commerceCopy[lang][k]??profileCopy[lang][k]??aiSourceCopy[lang][k]??reviewCopy[lang][k]??adminCopy[lang][k]??mutationCopy[lang][k]??authCopy[lang][k]??k;
 const publicCopy={
  en:{title:'Sign in to your workspace',intro:'Administrators can use their enrolled credentials and authenticator code.',art:'Your intelligent channel administrator',artSub:'One workspace for channel management.',customer:'Channel owner?',customerDetail:'Open the official customer bot Mini App in Telegram to access your account.',retry:'Check connection again',private:'Private access · two-factor authentication'},
  fa:{title:'ورود به سرویس اشتراکی',intro:'مدیران ثبت‌شده با نام کاربری، رمز عبور و کد احراز هویت وارد شوند.',art:'مدیریت هوشمند کانال',artSub:'فضای کاری اختصاصی برای مدیریت کانال‌های شما',customer:'مالک کانال هستید؟',customerDetail:'برای دسترسی به حساب مشتریان، مینی‌اپ رسمی ربات را در تلگرام باز کنید.',retry:'بررسی دوباره اتصال',private:'دسترسی خصوصی · احراز هویت دومرحله‌ای'},
@@ -784,7 +795,7 @@ function showPublic(mode){
  if(mode==='signin'){
   const admin=authMode==='admin';
   setText('public-title',admin?P('title'):webText(lang,'title'));setText('public-intro',admin?P('intro'):webText(lang,'about'));
-  setText('customer-detail',admin?webText(lang,'about'):webText(lang,'note'));
+  setText('customer-detail',admin?P('customerDetail'):webText(lang,'note'));
   if(!admin)setText('public-private',webText(lang,'title'));
   webTabs({lang,parent:$('public-form'),mode:authMode,renderAdmin:renderAdminSignIn,
    change:mode=>{authMode=mode;showPublic('signin')},
@@ -928,7 +939,7 @@ async function openMutation(){
   if(!actions.length){view.notify(M('botHealthUnavailable'));return;}
   const action=field('action','select',{required:true},actions.map(a=>[a,M(a)]));
   const confirm=field('confirm','checkbox',{required:true});
-  const label=confirm.parentElement.children[0];const toggle=()=>{confirm.checked=false;label.textContent=M(action.value==='suspend'?'suspendConfirm':'verifyConfirm');};
+  const label=confirm.parentElement.children[0];const toggle=()=>{confirm.checked=false;label.textContent=M(action.value==='suspend'?'suspendConfirm':action.value==='enable'?'enableConfirm':'verifyConfirm');};
   action.addEventListener('change',toggle);toggle();
  }
  if(section==='draft-generation'){
@@ -1231,6 +1242,9 @@ async function openMutation(){
   if(section==='admin-channels'){
    const row=raw.administratorChoice===''?null:administratorRows[Number(raw.administratorChoice)];
    if(!channelEditable(row)||raw.confirm!==true||row.verified!==true&&values.paused.checked!==true){view.notify(M('invalid'),true);return;}raw={action:'set_channel',tenantId:row.tenant_id,channelId:row.id,paused:values.paused.checked,timezone:raw.timezone,quietStart:raw.quietStart,quietEnd:raw.quietEnd,publicationMode:raw.publicationMode,confirm:true};
+  }
+  if(section==='admin-bot-health'&&raw.action==='enable'){
+   const r=normalizeBotHealth(rendered).items[0];raw={...raw,configRevision:r?.configRevision,lifecycleRevision:r?.lifecycleRevision};
   }
   if(section==='admin-bot-health'&&!botHealthActions(normalizeBotHealth(rendered).items[0]).includes(raw.action)){view.notify(M('invalid'),true);return;}
   if(section==='notifications'&&!rendered.items.some(r=>r.id===raw.notificationId&&r.read_at===null)){view.notify(M('invalid'),true);return;}
@@ -1576,12 +1590,14 @@ async function connect(allowTelegram=true){
  $('refresh').disabled=true;if(!session)showPublic('checking');else showState('loading',T('session'));
  try{
   let data;
-  try {data=await api(PATH+'session');}
-  catch(e) {
-   const proof=globalThis.Telegram?.WebApp?.initData || new URLSearchParams(globalThis.location?.hash?.slice(1)).get('tgWebAppData');
-   if(e.status!==401||allowTelegram===false||!proof)throw e;
-   await telegramLogin(proof);data=await api(PATH+'session');
+  const proof=globalThis.Telegram?.WebApp?.initData || new URLSearchParams(globalThis.location?.hash?.slice(1)).get('tgWebAppData');
+  if(proof&&allowTelegram){
+   await telegramLogin(proof);
+   if(globalThis.history?.replaceState)globalThis.history.replaceState(null,'','/subscription/');
   }
+  data=await api(PATH+'session');
+  if(proof&&allowTelegram&&data?.authMode!=='telegram')throw Object.assign(Error('forbidden'),{status:403});
+  if(data?.authMode==='telegram'&&isValidLanguage(data.user?.locale)&&!isValidLanguage(readSetting('lang'))){lang=data.user.locale;applyPreferences()}
   if(!workspaceViews(data).length){setUnauthorized(403);return;}
   session=data;showAuthenticated(); $('main-panel').hidden=!canOpenMainPanel(data.user.role);const canLogout=typeof data.csrfToken==='string'&&!!data.csrfToken;$('logout').hidden=!canLogout;$('logout').disabled=!canLogout;setText('person',data.user.displayName??T('unknown'));setText('role',data.user.role);setText('tenant',data.tenant?.name??'—');setText('status',T('connected'));$('status').className='status';
   $('refresh').disabled=false;globalThis.Telegram?.WebApp?.ready?.();

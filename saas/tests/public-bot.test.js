@@ -1,0 +1,118 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {PGlite} from '@electric-sql/pglite';
+import {readFile} from 'node:fs/promises';
+import {createHmac,randomUUID} from 'node:crypto';
+import {createServer} from 'node:http';
+import {createConnection,telegramClient} from '../bot/connection.js';
+import {createPublicBot} from '../bot/public.js';
+import {createStore} from '../core/store.js';
+import {createHandler} from '../core/http.js';
+import {createBotConfiguration,createBotConfigurationRepository} from '../bot/configuration.js';
+import {createBotLifecycle,createBotLifecycleRepository} from '../bot/lifecycle.js';
+import {botHealthActions,normalizeBotHealth,mutationPayload} from '../web/dashboard.js';
+
+const origin='https://example.com',botId='123456789',token=botId+':'+'A'.repeat(35),webhookSecret='synthetic_private_abcdef0123456789_XYZ';
+const user=id=>({id,is_bot:false}),chat=id=>({id,type:'private'});
+test('transport suppresses token-bearing errors and does not permit publication or webhook deletion',async()=>{
+ const call=telegramClient(token,async url=>{throw Error(url)});
+ for(const method of ['sendMessage','sendPhoto','deleteWebhook','sendInvoice'])await assert.rejects(call(method),e=>!String(e).includes(token));
+});
+test('public controls bind confirmation to both revisions and allow emergency suspension',()=>{
+ const row={publicAvailable:true,configured:true,configRevision:1,lifecycleRevision:2,secretConfigured:true,username:'post_airbot',botId,state:'public_active',admissionEnabled:true};
+ const normalized=normalizeBotHealth({items:[row]}).items[0];
+ assert.deepEqual(botHealthActions(normalized),['verify','suspend']);
+ assert.deepEqual(botHealthActions({...normalized,state:'suspended',admissionEnabled:false}),['enable']);
+ assert.throws(()=>mutationPayload('admin-bot-health',{action:'enable',confirm:true}));
+ assert.equal(mutationPayload('admin-bot-health',{action:'enable',lifecycleRevision:2,configRevision:1,confirm:true}).action,'enable');
+});
+test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, tenant isolation, restart and Mini App',async t=>{
+ const db=new PGlite(),owner=randomUUID(),masterKey=Buffer.alloc(32,42),legacyBotId='998877665';
+ t.after(()=>db.close());
+ for(const path of ['migrations/0001-core.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','billing/bluepal-migrations/0002-web-plan-amounts.sql','bot/migrations/0001-bot-config.sql','bot/migrations/0002-bot-lifecycle.sql','bot/migrations/0003-public-bot.sql','support/migrations/0001-support.sql'])
+  await db.exec(await readFile(new URL('../'+path,import.meta.url),'utf8'));
+ const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.rows.length||r.affectedRows||0}};
+ const pool={query,connect:async()=>({query,release(){}})},redis={eval:async()=>1,incr:async()=>1,expire:async()=>1};
+ await query("INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES($1,'owner','super_admin','unused','unused',true)",[owner]);
+ let url='',posted=[],calls=[],failOnce=false;
+ const fetcher=async(path,options)=>{
+  const op=path.split('/').pop(),body=JSON.parse(options.body);calls.push(op);
+  assert.equal(options.redirect,'error');
+  let result=true;
+  if(op==='getMe')result={id:Number(botId),username:'post_airbot',is_bot:true};
+  if(op==='getWebhookInfo')result={url,has_custom_certificate:false,pending_update_count:0};
+  if(op==='setWebhook'){assert.equal(body.drop_pending_updates,false);assert.equal(body.secret_token,webhookSecret);url=body.url}
+  if(op==='getChat')result={id:-100987123,title:'Channel',type:'channel'};
+  if(op==='getChatMember')result={status:'administrator',can_post_messages:true,user:{id:body.user_id}};
+  if(['sendMessage','editMessageText'].includes(op)){
+   if(failOnce){failOnce=false;return Response.json({ok:false,error_code:429,parameters:{retry_after:1}},{status:429})}
+   posted.push(body);result={message_id:92};
+  }
+  return Response.json({ok:true,result});
+ };
+ const configuration=createBotConfiguration(createBotConfigurationRepository(pool),{masterKey,legacyBotId,fetcher});
+ await configuration.configure({token,principalId:owner});
+ const lifecycle=createBotLifecycle(createBotLifecycleRepository(pool),{configuration,legacyBotId,masterKey,publicOrigin:origin,webhookSecret,fetcher,authorizeMfa:()=>true});
+ const principal={id:owner,role:'super_admin'};
+ await lifecycle.suspend({principal,confirm:true});
+ const connection=createConnection({pool,configuration,legacyBotId,masterKey,origin,webhookSecret,fetcher});
+ const launch=()=>connection.sync({activate:true,expectedRevision:1,expectedLifecycle:1});
+ assert.equal(await connection.sync(),false);assert.equal(url,'');
+ url='https://different.test/';await assert.rejects(launch());assert.ok(!calls.includes('setWebhook'));
+ url='';await launch();assert.equal(url,origin+'/subscription/telegram');
+ await assert.rejects(launch());assert.equal((await connection.active()).botId,botId);
+ const make=()=>createPublicBot({pool,redis,connection,webhookSecret}),bot=make();
+ const server=createServer(createHandler({bot,store:createStore(pool),origin,redis,webhookSecret,sessionKey:'s'.repeat(42),botToken:bot.token,ready:async()=>{}}));
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
+ const root='http://127.0.0.1:'+server.address().port+'/subscription/';
+ const request=(path,body,h={})=>fetch(root+path,{method:'POST',headers:{origin,'content-type':'application/json',...h},body:JSON.stringify(body)});
+ let id=700,sequence=0;
+ const message=text=>({update_id:++sequence,message:{text,from:user(id),chat:chat(id)}});
+ const post=(u,secret=webhookSecret)=>request('telegram',u,{'x-telegram-bot-api-secret-token':secret});
+ async function send(u){
+  const res=await post(u);assert.equal(res.status,200,await res.text());
+  await bot.drain();return posted.at(-1);
+ }
+ const click=action=>{
+  const button=posted.at(-1).reply_markup.inline_keyboard.flat().find(x=>x.callback_data?.endsWith(':'+action));
+  assert.ok(button,action);return send({update_id:++sequence,callback_query:{id:'query'+sequence,from:user(id),message:{message_id:92,chat:chat(id),from:{id:Number(botId),is_bot:true}},data:button.callback_data}});
+ };
+ const first=message('/start');
+ assert.equal((await post(first,'bad')).status,401);
+ assert.equal((await post(first)).status,200);
+ await make().drain();assert.equal(posted.length,1);
+ await send(first);assert.equal(posted.length,1);
+ await click('locale:fa');await click('register');
+ assert.equal(posted.at(-1).reply_markup.inline_keyboard.flat().at(-1).web_app.url,origin+'/subscription/');
+ await click('account');assert.match(posted.at(-1).text,/700/);
+ await click('back');await click('subscription');await click('section:catalog');assert.match(posted.at(-1).text,/استارز/);
+ await click('back');await click('section:referrals');
+ const ref=posted.at(-1).text.match(/start=(r_[a-f0-9]+)/)[1];
+ await click('back');await click('back');await click('support');await click('contact');await send(message('test support issue'));
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_support_tickets')).rows[0].n,1);
+ await click('back');await click('add');await click('topic:ai');await send(message('@example_channel'));await click('verify');await click('lang:ckb');await click('style:formal');await click('nosources');await click('types:text');
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_channel_requests')).rows[0].n,1);
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_channels')).rows[0].n,0);
+ id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
+ await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));await click('back');
+ await click('channels');assert.ok(!posted.at(-1).text.includes('Channel'));
+ assert.equal((await query('SELECT count(DISTINCT tenant_id)::int AS n FROM saas_members')).rows[0].n,2);
+ assert.equal((await query("SELECT referred_by FROM saas_bot_invites WHERE user_id='800'")).rows[0].referred_by,'700');
+ failOnce=true;await send(message('/start'));
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_bot_replies WHERE state='queued'")).rows[0].n,1);
+ await query("UPDATE saas_bot_replies SET due_at=now() WHERE state='queued'");await make().drain();
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_bot_replies WHERE body IS NOT NULL")).rows[0].n,0);
+ const proof=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify(user(800))});
+ const key=createHmac('sha256','WebAppData').update(token).digest();
+ proof.set('hash',createHmac('sha256',key).update([...proof].map(x=>x.join('=')).join('\n')).digest('hex'));
+ const login=()=>request('api/auth/telegram',{initData:proof.toString()});
+ const res=await login();assert.equal(res.status,200);assert.equal((await login()).status,409);
+ const identity=await fetch(root+'api/session',{headers:{cookie:res.headers.get('set-cookie').split(';')[0]}});
+ assert.equal((await identity.json()).user.locale,'ckb');
+ await query("UPDATE saas_users SET disabled=true WHERE id='800'");
+ const before=posted.length;await send(message('/start'));assert.equal(posted.length,before);
+ url='';await connection.sync();assert.equal(url,origin+'/subscription/telegram');
+ await lifecycle.suspend({principal,confirm:true});url='';assert.equal(await connection.sync(),false);assert.equal(url,'');
+ assert.equal((await post(message('/start'))).status,503);
+ assert.ok(!calls.includes('sendInvoice'));
+});

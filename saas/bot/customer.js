@@ -1,0 +1,109 @@
+import {randomUUID} from 'node:crypto';
+import {createStore} from '../core/store.js';
+import {createSupportRepository} from '../support/postgres.js';
+import {createSupportService} from '../support/service.js';
+const translations={
+ fa:['کانال','پست در روز','روز','فروش و تمدید با استارز هنوز فعال نیست.','بدون اشتراک فعال','اعتبار تا','در انتظار اشتراک','موردی ثبت نشده است.','تیکت‌ها','ثبت‌نام با لینک شما','پاداش مالی فعال نیست.','پرداخت‌های تأییدشده با استارز','کیف پول داخلی و شارژ فعال نیست.','انتشار موفق','پیش‌نویس','هوش مصنوعی تجاری تا تأیید مجوز و کلید اختصاصی غیرفعال است.','مدیریت و ویرایش از پنل من','شناسه حساب','زمان‌ها به وقت UTC است.','انتشار خودکار غیرفعال است.'],
+ ckb:['کەناڵ','پۆست لە ڕۆژێکدا','ڕۆژ','کڕین و نوێکردنەوە بە ئەستێرە هێشتا چالاک نییە.','بەشداریکردنی چالاک نییە','بەردەستە تا','چاوەڕێی بەشداریکردن','هیچ تۆمارێک نییە.','تیکەتەکان','تۆماربوو بە بەستەرەکەت','پاداشتی دارایی چالاک نییە.','پارەدانە پشتڕاستکراوەکان بە ئەستێرە','جزدانی ناوخۆ و پڕکردنەوە چالاک نین.','بڵاوکراوە','ڕەشنووس','تا پەسەندکردنی مۆڵەت و کلیلی تایبەت، زیرەکیی دەستکرد چالاک نییە.','بەڕێوەبردن و دەستکاری لە پانێڵەکەم','ناسنامەی هەژمار','کاتەکان بە UTC ن.','بڵاوکردنەوەی خۆکار ناچالاکە.'],
+ en:['channels','posts/day','days','Stars purchases and renewals are currently unavailable.','No active subscription','Valid until','Waiting for subscription','No entries yet.','Tickets','Registrations via your link','Cash rewards are disabled.','Confirmed Stars purchases','Wallet top-ups and stored credit are unavailable.','Published','Drafts','Commercial AI awaits provider approval and a dedicated key.','Manage and edit in your dashboard.','Account ID','Times are UTC.','Automatic publishing is off.']
+};
+const utc=x=>new Date(x).toISOString().slice(0,16).replace('T',' ')+' UTC';
+const lines=items=>items.filter(Boolean).join('\n');
+const safe=s=>String(s).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' ').slice(0,150);
+export function createCustomerMenu(db,{checkoutEnabled=false}={}){
+ const pool={scoped:db,query:db.query.bind(db)};
+ const base=createStore(pool),support=createSupportService(createSupportRepository(pool));
+ async function scope(userId){
+  const u=await base.getCustomer(userId);
+  if(!u||!['customer','channel_manager'].includes(u.role))throw Error('account_disabled');
+  await db.query("SELECT set_config('app.tenant_id',$1,true)",[u.tenantId]);
+  const query=async sql=>(await db.query(sql,[u.tenantId])).rows;
+  return {u,query,t:translations[u.locale]??translations.en,actor:{tenantId:u.tenantId,actorId:u.id}};
+ }
+ async function invites(userId,referral){
+  await db.query(`INSERT INTO saas_bot_invites(user_id,code,referred_by)
+   VALUES($1,$2,(SELECT user_id FROM saas_bot_invites WHERE code=$3 AND user_id<>$1)) ON CONFLICT(user_id) DO NOTHING`,
+   [userId,randomUUID(),/^[a-f0-9]{32}$/.test(referral)?referral:null]);
+ }
+ return {...base,atomic:true,checkoutEnabled,
+  async upsertCustomer({userId,locale,referral}){
+   const existing=await base.getCustomer(userId);
+   const u=await base.upsertCustomer({userId,locale,displayName:existing?'':'SendPost'});
+   if(!u)throw Error('account_disabled');
+   await invites(userId,existing?null:referral);
+   if(!existing)await db.query("INSERT INTO saas_audit(tenant_id,actor_id,action) VALUES($1,$2,'customer.register')",[u.tenantId,u.id]);
+   return u;
+  },
+  async getAccount(id){
+   const {u,query,t}=await scope(id);
+   const [sub]=await query("SELECT o.name,s.ends_at FROM billing_subscriptions s JOIN billing_orders o ON o.id=s.order_id AND o.tenant_id=s.tenant_id WHERE s.tenant_id=$1 AND s.revoked_at IS NULL AND s.starts_at<=now() AND s.ends_at>now() ORDER BY s.starts_at DESC LIMIT 1");
+   const [r]=await query('SELECT count(*) AS n FROM saas_channels WHERE tenant_id=$1');
+   return [t[17],u.id,'·',r.n,t[0],'·',sub?safe(sub.name)+' · '+t[5]+' '+utc(sub.ends_at):t[4]].join(' ');
+  },
+  async listChannels(id){
+   const {query,t}=await scope(id);
+   const pending=await query(`SELECT title FROM saas_channel_requests r WHERE tenant_id=$1
+    AND NOT EXISTS(SELECT 1 FROM saas_channels c WHERE c.tenant_id=r.tenant_id AND c.id=r.channel_id) ORDER BY checked_at DESC LIMIT 20`);
+   return [...await base.listChannels(id),...pending.map(r=>({title:'⏳ '+safe(r.title)+' · '+t[6]}))];
+  },
+  async saveRequest(id,d){
+   const {u,query}=await scope(id);
+   if(u.role!=='customer'||!/^\-100\d{1,13}$/.test(d.channelId))return false;
+   await query('SELECT id FROM saas_tenants WHERE id=$1 AND NOT disabled FOR UPDATE');
+   const prefs={topic:d.topic,language:d.language,style:d.style,types:d.types,sources:d.sources};
+   const result=await db.query(`INSERT INTO saas_channel_requests (tenant_id,channel_id,user_id,title,preferences)
+    SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM saas_channel_requests WHERE tenant_id=$1 AND channel_id<>$2)<20
+    ON CONFLICT(tenant_id,channel_id) DO UPDATE SET title=EXCLUDED.title,preferences=EXCLUDED.preferences,checked_at=now()`,
+    [u.tenantId,d.channelId,u.id,safe(d.channelTitle),JSON.stringify(prefs)]);
+   if(!result.rowCount)return false;
+   await db.query("INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,'channel.request',$3)",[u.tenantId,u.id,d.channelId]);
+   return true;
+  },
+  async contact(id,text){
+   const {actor}=await scope(id);
+   if(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(text))return false;
+   return (await support.open({...actor,subject:safe(text).trim()||'SendPost',text})).ok;
+  },
+  async getSection({userId,section}){
+   if(['terms','paymentSupport'].includes(section))return '';
+   const {t,query,actor}=await scope(userId);
+   if(['catalog','buy','renew'].includes(section)){
+    // Only the four owner-selected launch packages or actual live offers. Never include a web price or payment link.
+    const rows=(await db.query(`SELECT v.name,v.duration_days,v.limits,p.active,v.stars_enabled,v.amount FROM billing_plans p
+     JOIN billing_plan_versions v ON p.current_version_id=v.id AND p.id=v.plan_id
+     WHERE p.id IN ('basic','plus','pro','business') OR (p.active AND v.stars_enabled)
+     ORDER BY (v.limits->>'channels')::int LIMIT 20`)).rows;
+    return lines([...rows.map(r=>[safe(r.name),r.duration_days+' '+t[2],r.limits.channels+' '+t[0],r.limits.posts+' '+t[1],
+      checkoutEnabled&&r.active&&r.stars_enabled?r.amount+' ⭐':null].filter(Boolean).join(' · ')),checkoutEnabled?'':t[3]]);
+   }
+   if(section==='support'){
+    const {items}=await support.tickets(actor);
+    return lines([t[8],...items.slice(0,6).map(x=>safe(x.subject)+' · '+x.state),items.length?'':t[7],t[16]]);
+   }
+   if(section==='referrals'){
+    await invites(userId,null);
+    const [row]=(await db.query('SELECT code,(SELECT count(*) FROM saas_bot_invites WHERE referred_by=$1) AS n FROM saas_bot_invites WHERE user_id=$1',[userId])).rows;
+    return lines(['https://t.me/post_airbot?start=r_'+row.code.replaceAll('-',''),t[9]+' · '+row.n,t[10]]);
+   }
+   if(section==='wallet'){
+    const orders=await query("SELECT name,amount FROM billing_orders WHERE tenant_id=$1 AND currency='XTR' AND state='paid' ORDER BY created_at DESC LIMIT 10");
+    return lines([t[11],...orders.map(r=>safe(r.name)+' · '+r.amount+' ⭐'),orders.length?'':t[7],t[12]]);
+   }
+   if(section==='ai')return t[15];
+   if(section==='reports'){
+    const [r]=await query("SELECT count(*) FILTER(WHERE state='sent') AS posts,count(*) FILTER(WHERE state='draft') AS drafts FROM saas_posts WHERE tenant_id=$1");
+    return lines([t[13]+' · '+r.posts,t[14]+' · '+r.drafts,t[16]]);
+   }
+   const views={
+    schedule:["SELECT scheduled_at,state FROM saas_jobs WHERE tenant_id=$1 AND state='queued' ORDER BY scheduled_at LIMIT 8",r=>utc(r.scheduled_at)],
+    sources:['SELECT kind,permission FROM saas_sources WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 10',r=>r.kind+' · '+r.permission],
+    channelSettings:['SELECT title,time_zone,publication_mode FROM saas_channels WHERE tenant_id=$1 LIMIT 10',r=>safe(r.title)+' · '+r.time_zone+' · '+r.publication_mode],
+    drafts:["SELECT body FROM saas_posts WHERE tenant_id=$1 AND state IN ('draft','approved') ORDER BY created_at DESC LIMIT 6",r=>safe(r.body)]
+   };
+   const [sql,format]=views[section==='manage'?'drafts':section]??[];
+   if(!sql)return '';
+   const rows=await query(sql);
+   return lines([...rows.map(format),rows.length?'':t[7],section==='schedule'?t[19]:'',t[16]]);
+  }
+ };
+}

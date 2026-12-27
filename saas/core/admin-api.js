@@ -109,6 +109,11 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
    if(!botLifecycle)return {status:503,body:{error:'bot_lifecycle_unavailable'}};
    try{
     if(method==='POST'){
+     if(body?.action==='enable'&&botLifecycle.enable&&exact(body,['action','confirm','configRevision','lifecycleRevision'])&&body.confirm===true&&
+      Number.isSafeInteger(body.configRevision)&&Number.isSafeInteger(body.lifecycleRevision)){
+      const r=await botLifecycle.enable({principal,confirm:true,configRevision:body.configRevision,lifecycleRevision:body.lifecycleRevision});
+      return {status:200,body:{ok:true,...r}};
+     }
      if(!exact(body,['action','confirm'])||!['verify','suspend'].includes(body.action)||body.confirm!==true)return {status:400,body:{error:'explicit_confirmation_required'}};
      const r=await botLifecycle[body.action]({principal,confirm:true});return {status:200,body:{ok:true,...r}};
     }
