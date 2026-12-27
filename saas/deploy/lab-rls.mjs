@@ -32,7 +32,7 @@ async function roleChecks(){
  assert.deepEqual(grant,{read:true,write:false});
  const rls=['saas_channels','saas_sources','saas_posts','saas_jobs','saas_usage',
   'saas_source_permissions','saas_source_samples','saas_queue_tenants','saas_queue_jobs',
-  'saas_queue_attempts','saas_ai_source_versions','saas_ai_draft_requests','saas_profile_samples','saas_commercial_ai_credential_uses','saas_support_messages','saas_customer_notifications','saas_media_assets','saas_schedule_configs','saas_schedule_days','saas_schedule_slots','saas_media_publication_intents','saas_notification_preferences','saas_notification_recipient_cursor'];
+  'saas_queue_attempts','saas_ai_source_versions','saas_ai_draft_requests','saas_profile_samples','saas_commercial_ai_credential_uses','saas_support_messages','saas_customer_notifications','saas_media_assets','saas_schedule_configs','saas_schedule_days','saas_schedule_slots','saas_media_publication_intents','saas_notification_preferences','saas_notification_recipient_cursor','saas_media_upload_requests'];
  const rows=(await pool.query("SELECT relname,relrowsecurity,relforcerowsecurity FROM pg_class WHERE relnamespace='public'::regnamespace AND relname=ANY($1::text[])",[rls])).rows;
  assert.equal(rows.length,rls.length);
  assert.ok(rows.every(r=>r.relrowsecurity&&r.relforcerowsecurity));

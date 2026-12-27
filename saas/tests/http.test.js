@@ -100,3 +100,33 @@ test('notification routes derive identity and never fall back to unscoped suppor
   assert.equal((await fetch(base+'notification-read',{method:'POST',headers,body:JSON.stringify({notificationId:'n1'})})).status,200);assert.deepEqual(seen[3],{...scope,notificationId:'n1'});
  }finally{await new Promise(r=>server.close(r))}
 });
+test('staged media bridge rejects unauthenticated or cross-scope data, serializes bounded request bytes, private downloads only',async()=>{
+ const {readSession}=await import('../core/auth.js'),{createMediaHttpBridge}=await import('../core/media-http.js');const seen=[];
+ const fixture={id:'11111111-1111-4111-8111-111111111111',filename:'note.txt',mime:'text/plain',kind:'document',size:3,rights:'owner_provided',createdAt:'2026-12-27T00:00:00.000Z'};
+ let release;let gate=null;
+ const service={customer:{upload:async(u,x)=>{seen.push({u,x});if(gate)await gate;return {ok:true,state:'completed',duplicate:false,requestId:x.requestId,asset:fixture,secret:'never-show'}},status:async(u,x)=>({ok:true,state:'reserved',requestId:x.requestId,duplicate:true}),cancel:async(u,x)=>({ok:true,state:'cancelled',requestId:x.requestId}),download:async(u,x)=>({ok:true,bytes:Buffer.from('abc'),headers:{'content-type':'application/octet-stream','content-disposition':"attachment; filename*=UTF-8''note.txt",'content-length':'3','cache-control':'private, no-store','x-content-type-options':'nosniff'}})}};
+ const mediaBridge=createMediaHttpBridge({service,enabled:true,maxFileBytes:16});const server=createServer(createHandler({store:{getCustomer:async()=>user},redis:{incr:async()=>1,expire:async()=>true},ready:async()=>{},sessionKey:secret,origin:'https://example.test',mediaBridge}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port+'/subscription/api/',token=createSession('42',secret),cookie='sp_session='+token;
+ const headers={cookie,origin:'https://example.test','content-type':'application/json','x-csrf-token':readSession(token,secret).csrf};
+ const upload={requestId:'upload-1',channelId:'-10012345',filename:'note.txt',mime:'text/plain',consent:true,rights:'owner_provided',evidence:'fixture',base64:'YWJj'};
+ const post=(path,b,h=headers)=>fetch(base+path,{method:'POST',headers:h,body:JSON.stringify(b)});
+ try{
+  assert.equal((await post('media-upload',upload,{'content-type':'application/json',origin:'https://example.test'})).status,401);
+  assert.equal((await post('media-upload',upload,{...headers,'x-csrf-token':'bad'})).status,400);
+  assert.equal((await post('media-upload',upload,{...headers,origin:'https://other.test'})).status,403);
+  for(const x of [{...upload,tenantId:'foreign'},{...upload,base64:'YW Jj'},{...upload,base64:Buffer.alloc(17).toString('base64')},{...upload,mime:'audio/mpeg'},{...upload,consent:false}])assert.equal((await post('media-upload',x)).status,400);
+  assert.equal(seen.length,0);
+  gate=new Promise(r=>release=r);const pending=post('media-upload',upload);for(let n=0;n<100&&seen.length===0;n++)await new Promise(r=>setTimeout(r,5));assert.equal(seen.length,1);assert.equal(seen[0].u.tenantId,'tenant-a');assert.ok(seen[0].x.bytes.equals(Buffer.from('abc')));
+  assert.equal((await post('media-upload',{...upload,requestId:'upload-2'})).status,429);release();gate=null;
+  const r=await pending;assert.equal(r.status,200);const json=await r.json();assert.equal(json.state,'completed');assert.equal(json.asset.id,fixture.id);assert.equal(JSON.stringify(json).includes('never-show'),false);assert.equal(JSON.stringify(json).includes('YWJj'),false);
+  assert.equal((await fetch(base+'media-request?requestId=upload-1&tenantId=foreign',{headers})).status,400);
+  assert.equal((await fetch(base+'media-request?requestId=upload-1',{headers})).status,200);
+  assert.equal((await post('media-cancel',{requestId:'upload-1'})).status,200);
+  const d=await fetch(base+'media-download?channelId=-10012345&assetId='+fixture.id,{headers});assert.equal(d.status,200);assert.equal(d.headers.get('cache-control'),'private, no-store');assert.equal(d.headers.get('content-type'),'application/octet-stream');assert.equal(await d.text(),'abc');
+ }finally{release?.();await new Promise(r=>server.close(r))}
+});
+test('media bridge absent by default and never reads a body or creates real ingress',async()=>{
+ const {readSession}=await import('../core/auth.js');const server=createServer(createHandler({store:{getCustomer:async()=>user},redis:{incr:async()=>1,expire:async()=>true},ready:async()=>{},sessionKey:secret,origin:'https://example.test'}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port+'/subscription/api/',token=createSession('42',secret);
+ try{const r=await fetch(base+'media-upload',{method:'POST',headers:{cookie:'sp_session='+token,origin:'https://example.test','x-csrf-token':readSession(token,secret).csrf,'content-type':'application/json'},body:'{}'});assert.equal(r.status,503)}finally{await new Promise(r=>server.close(r))}
+});

@@ -62,6 +62,15 @@ export function parseClamVersion(stdout,expected){
  const m=/^ClamAV ([A-Za-z0-9._+-]+)\/([1-9][0-9]*)\/((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4})\s*$/.exec(stdout);
  if(!m||m[1]!==expected)no();const epoch=Date.parse(m[3]+' UTC');if(!Number.isFinite(epoch))no();return epoch;
 }
+
+export function scannerArguments(){return ['--database=/var/lib/clamav','--stdout','--no-summary','--alert-exceeds-max=yes','--alert-encrypted=yes','--max-filesize='+MAX,'--max-scansize='+MAX,'--max-files=100','--max-recursion=8','/input.bin']}
+export function parseClamVerdict({code,stdout,stderr}){
+ if(typeof stdout!=='string'||typeof stderr!=='string'||stderr.trim())no();
+ if(code===0&&stdout.trim()==='/input.bin: OK')return 'clean';
+ if(code===1&&/^\/input\.bin: [^\r\n]+ FOUND\s*$/.test(stdout))return 'infected';
+ no();
+}
+
 const fixed={clam:'/usr/bin/clamscan',ffmpeg:'/usr/bin/ffmpeg'};
 async function requireStockDefinitions(){
  let root;try{root=await lstat('/var/lib/clamav')}catch{throw Error('local_media_definitions_unavailable')}if(!root.isDirectory()||root.isSymbolicLink()||(root.mode&0o002)!==0)no();
@@ -119,14 +128,12 @@ export function createLocalMediaAdapters({scannerVersion,decoderVersion,timeoutM
    const definitionsUpdatedAt=parseClamVersion(v.stdout,scannerVersion),now=Date.now();
    if(definitionsUpdatedAt>now||definitionsUpdatedAt<now-limits.maxDefinitionAgeMs)no();
    return withFile(bytes,async file=>{
-    const verdict=await run('clam',['--database=/var/lib/clamav','--stdout','--no-summary','--alert-exceeds-max=yes','--alert-encrypted=yes','--max-filesize='+MAX,'--max-scansize='+MAX,'--max-files=100','--max-recursion=8','/input.bin'],file,budget,signal);
+    const verdict=await run('clam',scannerArguments(),file,budget,signal);
     // Verify same database version before/after scan; operators must update
     // stock definitions atomically outside requests, no runtime updater.
     const after=await run('clam',['--version'],null,budget,signal);
     if(after.code!==0||after.stderr.trim()||after.stdout!==v.stdout||verdict.stderr.trim())no();
-    if(verdict.code===0&&verdict.stdout.trim()==='/input.bin: OK')return {verdict:'clean',digest:sha256,definitionsUpdatedAt};
-    if(verdict.code===1&&/^\/input\.bin: [^\r\n]+ FOUND\s*$/.test(verdict.stdout))return {verdict:'infected',digest:sha256,definitionsUpdatedAt};
-    no();
+    return {verdict:parseClamVerdict(verdict),digest:sha256,definitionsUpdatedAt};
    });
   }
  };

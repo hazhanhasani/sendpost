@@ -36,7 +36,7 @@ import {createRefundService,createRefundRepository} from './billing/refunds.js';
 import {createBillingRepository} from './billing/postgres.js';
 const env=process.env, sessionKey=env.SESSION_SECRET;
 if(!env.DATABASE_URL||!env.REDIS_URL||!sessionKey||sessionKey.length<32)throw Error('missing_required_secrets');
-if(env.SAAS_PUBLISH_ENABLED==='true'||env.SAAS_BILLING_ENABLED==='true'||env.SAAS_AI_ENABLED==='true'||env.SAAS_SOURCE_REFRESH_ENABLED==='true'||env.SAAS_SCHEDULE_PLANNING_ENABLED==='true')throw Error('live_processing_not_certified');
+if(env.SAAS_PUBLISH_ENABLED==='true'||env.SAAS_BILLING_ENABLED==='true'||env.SAAS_AI_ENABLED==='true'||env.SAAS_SOURCE_REFRESH_ENABLED==='true'||env.SAAS_SCHEDULE_PLANNING_ENABLED==='true'||env.SAAS_MEDIA_ENABLED==='true'||env.SAAS_MEDIA_UPLOAD_ENABLED==='true'||env.SAAS_MEDIA_DOWNLOAD_ENABLED==='true')throw Error('live_processing_not_certified');
 const pool=new Pool({connectionString:env.DATABASE_URL,max:8,connectionTimeoutMillis:4000});
 pool.on('error',()=>console.error('database_idle_connection_error'));
 const redis=createClient({url:env.REDIS_URL,socket:{connectTimeout:4000}});redis.on('error',()=>console.error('redis_connection_error'));
