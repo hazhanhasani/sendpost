@@ -1,3 +1,4 @@
+import {activeChannels} from './entitled-channels.js';
 import {randomUUID,createHash} from 'node:crypto';
 import {normalizeSourceReference} from '../sources/references.js';
 import {validateProfileShape} from '../profiles/policy.js';
@@ -73,6 +74,11 @@ export function createCustomerActions(pool,queue,sourceService,profileService,su
    const tenant=await c.query('SELECT id FROM saas_tenants WHERE id=$1 AND NOT disabled FOR UPDATE',[t]);
    if(!tenant.rowCount)return {ok:false,code:'account_disabled'};
    const member=await c.query("SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND NOT u.disabled AND m.role IN ('customer','channel_manager')",[t,u.id]);if(!member.rowCount)return {ok:false,code:'account_disabled'};
+   if(section==='drafts'||section==='sources'||section==='channels'&&!b.paused){
+    const plan=await activeChannels(c,t,true);
+    if(!plan?.rows.some(row=>row.id===b.channelId&&row.verified))return {ok:false,code:'subscription_required'};
+    if(section==='drafts'&&!plan.limits.postTypes.includes('text'))return {ok:false,code:'format_not_allowed'};
+   }
    let id=randomUUID(),r;
    if(section==='settings')r=await c.query('UPDATE saas_users SET locale=$1 WHERE id=$2 AND NOT disabled RETURNING id',[b.locale,u.id]);
    if(section==='channels'){id=b.channelId;r=await c.query('UPDATE saas_channels SET paused=$3,time_zone=$4,quiet_start=$5,quiet_end=$6,publication_mode=$7 WHERE tenant_id=$1 AND id=$2 AND verified RETURNING id',[t,id,b.paused,b.timezone,b.quietStart,b.quietEnd,b.publicationMode])}

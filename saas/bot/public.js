@@ -60,7 +60,9 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
      [uid,user,cfg.botId,JSON.stringify({chat_id:who.id,webLogin:true})]);
     return {status:'handled'};
    }
-   if(!start&&!existing&&!cb&&!/^\/(paysupport|terms)/.test(m?.text??'')&&!await store.getSession(user))return {status:'ignored'};
+   if(!existing&&!cb&&/^\/(menu|login)(?:@post_airbot)?\s*$/i.test(m?.text??'')){
+    update={...update,message:{...m,text:'/start'}};
+   }else if(!start&&!existing&&!cb&&!/^\/(paysupport|terms)/.test(m?.text??'')&&!await store.getSession(user))return {status:'ignored'};
    const scoped={scoped:db,query:db.query.bind(db)};
    let reply=null;
    const telegram={async call(method,body){
@@ -116,7 +118,7 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
     const code=await accountWeb.issue(row.user_id);
     if(!code){await finish('failed');return true}
     const lang=(await pool.query('SELECT locale FROM saas_users WHERE id=$1',[row.user_id])).rows[0]?.locale;
-    const prompt={fa:'کد یک‌بارمصرف ورود به حساب SendPost تا ۳ دقیقه معتبر است. آن را فقط در صفحهٔ ورود رسمی وارد کنید و برای کسی نفرستید.',
+    const prompt={ar:'رمز الدخول صالح لمرة واحدة خلال ثلاث دقائق. أدخله في صفحة SendPost الرسمية فقط ولا تشاركه مع أحد.',fa:'کد یک‌بارمصرف ورود به حساب SendPost تا ۳ دقیقه معتبر است. آن را فقط در صفحهٔ ورود رسمی وارد کنید و برای کسی نفرستید.',
      ckb:'کۆدی یەکجاری بۆ چوونەژوورەوەی SendPost بۆ ٣ خولەک کار دەکات. تەنها لە پەڕەی فەرمی بەکاری بهێنە و بۆ کەسی مەینێرە.',
      en:'Your single-use SendPost login code expires in 3 minutes. Enter it only on the official sign-in page. Never share this code.'};
     await cfg.call('sendMessage',{chat_id:row.body.chat_id,protect_content:true,parse_mode:'HTML',text:(prompt[lang]??prompt.en)+'\n\n<code>'+code+'</code>'});

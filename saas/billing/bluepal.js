@@ -126,7 +126,10 @@ export function createBluePalService(pool,{enabled=false,masterKey,publicOrigin,
   });
  },
  async customer(session,body){
-  if(!body)return transaction(pool,async c=>{await member(c,session);const cred=await currentCredential(c);return {enabled:enabled&&cred?.mode==='live',plans:(await many(c,catalogSQL+' WHERE p.active AND b.id IS NOT NULL ORDER BY p.id')).map(catalogItem),orders:(await many(c,ordersSQL+' WHERE a.tenant_id=$1 AND a.payer_id=$2 ORDER BY a.created_at DESC LIMIT 100',[session.tenantId,session.userId])).map(r=>cleanOrder(r,enabled&&cred?.mode==='live',now()))}});
+  if(!body)return transaction(pool,async c=>{await member(c,session);const cred=await currentCredential(c);return {enabled:enabled&&cred?.mode==='live',plans:(await many(c,catalogSQL+" WHERE b.id IS NOT NULL AND (p.active OR p.id IN ('basic','plus','pro','business')) ORDER BY b.amount_toman")).map(r=>{
+    const item=catalogItem(r);
+    return {...item,limits:{channels:r.limits?.channels,posts:r.limits?.posts}};
+   }),orders:(await many(c,ordersSQL+' WHERE a.tenant_id=$1 AND a.payer_id=$2 ORDER BY a.created_at DESC LIMIT 100',[session.tenantId,session.userId])).map(r=>cleanOrder(r,enabled&&cred?.mode==='live',now()))}});
   if(!enabled)throw err('bluepal_disabled');
   if(body.action==='start'){
    if(body.confirm!==true||!validId(body.requestId)||!validId(body.expectedPriceId)||typeof body.planVersionId!=='string')throw err('invalid_order');

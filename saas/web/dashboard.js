@@ -1623,6 +1623,7 @@ async function connect(allowTelegram=true){
   }
   data=await api(PATH+'session');
   if(proof&&allowTelegram&&data?.authMode!=='telegram')throw Object.assign(Error('forbidden'),{status:403});
+  if(data.user?.locale==='ar'&&!isValidLanguage(readSetting('lang'))){lang='en';applyPreferences()}
   if((data?.authMode==='telegram'||data?.linkedAccount===true)&&isValidLanguage(data.user?.locale)&&!isValidLanguage(readSetting('lang'))){lang=data.user.locale;applyPreferences()}
   if(!workspaceViews(data).length){setUnauthorized(403);return;}
   session=data;showAuthenticated(); $('main-panel').hidden=!canOpenMainPanel(data.user.role);const canLogout=typeof data.csrfToken==='string'&&!!data.csrfToken;$('logout').hidden=!canLogout;$('logout').disabled=!canLogout;setText('person',data.user.displayName??T('unknown'));setText('role',data.user.role);setText('tenant',data.tenant?.name??'—');setText('status',T('connected'));$('status').className='status';

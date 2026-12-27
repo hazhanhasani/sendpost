@@ -29,7 +29,7 @@ function order(r){
  return {orderId:r.orderId,planVersionId:r.planVersionId,name:r.name,amountToman:r.amountToman,state:r.state,createdAt:iso(r.createdAt),nextCheckAt:iso(r.nextCheckAt),paymentUrl:r.state==='pending'?safeBluePalUrl(r.paymentUrl):null};
 }
 export function normalizeBluePal(data,admin){
- const plans=(Array.isArray(data?.plans)?data.plans:[]).slice(0,200).map(plan).filter(Boolean).filter(r=>admin||r.active&&r.priceId);
+ const plans=(Array.isArray(data?.plans)?data.plans:[]).slice(0,200).map(plan).filter(Boolean).filter(r=>admin||r.priceId&&(r.active||['basic','plus','pro','business'].includes(r.planId)));
  const enabled=data?.enabled===true;
  if(!admin)return {enabled,plans,orders:(Array.isArray(data?.orders)?data.orders:[]).slice(0,200).map(order).filter(Boolean)};
  const r=data?.credential,credential=r?.configured===true&&uuid(r.revision)&&merchantId(r.merchantId)&&['sandbox','live'].includes(r.mode)?{configured:true,revision:r.revision,merchantId:r.merchantId,mode:r.mode}:null;
@@ -87,12 +87,12 @@ export function renderBluePal(raw,{lang='fa',identity,admin=false,env=globalThis
   if(o.paymentUrl){const a=e('a','secondary bluepal-checkout-link',c.continue);a.href=o.paymentUrl;a.rel='noopener noreferrer';a.referrerPolicy='no-referrer';a.addEventListener('click',ev=>{if(!allowed())ev.preventDefault();});row.append(a);}
   if(o.state==='pending'&&(!o.nextCheckAt||Date.parse(o.nextCheckAt)<=Date.now())){const out=result(row);let b;b=btn(row,'bluepal-verify',c.verify,()=>sendAction({action:'verify',orderId:o.orderId},out,b,r=>{const verified=order(r);if(!verified||verified.orderId!==o.orderId){out.textContent=c.failedRequest;return;}showOrder(verified,row);refreshButton(row);}));}
  }
- if(admin||data.enabled)for(const p of data.plans){
-  const tile=e('article','bluepal-plan');tile.append(e('h3','',p.name),e('span','record-status',c[p.active?'active':'inactive']),e('strong','bluepal-price',money(p.amountToman)),e('p','',count(p.durationDays)+' '+c.duration+' · '+(p.limits.channels===undefined?'—':count(p.limits.channels))+' '+c.channels+' · '+(p.limits.posts===undefined?'—':count(p.limits.posts))+' '+c.daily));grid.append(tile);
+ for(const p of data.plans){
+  const tile=e('article','bluepal-plan');tile.append(e('h3','',p.name),e('span','record-status',c[p.active&&(admin||data.enabled)?'active':'inactive']),e('strong','bluepal-price',money(p.amountToman)),e('p','',count(p.durationDays)+' '+c.duration+' · '+(p.limits.channels===undefined?'—':count(p.limits.channels))+' '+c.channels+' · '+(p.limits.posts===undefined?'—':count(p.limits.posts))+' '+c.daily));grid.append(tile);
   if(admin){
    const amount=field(tile,'amountToman',c.price,'number',p.amountToman===null?'':String(p.amountToman));amount.min='1000';amount.max=String(maxPrice);amount.step='1';amount.inputMode='numeric';
    const confirm=field(tile,'price-confirm',c.confirmPrice,'checkbox');reset(confirm,amount);const out=result(tile);let b;b=btn(tile,'price-submit',c.savePrice,()=>{const n=Number(amount.value);if(!confirm.checked||!/^\d+$/.test(amount.value)||!integer(n,1000,maxPrice)){out.textContent=c.invalid;return;}confirm.checked=false;return sendAction({action:'set-price',planVersionId:p.planVersionId,amountToman:n,expectedPriceId:p.priceId,confirm:true},out,b,r=>{if(r?.planVersionId!==p.planVersionId||r.amountToman!==n||!uuid(r.priceId)){out.textContent=c.failedRequest;return;}out.textContent=c.saved;refreshButton(tile);});});
-  }else if(!data.orders.some(o=>['pending','requesting','checking','review'].includes(o.state))){
+  }else if(data.enabled&&p.active&&p.priceId&&!data.orders.some(o=>['pending','requesting','checking','review'].includes(o.state))){
    const confirm=field(tile,'bluepal-consent',c.consent,'checkbox');const out=result(tile);let b;b=btn(tile,'bluepal-start',c.start,async()=>{if(!confirm.checked||!allowed()){out.textContent=c.invalid;return;}let requestId;try{requestId=env.crypto.randomUUID();if(!uuid(requestId))throw Error();}catch{out.textContent=c.failedRequest;return;}confirm.checked=false;await sendAction({action:'start',planVersionId:p.planVersionId,expectedPriceId:p.priceId,requestId,confirm:true},out,b,r=>{const o=order(r);if(!o||o.planVersionId!==p.planVersionId||o.amountToman!==p.amountToman){out.textContent=c.failedRequest;return;}showOrder(o,orderPanel);refreshButton(tile);});});
   }
  }

@@ -35,7 +35,7 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.rows.length||r.affectedRows||0}};
  const pool={query,connect:async()=>({query,release(){}})},redis={eval:async()=>1,incr:async()=>1,expire:async()=>1};
  await query("INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES($1,'owner','super_admin','unused','unused',true)",[owner]);
- let url='',posted=[],calls=[],failOnce=false;
+ let url='',posted=[],calls=[],failOnce=false,canPost=true;
  const fetcher=async(path,options)=>{
   const op=path.split('/').pop(),body=JSON.parse(options.body);calls.push(op);
   assert.equal(options.redirect,'error');
@@ -43,8 +43,8 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
   if(op==='getMe')result={id:Number(botId),username:'post_airbot',is_bot:true};
   if(op==='getWebhookInfo')result={url,has_custom_certificate:false,pending_update_count:0};
   if(op==='setWebhook'){assert.equal(body.drop_pending_updates,false);assert.equal(body.secret_token,webhookSecret);url=body.url}
-  if(op==='getChat')result={id:-100987123,title:'Channel',type:'channel'};
-  if(op==='getChatMember')result={status:'administrator',can_post_messages:true,user:{id:body.user_id}};
+  if(op==='getChat')result={id:['@second_channel',-100987124].includes(body.chat_id)?-100987124:-100987123,title:'Channel',type:'channel'};
+  if(op==='getChatMember')result={status:'administrator',can_post_messages:canPost,user:{id:body.user_id}};
   if(['sendMessage','editMessageText'].includes(op)){
    if(failOnce){failOnce=false;return Response.json({ok:false,error_code:429,parameters:{retry_after:1}},{status:429})}
    posted.push(body);result={message_id:92};
@@ -97,6 +97,41 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  await click('back');await click('add');await click('topic:ai');await send(message('@example_channel'));await click('verify');await click('lang:ckb');await click('style:formal');await click('nosources');await click('types:text');
  assert.equal((await query('SELECT count(*)::int AS n FROM saas_channel_requests')).rows[0].n,1);
  assert.equal((await query('SELECT count(*)::int AS n FROM saas_channels')).rows[0].n,0);
+
+ // Paid entries below are local fixtures only. No invoice or request to a provider.
+ await click('back');await click('channels');
+ const tenant=(await query("SELECT tenant_id FROM saas_members WHERE user_id='700'")).rows[0].tenant_id;
+ await click('review:0');assert.match(posted.at(-1).text,/Channel/);
+ await click('connect');assert.match(posted.at(-1).text,/اشتراک/);
+ const caps={channels:1,postTypes:['text'],posts:3};
+ const order=randomUUID();
+ await query("INSERT INTO billing_plans(id,name) VALUES('sub','Sub')");
+ await query("INSERT INTO billing_plan_versions(id,plan_id,name,amount,currency,duration_days,limits) VALUES('v','sub','Sub',50,'XTR',30,$1)",[caps]);
+ await query("INSERT INTO billing_orders(id,tenant_id,payer_id,plan_id,plan_version_id,name,limits,amount,currency,duration_days,state,created_at,expires_at) VALUES($1,$2,'700','sub','v','Sub',$3,50,'XTR',30,'paid',now(),now()+interval '1 hour')",[order,tenant,caps]);
+ await query("INSERT INTO billing_payments(charge_id,order_id,tenant_id,payer_id,amount,currency,paid_at) VALUES('test',$1,$2,'700',50,'XTR',now())",[order,tenant]);
+ await query("INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES($1,$2,$3,'sub','v',$4,now()-interval '1 minute',now()+interval '30 days')",[randomUUID(),order,tenant,caps]);
+ canPost=false;await click('connect');
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_channels')).rows[0].n,0);
+ canPost=true;await click('connect');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_channels WHERE verified AND paused AND publication_mode='draft'")).rows[0].n,1);
+ await click('add');await click('topic:ai');await send(message('@second_channel'));await click('verify');await click('lang:en');await click('style:formal');await click('nosources');await click('types:text');
+ await click('back');await click('channels');await click('review:0');await click('connect');
+ assert.match(posted.at(-1).text,/سقف اشتراک/);
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_channels")).rows[0].n,1);
+ await click('back');await click('back');await click('content');await click('section:manage');
+ await click('compose:0');await send(message('first authorized manual draft'));
+ assert.match(posted.at(-1).text,/first authorized manual draft/);
+ await click('keep');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_posts WHERE state='draft'")).rows[0].n,1);
+ await click('compose:0');await send(message('first authorized manual draft'));await click('keep');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_posts")).rows[0].n,1);
+ await click('back');await send(message('not after revocation'));
+ canPost=false;await click('keep');canPost=true;
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_posts")).rows[0].n,1);
+ await query("UPDATE billing_subscriptions SET revoked_at=now()");
+ await click('keep');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_posts")).rows[0].n,1);
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_jobs")).rows[0].n,0);
  id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
  await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));await click('back');
  await click('channels');assert.ok(!posted.at(-1).text.includes('Channel'));
@@ -122,7 +157,7 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  const cookie=exchange.headers.get('set-cookie').split(';')[0];
  const webSession=await (await fetch(root+'api/session',{headers:{cookie}})).json();
  assert.equal(webSession.authMode,'web');assert.equal(webSession.linkedAccount,true);
- for(const path of ['channel-requests','plans','payments','wallet','ai']){
+ for(const path of ['channel-requests','plans','payments','wallet','ai','drafts']){
   const read=await fetch(root+'api/'+path,{headers:{cookie}});
   assert.equal(read.status,200,path);
   const dataset=await read.json();assert.ok(dataset.columns.length);

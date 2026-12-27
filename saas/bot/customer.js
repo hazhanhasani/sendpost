@@ -1,8 +1,12 @@
+import {arabicRecords} from './arabic.js';
+import {acceptRequest,activeChannels} from '../core/entitled-channels.js';
+import {createCustomerActions} from '../core/customer-actions.js';
 import {randomUUID} from 'node:crypto';
 import {createStore} from '../core/store.js';
 import {createSupportRepository} from '../support/postgres.js';
 import {createSupportService} from '../support/service.js';
 const translations={
+ ar:arabicRecords,
  fa:['کانال','پست در روز','روز','فروش و تمدید با استارز هنوز فعال نیست.','بدون اشتراک فعال','اعتبار تا','در انتظار اشتراک','موردی ثبت نشده است.','تیکت‌ها','ثبت‌نام با لینک شما','پاداش مالی فعال نیست.','پرداخت‌های تأییدشده با استارز','کیف پول داخلی و شارژ فعال نیست.','انتشار موفق','پیش‌نویس','هوش مصنوعی تجاری تا تأیید مجوز و کلید اختصاصی غیرفعال است.','مدیریت و ویرایش از پنل من','شناسه حساب','زمان‌ها به وقت UTC است.','انتشار خودکار غیرفعال است.'],
  ckb:['کەناڵ','پۆست لە ڕۆژێکدا','ڕۆژ','کڕین و نوێکردنەوە بە ئەستێرە هێشتا چالاک نییە.','بەشداریکردنی چالاک نییە','بەردەستە تا','چاوەڕێی بەشداریکردن','هیچ تۆمارێک نییە.','تیکەتەکان','تۆماربوو بە بەستەرەکەت','پاداشتی دارایی چالاک نییە.','پارەدانە پشتڕاستکراوەکان بە ئەستێرە','جزدانی ناوخۆ و پڕکردنەوە چالاک نین.','بڵاوکراوە','ڕەشنووس','تا پەسەندکردنی مۆڵەت و کلیلی تایبەت، زیرەکیی دەستکرد چالاک نییە.','بەڕێوەبردن و دەستکاری لە پانێڵەکەم','ناسنامەی هەژمار','کاتەکان بە UTC ن.','بڵاوکردنەوەی خۆکار ناچالاکە.'],
  en:['channels','posts/day','days','Stars purchases and renewals are currently unavailable.','No active subscription','Valid until','Waiting for subscription','No entries yet.','Tickets','Registrations via your link','Cash rewards are disabled.','Confirmed Stars purchases','Wallet top-ups and stored credit are unavailable.','Published','Drafts','Commercial AI awaits provider approval and a dedicated key.','Manage and edit in your dashboard.','Account ID','Times are UTC.','Automatic publishing is off.']
@@ -42,9 +46,23 @@ export function createCustomerMenu(db,{checkoutEnabled=false}={}){
   },
   async listChannels(id){
    const {query,t}=await scope(id);
-   const pending=await query(`SELECT title FROM saas_channel_requests r WHERE tenant_id=$1
+   const pending=await query(`SELECT r.channel_id,r.title,r.preferences,r.checked_at,r.user_id FROM saas_channel_requests r WHERE tenant_id=$1
     AND NOT EXISTS(SELECT 1 FROM saas_channels c WHERE c.tenant_id=r.tenant_id AND c.id=r.channel_id) ORDER BY checked_at DESC LIMIT 20`);
-   return [...await base.listChannels(id),...pending.map(r=>({title:'⏳ '+safe(r.title)+' · '+t[6]}))];
+   return [...await base.listChannels(id),...pending.map(r=>({title:'⏳ '+safe(r.title)+' · '+t[6],
+     request:r.user_id===id?{id:r.channel_id,title:safe(r.title),checkedAt:r.checked_at.toISOString(),
+      summary:[r.preferences.topic,r.preferences.language,r.preferences.style,r.preferences.types?.join(', ')].map(safe).join(' · ')}:null}))];
+  },
+  async connectRequest(id,choice,verified){
+   const {u}=await scope(id);return acceptRequest(db,u,choice,verified);
+  },
+  async composeOptions(id){
+   const {u}=await scope(id),plan=await activeChannels(db,u.tenantId);
+   if(!plan?.limits.postTypes.includes('text'))return [];
+   return plan.rows.filter(r=>r.verified).slice(0,20).map(r=>({id:r.id,title:safe(r.title)}));
+  },
+  async keepDraft(id,channelId,body){
+   const {u}=await scope(id);
+   return createCustomerActions(pool)(u,'drafts',{channelId,body});
   },
   async saveRequest(id,d){
    const {u,query}=await scope(id);
