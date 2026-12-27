@@ -156,7 +156,7 @@ export function createGateway({catalog,budget,state,transport,now=()=>Date.now()
     const r=await budget.reserve({tenantId,channelId,jobId,attemptId,modelId:model.id,providerId:model.providerId,maxTokens,maxMicrousd});
     if(r?.granted!==true||!safeId(r.reservationId))return fail('budget_or_duplicate');
     const start=now();let res;
-    try{res=await withTimeout(signal=>transport.complete({tenantId,channelId,model:{id:model.id,providerId:model.providerId},messages,maxOutputTokens:policy.maxOutputTokens,signal}),model.timeoutMs)}
+    try{res=await withTimeout(signal=>transport.complete({tenantId,channelId,jobId,reservationId:r.reservationId,inputTokenBound:inputBound,model:{id:model.id,providerId:model.providerId},messages,maxOutputTokens:policy.maxOutputTokens,signal}),model.timeoutMs)}
     catch{res=null}
     const elapsed=Math.max(0,now()-start);
     const status=res?.status;
