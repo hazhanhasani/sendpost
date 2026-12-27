@@ -12,7 +12,7 @@ const sendCsv=(res,r)=>{
 const safeBluePalCodes=new Set(['permission_denied','invalid_request','invalid_order','invalid_price','invalid_config','invalid_credential','revision_conflict','price_changed','bluepal_disabled','bluepal_unavailable','order_conflict','request_conflict','payment_pending','payment_review','payment_unavailable','not_found','invalid_state','payment_mismatch','confirmation_required','plan_not_found','invalid_action','checkout_outstanding','bluepal_not_configured','plan_not_available','order_not_found','credential_unavailable','provider_permission_unconfirmed']);
 function bluepalError(res,e){const code=safeBluePalCodes.has(e?.code)?e.code:'bluepal_unavailable';return send(res,code==='permission_denied'?403:code==='bluepal_unavailable'||code==='bluepal_disabled'?503:409,{error:code})}
 function equal(a,b){if(typeof a!=='string'||typeof b!=='string')return false;const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y)}
-async function body(req){if(!String(req.headers['content-type']||'').startsWith('application/json'))throw Error('invalid_content_type');const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>128*1024)throw Error('body_too_large');chunks.push(c)}return JSON.parse(Buffer.concat(chunks).toString())}
+async function body(req,max=128*1024){if(!String(req.headers['content-type']||'').startsWith('application/json'))throw Error('invalid_content_type');const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>max)throw Error('body_too_large');chunks.push(c)}return JSON.parse(Buffer.concat(chunks).toString())}
 const adminCookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_admin='))?.slice(16);
 const cookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('sp_session='))?.slice(11);
 const sectionQueries={
@@ -33,18 +33,32 @@ const webCookie=req=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).
 const accountCookie=req=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_account='))?.slice('__Host-sp_account='.length);
 const accountHeader=(value,ttl)=>({'Set-Cookie':'__Host-sp_account='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+ttl});
 const webHeader=(value,ttl)=>({'Set-Cookie':'__Host-sp_web='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+ttl});
-const files={'/subscription/economics.js':['economics.js','text/javascript; charset=utf-8'],'/subscription/bluepal-web.js':['bluepal-web.js','text/javascript; charset=utf-8'],'/subscription/private-web.js':['private-web.js','text/javascript; charset=utf-8'],'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
+const files={'/subscription/economics.js':['economics.js','text/javascript; charset=utf-8'],'/subscription/bluepal-web.js':['bluepal-web.js','text/javascript; charset=utf-8'],'/subscription/private-web.js':['private-web.js','text/javascript; charset=utf-8'],'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/miniapp/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
 export function createHandler({economics,accountWeb,operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge,bluepalService}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
    if(method==='GET'&&path==='/healthz'){try{await ready();return send(res,200,{status:'ready',customerBot:bot?.canReceive?await bot.canReceive():!!bot,livePublish:false})}catch{return send(res,503,{status:'unready'})}}
    if(method==='GET'&&path==='/subscription/setup'){res.writeHead(308,{Location:'/subscription/setup/'});return res.end()}
+   if(method==='GET'&&path==='/subscription/miniapp'){res.writeHead(308,{Location:'/subscription/miniapp/'});return res.end()}
    if(method==='GET'&&path==='/subscription'){res.writeHead(308,{Location:'/subscription/'});return res.end()}
    if(method==='GET'&&files[path]){
     const [file,type]=files[path];let data;try{data=await readFile(new URL('../web/'+file,import.meta.url))}catch{return send(res,404,{error:'asset_unavailable'})}
-    const isSetup=path.startsWith('/subscription/setup');const script="'self'",frame=isSetup?"'none'":"https://web.telegram.org https://*.telegram.org";
+    const isSetup=path.startsWith('/subscription/setup'),isMiniApp=path==='/subscription/miniapp/';
+    // The provider SDK is enabled only on the customer Mini App document, never on the standalone manager sign-in page.
+    if(isMiniApp)data=Buffer.from(data.toString('utf8').replace('<script type="module"', '<script src="https://telegram.org/js/telegram-web-app.js?65"></script>\n<script type="module"'));
+    const script=isMiniApp?"'self' https://telegram.org/js/telegram-web-app.js":"'self'",frame=isSetup?"'none'":"https://web.telegram.org https://*.telegram.org";
     res.writeHead(200,{...headers,'Content-Type':type,'Content-Security-Policy':"default-src 'self'; script-src "+script+"; style-src 'self'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; frame-ancestors "+frame+"; base-uri 'none'; form-action 'self'; object-src 'none'"});return res.end(data)
+   }
+   // blupal.top does not document a webhook signature. It is an untrusted
+   // notification only: a matching durable invoice is polled with its sealed key.
+   if(method==='POST'&&path==='/subscription/bluepal/webhook'){
+    if(url.search||!bluepalService?.webhook)return send(res,503,{error:'webhook_unavailable'});
+    const n=await redis.eval("local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n",{keys:['saas:blupal:webhook'],arguments:[]});
+    if(!Number.isSafeInteger(n)||n>120)return send(res,429,{error:'rate_limit'});
+    let payload;try{payload=await body(req,8192);}catch{return send(res,400,{error:'invalid_webhook'})}
+    const result=await bluepalService.webhook(payload);
+    return result?.received===true?send(res,200,{received:true}):send(res,400,{error:'invalid_webhook'});
    }
    if(method==='POST'&&path==='/subscription/telegram'){
     if(!bot||!webhookSecret)return send(res,503,{error:'bot_disabled'});
@@ -52,6 +66,9 @@ export function createHandler({economics,accountWeb,operations,privateWeb,store,
     const update=await body(req),secret=req.headers['x-telegram-bot-api-secret-token'];if(update?.message?.refunded_payment){if(!receiptRecovery)return send(res,503,{error:'refund_reconciliation_unavailable'});const outcome=await receiptRecovery.acceptRefund({update,secret});if(!['applied','duplicate','review'].includes(outcome?.status))return send(res,503,{error:'refund_reconciliation_pending'});return send(res,200,{ok:true})}if(update?.message?.successful_payment&&!receiptRecovery)return send(res,503,{error:'receipt_recovery_unavailable'});const outcome=await bot.handleUpdate(update,{webhookSecret:secret});if(update?.message?.successful_payment&&!['payment_recorded','payment_review','duplicate'].includes(outcome?.status))return send(res,503,{error:'payment_reconciliation_pending'});return send(res,200,{ok:true})
    }
    if(!path.startsWith('/subscription/api/'))return send(res,404,{error:'not_found'});
+   // This is a workspace selector, not authentication. A Telegram workspace must present its own signed session.
+   const telegramWorkspace=req.headers['x-sendpost-workspace']==='telegram';
+   if(telegramWorkspace&&(path.startsWith('/subscription/api/admin/')||['/subscription/api/auth/admin','/subscription/api/auth/enroll','/subscription/api/auth/web-login','/subscription/api/auth/web-claim','/subscription/api/auth/account'].includes(path)))return send(res,403,{error:'permission_denied'});
    if(method==='POST'&&(!origin||req.headers.origin!==origin))return send(res,403,{error:'invalid_origin'});
    if(method==='POST'&&['/subscription/api/auth/web-login','/subscription/api/auth/web-claim'].includes(path)){
     if(await operations?.maintenance())return send(res,503,{error:'maintenance'});
@@ -81,15 +98,15 @@ export function createHandler({economics,accountWeb,operations,privateWeb,store,
     if(await operations?.maintenance())return send(res,503,{error:'maintenance'});
     const token=typeof botToken==='function'?await botToken():botToken;
     if(!token)return send(res,503,{error:'bot_disabled'});
-    if(adminCookie(req)||webCookie(req)||accountCookie(req))return send(res,409,{error:'sign_out_first'});
+    if(!telegramWorkspace&&(adminCookie(req)||webCookie(req)||accountCookie(req)))return send(res,409,{error:'sign_out_first'});
     const n=await redis.eval("local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n",{keys:['saas:tg:auth'],arguments:[]});
     if(!Number.isSafeInteger(n)||n>180)return send(res,429,{error:'rate_limit'});
     const b=await body(req);let identity;
     try{identity=validateInitData(b.initData,token)}catch{return send(res,401,{error:'invalid_telegram_proof'})}
+    const u=await store.getCustomer(identity.id);if(!u||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'account_disabled'});
     const proof=new URLSearchParams(b.initData).get('hash');
     const fresh=await store.query('INSERT INTO saas_login_proofs(proof,expires_at) VALUES($1,now()+interval \'15 minutes\') ON CONFLICT DO NOTHING',[createHash('sha256').update(proof).digest('hex')]);
     if(fresh.rowCount!==1){const existing=readSession(cookie(req),sessionKey);if(existing?.userId!==identity.id)return send(res,409,{error:'proof_already_used'})}
-    const u=await store.getCustomer(identity.id);if(!u||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'account_disabled'});
     const s=createSession(u.id,sessionKey);return send(res,200,{ok:true},{'Set-Cookie':'sp_session='+s+'; Path=/subscription/; Secure; HttpOnly; SameSite=None; Partitioned; Max-Age=86400'})
    }
    if(method==='POST'&&path==='/subscription/api/auth/enroll'){
@@ -105,7 +122,7 @@ export function createHandler({economics,accountWeb,operations,privateWeb,store,
     if(!auth)return send(res,401,{error:'invalid_credentials'});
     return send(res,200,{ok:true},{'Set-Cookie':'__Host-sp_admin='+auth.token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=1800'})
    }
-   const at=adminCookie(req),principal=adminAuth&&at?await adminAuth.authenticate(at):null;
+   const at=telegramWorkspace?null:adminCookie(req),principal=adminAuth&&at?await adminAuth.authenticate(at):null;
    if(principal){
     if(method==='GET'&&path==='/subscription/api/session')return send(res,200,{user:{displayName:principal.username,role:principal.role},tenant:{name:'SendPost Administration'},csrfToken:adminAuth.csrfForToken(at)});
     if(method==='POST'&&!adminAuth.validCsrf(at,req.headers['x-csrf-token']))return send(res,403,{error:'csrf_failed'});
@@ -145,7 +162,7 @@ export function createHandler({economics,accountWeb,operations,privateWeb,store,
     const result=await adminApi({principal,section:path.slice('/subscription/api/admin/'.length),method,body:method==='POST'?await body(req):undefined,query:url.searchParams});
     return result.status===200&&result.attachment?sendCsv(res,result.attachment):send(res,result.status,result.body)
    }
-   const webToken=webCookie(req),accountToken=accountCookie(req);
+   const webToken=telegramWorkspace?null:webCookie(req),accountToken=telegramWorkspace?null:accountCookie(req);
    if(accountToken&&(webToken||cookie(req)))return send(res,409,{error:'sign_out_first'});
    const session=webToken?await privateWeb?.session(webToken):accountToken?await accountWeb?.session(accountToken):readSession(cookie(req),sessionKey);if(!session)return send(res,401,{error:'authentication_required'});
    if(!webToken&&bot?.canReceive&&!await bot.canReceive())return send(res,503,{error:'bot_disabled'});
@@ -257,8 +274,8 @@ export function createHandler({economics,accountWeb,operations,privateWeb,store,
    if(section==='settings')return send(res,200,{items:[{displayName:u.displayName,locale:u.locale}],columns:[{key:'displayName'},{key:'locale'}]});
    if(section==='subscription'&&billing){
     const active=await billing.entitlement(u.tenantId);
-    const items=active?[{plan_id:active.plan_id,starts_at:active.starts_at,ends_at:active.ends_at,channels:active.limits?.channels,posts:active.limits?.posts}]:[];
-    return send(res,200,{items,columns:['plan_id','starts_at','ends_at','channels','posts'].map(key=>({key}))});
+    const items=active?[{plan_id:active.plan_id,starts_at:active.starts_at,ends_at:active.ends_at,channels:active.limits?.channels,posts:active.limits?.posts,source:active.source}]:[];
+    return send(res,200,{items,columns:['plan_id','starts_at','ends_at','channels','posts','source'].map(key=>({key}))});
    }
    if(sectionQueries[section]){const [sql,columns]=sectionQueries[section];const r=await store.tenantQuery(u.tenantId,sql,[u.tenantId]);return send(res,200,{items:r.rows,columns:columns.map(key=>({key}))})}
    return send(res,501,{error:'section_not_enabled'})

@@ -40,7 +40,7 @@ export function createCustomerMenu(db,{checkoutEnabled=false}={}){
   },
   async getAccount(id){
    const {u,query,t}=await scope(id);
-   const [sub]=await query("SELECT o.name,s.ends_at FROM billing_subscriptions s JOIN billing_orders o ON o.id=s.order_id AND o.tenant_id=s.tenant_id WHERE s.tenant_id=$1 AND s.revoked_at IS NULL AND s.starts_at<=now() AND s.ends_at>now() ORDER BY s.starts_at DESC LIMIT 1");
+   const [sub]=await query("SELECT COALESCE(o.name,to_jsonb(s)->>'manual_name') AS name,s.ends_at FROM billing_subscriptions s LEFT JOIN billing_orders o ON o.id=s.order_id AND o.tenant_id=s.tenant_id WHERE s.tenant_id=$1 AND s.revoked_at IS NULL AND s.starts_at<=now() AND s.ends_at>now() ORDER BY s.starts_at DESC LIMIT 1");
    const [r]=await query('SELECT count(*) AS n FROM saas_channels WHERE tenant_id=$1');
    return [t[17],u.id,'·',r.n,t[0],'·',sub?safe(sub.name)+' · '+t[5]+' '+utc(sub.ends_at):t[4]].join(' ');
   },

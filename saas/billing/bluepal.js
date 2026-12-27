@@ -1,38 +1,59 @@
 import {randomUUID,randomBytes,createCipheriv,createDecipheriv,createHmac} from 'node:crypto';
 import {canAdmin} from '../admin/auth.js';
-const host='https://www.bluepal.ir',api=host+'/api/v1/payments';
-const validTrack=v=>typeof v==='string'&&/^TRK-[A-Za-z0-9_-]{1,100}$/.test(v);
+const host='https://blupal.top',api=host+'/api/v1';
+const providerId='blupal.top';
+const validInvoice=v=>typeof v==='string'&&/^[1-9][0-9]{0,15}$/.test(v)&&Number.isSafeInteger(Number(v));
+const numericId=v=>Number.isSafeInteger(v)&&v>0&&validInvoice(String(v))?String(v):null;
+const validToken=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+const validMode=v=>v==='live'||v==='sandbox';
+const validKey=(v,mode)=>typeof v==='string'&&validMode(mode)&&new RegExp('^blu_'+(mode==='live'?'live':'test')+'_[!-~]{1,499}$').test(v);
 const validId=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
-const validPrice=v=>Number.isSafeInteger(v)&&v>=1000&&v<=214748364;
+const validPrice=v=>Number.isSafeInteger(v)&&v>=10000&&v<=50000000;
+const validAmount=v=>Number.isSafeInteger(v)&&v>=100000&&v<=500000000;
+const validFinal=(amount,final)=>validAmount(amount)&&Number.isSafeInteger(final)&&final>=amount&&final<=amount+999;
 const err=code=>Object.assign(Error(code),{code});
-const payUrl=track=>host+'/pay/'+track;
+const payUrl=(token,mode='live')=>host+(mode==='sandbox'?'/sandbox':'')+'/payment/'+token;
+const extractToken=(value,mode)=>{
+ if(typeof value!=='string'||value.length>512)return null;
+ const prefix=payUrl('',mode),token=value.startsWith(prefix)?value.slice(prefix.length):null;
+ return validToken(token)&&value===payUrl(token,mode)?token:null;
+};
 const retry=state=>({state});
 export function createBluePalClient({fetchImpl=fetch}={}){
  async function call(url,config,body){
-  const res=await fetchImpl(url,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+config.apiKey,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(10000)});
-  if(res.status===429)return {result:429};
+  if(!validKey(config?.apiKey,config?.mode))throw err('BLUEPAL_INVALID_CREDENTIAL');
+  const res=await fetchImpl(url,{method:body?'POST':'GET',headers:{'X-API-Key':config.apiKey,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(7000)});
+  if(res.status===429||res.status>=500)throw err('BLUEPAL_TEMPORARY');
   if(!res.ok)throw err('BLUEPAL_HTTP_ERROR');
   const reader=res.body?.getReader();if(!reader)throw err('BLUEPAL_INVALID_RESPONSE');
   let size=0;const parts=[];try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>65536)throw err('BLUEPAL_INVALID_RESPONSE');parts.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}
   return JSON.parse(Buffer.concat(parts).toString('utf8'));
  }
  return {
-  async request(config,{amountToman,callbackUrl,description}){
-   if(!validPrice(amountToman))throw err('BLUEPAL_INVALID_PRICE');
-   const data=await call(api+'/request',config,{merchant_id:config.merchantId,amount:amountToman,callback_url:callbackUrl,description});
-   if(data?.result!==100||!validTrack(data.track_id)||data.payment_url!==payUrl(data.track_id))throw err('BLUEPAL_REQUEST_UNCERTAIN');
-   return {trackId:data.track_id,paymentUrl:data.payment_url};
+  async request(config,{amountRial}){
+   if(!validAmount(amountRial))throw err('BLUEPAL_INVALID_PRICE');
+   const data=await call(api+'/invoices/create',config,{amount:amountRial});
+   const invoiceId=numericId(data?.invoice_id),token=extractToken(data?.payment_link,config.mode);
+   if(data?.success!==true||!invoiceId||!token||data.status!=='PENDING'||data.mode!==config.mode||data.amount!==amountRial||!validFinal(data.amount,data.final_amount))throw err('BLUEPAL_REQUEST_UNCERTAIN');
+   return {invoiceId,paymentUrl:data.payment_link,finalAmountRial:data.final_amount};
   },
-  async verify(config,track,amountToman){
-   if(!validTrack(track)||!validPrice(amountToman))return retry('review');
+  async verify(config,invoiceId,amountRial,finalAmountRial){
+   if(!validInvoice(invoiceId)||!validFinal(amountRial,finalAmountRial)||!validKey(config?.apiKey,config?.mode))return retry('review');
    try{
-    const data=await call(api+'/verify/'+track,config);
-    if(data?.result===100)return retry(data.status==='success'&&data.amount===amountToman?'verified':'review');
-    if(data?.result===202)return retry('failed');
-    if(data?.result===429)return retry('retry');
-    // 201 means already verified, but gives no guaranteed authoritative amount.
+    const data=await call(api+'/invoices/'+invoiceId,config);
+    if(data?.success!==true||numericId(data.invoice_id)!==invoiceId||data.mode!==config.mode||data.amount!==amountRial||data.final_amount!==finalAmountRial)return retry('review');
+    if(data.status==='PAID'){const transactionId=numericId(data.transaction_id);return transactionId?{state:'verified',transactionId}:retry('review');}
+    if(data.status==='PENDING')return retry('pending');
+    if(['EXPIRED','CANCELED'].includes(data.status))return retry('failed');
     return retry('review');
-   }catch{return retry('retry');}
+   }catch(e){return retry(e?.code==='BLUEPAL_HTTP_ERROR'?'review':'retry');}
+  },
+  async simulate(config,invoiceId){
+   if(config?.mode!=='sandbox'||!validKey(config?.apiKey,'sandbox')||!validInvoice(invoiceId))throw err('BLUEPAL_SANDBOX_ONLY');
+   const data=await call(api+'/sandbox/invoices/'+invoiceId+'/simulate',config,{scenario:'success'});
+   const transactionId=numericId(data?.transaction_id);
+   if(data?.success!==true||data.status!=='PAID'||numericId(data.invoice_id)!==invoiceId||!transactionId)throw err('BLUEPAL_SANDBOX_FAILED');
+   return {transactionId};
   }
  };
 }
@@ -41,14 +62,14 @@ const one=async(c,sql,p=[])=> (await c.query(sql,p)).rows[0]??null;
 const many=async(c,sql,p=[])=> (await c.query(sql,p)).rows;
 const audit=(c,p,action,target)=>c.query('INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES(NULL,$1,$2,$3)',[p.id,action,target]);
 const lock=async(c,scope)=>c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[scope]);
-const cleanCred=r=>r?{revision:r.revision,merchantId:r.merchant_id,mode:r.mode,configured:true}:null;
-const cleanOrder=(r,canPay=false,when=new Date())=>({orderId:r.order_id,planVersionId:r.plan_version_id,name:r.name,amountToman:r.amount/10,state:r.state,createdAt:r.created_at,nextCheckAt:r.next_check_at,paymentUrl:canPay&&r.state==='pending'&&+new Date(r.expires_at)>+when&&validTrack(r.track_id)?payUrl(r.track_id):null});
+const cleanCred=r=>r?{revision:r.revision,provider:r.provider,mode:r.mode,configured:r.provider===providerId}:null;
+const cleanOrder=(r,canPay=false,when=new Date())=>({orderId:r.order_id,planVersionId:r.plan_version_id,name:r.name,amountToman:r.amount/10,provider:r.provider,state:r.state,createdAt:r.created_at,nextCheckAt:r.next_check_at,finalAmountRial:r.provider===providerId?r.final_amount_rial:null,paymentUrl:canPay&&r.provider===providerId&&r.state==='pending'&&+new Date(r.expires_at)>+when&&validToken(r.payment_token)?payUrl(r.payment_token):null});
 const ordersSQL='SELECT a.*,o.plan_version_id,o.name,o.amount,o.expires_at FROM billing_bluepal_attempts a JOIN billing_orders o ON o.id=a.order_id';
 const catalogSQL='SELECT p.id AS plan_id,v.id AS plan_version_id,v.name,v.duration_days,v.limits,b.id AS price_id,b.amount_toman,p.active FROM billing_plans p JOIN billing_plan_versions v ON p.current_version_id=v.id AND p.id=v.plan_id LEFT JOIN billing_bluepal_current_prices cp ON v.id=cp.plan_version_id LEFT JOIN billing_bluepal_prices b ON cp.price_id=b.id';
 const catalogItem=r=>({planId:r.plan_id,planVersionId:r.plan_version_id,name:r.name,durationDays:r.duration_days,limits:r.limits,priceId:r.price_id,amountToman:r.amount_toman,active:r.active});
-const keyFor=master=>createHmac('sha256',master).update('sendpost.bluepal.v1').digest();
+const keyFor=master=>createHmac('sha256',master).update('sendpost.blupal.top.v1').digest();
 function seal(key,value,{revision,merchantId,mode}){const nonce=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,nonce);cipher.setAAD(Buffer.from(JSON.stringify([revision,merchantId,mode])));const ct=Buffer.concat([cipher.update(value,'utf8'),cipher.final()]);return [nonce,ct,cipher.getAuthTag()].map(b=>b.toString('base64url')).join('.');}
-function unseal(key,row){const [nonce,ct,tag]=row.sealed_key.split('.').map(x=>Buffer.from(x,'base64url'));const decipher=createDecipheriv('aes-256-gcm',key,nonce);decipher.setAAD(Buffer.from(JSON.stringify([row.revision,row.merchant_id,row.mode])));decipher.setAuthTag(tag);return {merchantId:row.merchant_id,apiKey:Buffer.concat([decipher.update(ct),decipher.final()]).toString('utf8')};}
+function unseal(key,row){const [nonce,ct,tag]=row.sealed_key.split('.').map(x=>Buffer.from(x,'base64url'));const decipher=createDecipheriv('aes-256-gcm',key,nonce);decipher.setAAD(Buffer.from(JSON.stringify([row.revision,row.merchant_id,row.mode])));decipher.setAuthTag(tag);return {mode:row.mode,apiKey:Buffer.concat([decipher.update(ct),decipher.final()]).toString('utf8')};}
 const credentialSQL='SELECT c.* FROM billing_bluepal_current_credential x JOIN billing_bluepal_credentials c ON c.revision=x.revision WHERE x.singleton';
 async function owner(c,p){if(!canAdmin(p,'system.write')||p.role!=='super_admin'||!await one(c,"SELECT id FROM saas_admins WHERE id=$1 AND role='super_admin' AND active FOR SHARE",[p.id]))throw err('permission_denied');}
 async function member(c,s){
@@ -68,51 +89,92 @@ export function createBluePalService(pool,{enabled=false,masterKey,publicOrigin,
  const origin=new URL(publicOrigin);if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw err('BLUEPAL_INVALID_ORIGIN');
  const key=keyFor(masterKey),provider=createBluePalClient({fetchImpl});const now=()=>clock();
  const currentCredential=c=>one(c,credentialSQL);
- const status=async(c)=>({enabled,credential:cleanCred(await currentCredential(c)),plans:(await many(c,catalogSQL+' ORDER BY p.id')).map(catalogItem),orders:await many(c,"SELECT state,count(*)::text AS count FROM billing_bluepal_attempts GROUP BY state"),reviewOrders:(await many(c,ordersSQL+" WHERE a.state IN ('review','requesting','checking','pending') ORDER BY a.created_at DESC LIMIT 100")).map(r=>({orderId:r.order_id,tenantId:r.tenant_id,amountToman:r.amount/10,state:r.state,trackId:r.track_id,lastErrorCode:r.last_error_code,createdAt:r.created_at,canReconcile:enabled&&r.state==='pending'&&r.attempts<8&&validTrack(r.track_id)&&(!r.next_check_at||+new Date(r.next_check_at)<=+now())})),revenue:await one(c,`SELECT coalesce(sum(amount),0)::text AS "grossRial" FROM billing_payments WHERE currency='IRR' AND refunded_at IS NULL`)});
+ const admission=c=>one(c,'SELECT * FROM billing_blupal_admission WHERE singleton');
+ const sandboxReady=a=>!!a?.sandbox_verified_at&&+new Date(a.sandbox_verified_at)<=+now()&&+now()-+new Date(a.sandbox_verified_at)<=30*86400000;
+ const activeCheckout=(credential,a)=>enabled&&credential?.provider===providerId&&credential?.mode==='live'&&a?.active_revision===credential.revision&&sandboxReady(a);
+ const status=async(c)=>{const credential=await currentCredential(c),a=await admission(c);return {enabled:activeCheckout(credential,a),reconcileEnabled:enabled,sandboxReady:sandboxReady(a),webhookUrl:origin.origin+'/subscription/bluepal/webhook',credential:cleanCred(credential),plans:(await many(c,catalogSQL+' ORDER BY p.id')).map(catalogItem),orders:await many(c,"SELECT state,count(*)::text AS count FROM billing_bluepal_attempts GROUP BY state"),reviewOrders:(await many(c,ordersSQL+" WHERE a.state IN ('review','requesting','checking','pending') ORDER BY a.created_at DESC LIMIT 100")).map(r=>({orderId:r.order_id,tenantId:r.tenant_id,amountToman:r.amount/10,state:r.state,provider:r.provider,invoiceId:r.invoice_id,lastErrorCode:r.last_error_code,createdAt:r.created_at,canReconcile:enabled&&r.provider===providerId&&(['pending','review'].includes(r.state)||r.state==='checking'&&+new Date(r.lease_until)<=+now())&&validInvoice(r.invoice_id)&&(!r.next_check_at||+new Date(r.next_check_at)<=+now())})),revenue:await one(c,`SELECT coalesce(sum(CASE WHEN a.provider='blupal.top' THEN a.final_amount_rial ELSE p.amount END),0)::text AS "grossRial" FROM billing_payments p LEFT JOIN billing_bluepal_attempts a ON a.order_id=p.order_id WHERE p.currency='IRR' AND p.refunded_at IS NULL`)};};
  async function updateState(c,id,state,code,next=null){await c.query('UPDATE billing_bluepal_attempts SET state=$2,last_error_code=$3,next_check_at=$4,lease_until=NULL WHERE order_id=$1',[id,state,code,next]);}
- async function verifyOrder(session,orderId,principal=null){
+ async function verifyOrder(session,orderId,principal=null,internal=false){
    if(!enabled)throw err('bluepal_disabled');if(!validId(orderId))throw err('invalid_order');
-   const claim=await transaction(pool,async c=>{if(principal){
-     await owner(c,principal);const initial=await one(c,'SELECT tenant_id,payer_id FROM billing_bluepal_attempts WHERE order_id=$1',[orderId]);if(!initial)throw err('order_not_found');
-     session={tenantId:initial.tenant_id,userId:initial.payer_id};await one(c,'SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[session.tenantId]);await one(c,'SELECT id FROM saas_users WHERE id=$1 FOR UPDATE',[session.userId]);await audit(c,principal,'admin.bluepal.reconcile',orderId);
+   const claim=await transaction(pool,async c=>{if(principal||internal){
+     if(principal)await owner(c,principal);const initial=await one(c,'SELECT tenant_id,payer_id FROM billing_bluepal_attempts WHERE order_id=$1',[orderId]);if(!initial)throw err('order_not_found');
+     session={tenantId:initial.tenant_id,userId:initial.payer_id};await one(c,'SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[session.tenantId]);await one(c,'SELECT id FROM saas_users WHERE id=$1 FOR UPDATE',[session.userId]);if(principal)await audit(c,principal,'admin.bluepal.reconcile',orderId);
     }else await member(c,session);
     const r=await orderFor(c,session,orderId);if(!r)throw err('order_not_found');
-    const when=now();if(r.state==='requesting'&&+when-Date.parse(r.created_at)>30000){await updateState(c,r.order_id,'review','REQUEST_UNCERTAIN');return {existing:await orderFor(c,session,r.order_id)}}
-    if(r.state==='checking'&&+new Date(r.lease_until)<=+when){await updateState(c,r.order_id,'review','VERIFY_UNCERTAIN');return {existing:await orderFor(c,session,r.order_id)}}
+    const when=now();if(r.provider!==providerId)return {existing:r};if(r.state==='requesting'&&+when-Date.parse(r.created_at)>30000){await updateState(c,r.order_id,'review','REQUEST_UNCERTAIN');return {existing:await orderFor(c,session,r.order_id)}}
+    if(r.state==='checking'&&+new Date(r.lease_until)<=+when){await updateState(c,r.order_id,'pending','VERIFY_INTERRUPTED');r.state='pending';r.next_check_at=null;}
+    if(principal&&r.state==='review'&&validInvoice(r.invoice_id)){await updateState(c,r.order_id,'pending',null);await c.query('UPDATE billing_bluepal_attempts SET attempts=0 WHERE order_id=$1',[r.order_id]);r.state='pending';r.attempts=0;r.next_check_at=null;}
     if(r.state!=='pending'||(r.next_check_at&&+new Date(r.next_check_at)>+when))return {existing:r};
-    if(r.attempts>=8||!validTrack(r.track_id)){await updateState(c,r.order_id,'review','VERIFY_RETRY_EXHAUSTED');return {existing:await orderFor(c,session,r.order_id)}}
-    const cred=await one(c,'SELECT * FROM billing_bluepal_credentials WHERE revision=$1',[r.credential_revision]);if(!cred||cred.mode!=='live')throw err('credential_unavailable');
+    if(r.attempts>=8||!validInvoice(r.invoice_id)||!validFinal(r.amount,r.final_amount_rial)){await updateState(c,r.order_id,'review','VERIFY_RETRY_EXHAUSTED');return {existing:await orderFor(c,session,r.order_id)}}
+    const cred=await one(c,'SELECT * FROM billing_bluepal_credentials WHERE revision=$1',[r.credential_revision]);if(!cred||cred.provider!==providerId||cred.mode!=='live')throw err('credential_unavailable');
     const lease=new Date(+when+30000);await c.query("UPDATE billing_bluepal_attempts SET state='checking',attempts=attempts+1,lease_until=$2 WHERE order_id=$1",[r.order_id,lease]);return {r,cred,lease};
    });
    if(claim.existing)return cleanOrder(claim.existing,false,now());
-   let result;try{result=await provider.verify(unseal(key,claim.cred),claim.r.track_id,claim.r.amount/10)}catch{result=retry('review');}
+   let result;try{result=await provider.verify(unseal(key,claim.cred),claim.r.invoice_id,claim.r.amount,claim.r.final_amount_rial)}catch{result=retry('review');}
    return transaction(pool,async c=>{await one(c,'SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[session.tenantId]);await one(c,'SELECT id FROM saas_users WHERE id=$1 FOR UPDATE',[session.userId]);
     const r=await orderFor(c,session,orderId);if(!r||r.state!=='checking'||+new Date(r.lease_until)!==+claim.lease)throw err('order_conflict');const when=now();
     if(result.state==='verified'){
      const o=await one(c,'SELECT * FROM billing_orders WHERE id=$1 FOR UPDATE',[r.order_id]);if(o.currency!=='IRR'||o.state!=='checkout'||o.amount!==r.amount)throw err('order_conflict');
-     const charge='bluepal:'+r.track_id;await c.query("INSERT INTO billing_payments(charge_id,order_id,tenant_id,payer_id,amount,currency,paid_at) VALUES($1,$2,$3,$4,$5,'IRR',$6)",[charge,o.id,o.tenant_id,o.payer_id,o.amount,when]);
-     const latest=await one(c,'SELECT s.ends_at FROM billing_subscriptions s JOIN billing_payments p ON p.order_id=s.order_id WHERE s.tenant_id=$1 AND s.revoked_at IS NULL AND p.refunded_at IS NULL ORDER BY s.ends_at DESC LIMIT 1',[o.tenant_id]);const starts=new Date(Math.max(+when,latest?+new Date(latest.ends_at):0)),ends=new Date(+starts+o.duration_days*86400000);
+     await lock(c,'sendpost:blupal:transaction:'+result.transactionId);const duplicate=await one(c,'SELECT order_id FROM billing_bluepal_attempts WHERE provider_transaction_id=$1',[result.transactionId]);if(duplicate&&duplicate.order_id!==o.id){await updateState(c,r.order_id,'review','DUPLICATE_PROVIDER_TRANSACTION');return cleanOrder(await orderFor(c,session,r.order_id),false,now());}
+     const charge='blupal:'+result.transactionId;await c.query("INSERT INTO billing_payments(charge_id,order_id,tenant_id,payer_id,amount,currency,paid_at) VALUES($1,$2,$3,$4,$5,'IRR',$6)",[charge,o.id,o.tenant_id,o.payer_id,o.amount,when]);
+     const latest=await one(c,'SELECT s.ends_at FROM billing_subscriptions s LEFT JOIN billing_payments p ON p.order_id=s.order_id WHERE s.tenant_id=$1 AND s.revoked_at IS NULL AND (s.order_id IS NULL OR (p.order_id IS NOT NULL AND p.refunded_at IS NULL)) ORDER BY s.ends_at DESC LIMIT 1',[o.tenant_id]);const starts=new Date(Math.max(+when,latest?+new Date(latest.ends_at):0)),ends=new Date(+starts+o.duration_days*86400000);
      await c.query('INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)',[randomUUID(),o.id,o.tenant_id,o.plan_id,o.plan_version_id,JSON.stringify(o.limits),starts,ends]);
-     await c.query("UPDATE billing_orders SET state='paid' WHERE id=$1",[o.id]);await updateState(c,r.order_id,'verified',null);
-    }else if(result.state==='retry'&&r.attempts<8){await updateState(c,r.order_id,'pending','VERIFY_TEMPORARY',new Date(+when+15000*2**(r.attempts-1)));}
+     await c.query("UPDATE billing_orders SET state='paid' WHERE id=$1",[o.id]);await c.query('UPDATE billing_bluepal_attempts SET provider_transaction_id=$2 WHERE order_id=$1',[r.order_id,result.transactionId]);await updateState(c,r.order_id,'verified',null);
+    }else if(result.state==='pending'){await c.query('UPDATE billing_bluepal_attempts SET attempts=0 WHERE order_id=$1',[r.order_id]);await updateState(c,r.order_id,'pending',null,new Date(+when+(+new Date(r.expires_at)>+when?60000:r.webhook_received_at?60000:300000)));}
+    else if(result.state==='retry'&&r.attempts<8){await updateState(c,r.order_id,'pending','VERIFY_TEMPORARY',new Date(+when+15000*2**(r.attempts-1)));}
     else if(result.state==='failed'){await updateState(c,r.order_id,'failed','PROVIDER_FAILED');}
     else{await updateState(c,r.order_id,'review','VERIFY_REVIEW');}
     return cleanOrder(await orderFor(c,session,r.order_id),false,now());
    });
  }
  return {
+ async webhook(payload){
+  if(!enabled)return {received:true};
+  const id=numericId(payload?.invoice_id);
+  if(payload?.success!==true||payload.event!=='payment.completed'||payload.status!=='PAID'||payload.mode!=='live'||!id||!validFinal(payload.amount,payload.final_amount))return null;
+  await pool.query(`UPDATE billing_bluepal_attempts a SET webhook_received_at=now(),next_check_at=CASE WHEN a.last_error_code IS NULL THEN LEAST(a.next_check_at,now()) ELSE a.next_check_at END FROM billing_orders o
+    WHERE a.order_id=o.id AND a.provider='blupal.top' AND a.invoice_id=$1 AND o.amount=$2 AND a.final_amount_rial=$3 AND a.state='pending' AND a.webhook_received_at IS NULL`,[id,payload.amount,payload.final_amount]);
+  return {received:true};
+ },
+ async reconcileDue(){
+  if(!enabled)return {checked:0};
+  const rows=await many(pool,`SELECT order_id FROM billing_bluepal_attempts WHERE provider='blupal.top' AND ((state='pending' AND (next_check_at IS NULL OR next_check_at<=$1)) OR (state='checking' AND lease_until<=$1) OR (state='requesting' AND created_at<$1::timestamptz-interval '30 seconds')) ORDER BY webhook_received_at DESC NULLS LAST,next_check_at NULLS FIRST,created_at LIMIT 4`,[now()]);
+  let checked=0,failed=0;for(const row of rows){try{await verifyOrder(null,row.order_id,null,true);checked++;}catch{failed++;/* durable pending or interrupted lease is retried */}}
+  return {checked,failed};
+ },
  async admin(principal,body){
+  if(body?.action==='sandbox-test'){
+   if(body.confirm!==true)throw err('confirmation_required');
+   const cred=await transaction(pool,async c=>{await owner(c,principal);const r=await currentCredential(c);if(r?.provider!==providerId||r.mode!=='sandbox'||body.expectedRevision!==r.revision)throw err('credential_unavailable');await audit(c,principal,'admin.bluepal.sandbox_test',r.revision);return r;});
+   const cfg=unseal(key,cred),invoice=await provider.request(cfg,{amountRial:100000}),sim=await provider.simulate(cfg,invoice.invoiceId),verified=await provider.verify(cfg,invoice.invoiceId,100000,invoice.finalAmountRial);
+   if(verified.state!=='verified'||verified.transactionId!==sim.transactionId)throw err('payment_review');
+   await transaction(pool,async c=>{await owner(c,principal);await lock(c,'sendpost:bluepal:credential');const latest=await currentCredential(c);if(latest?.revision!==cred.revision)throw err('revision_conflict');
+    await c.query('UPDATE billing_blupal_admission SET sandbox_revision=$1,sandbox_verified_at=$2,active_revision=NULL,updated_at=$2 WHERE singleton',[cred.revision,now()]);await audit(c,principal,'admin.bluepal.sandbox_verified',cred.revision);
+   });
+   return {sandboxVerified:true};
+  }
   if(body?.action==='reconcile'){if(body.confirm!==true)throw err('confirmation_required');return verifyOrder(null,body.orderId,principal);}
   return transaction(pool,async c=>{await owner(c,principal);if(!body)return status(c);
    if(body.confirm!==true)throw err('confirmation_required');
    if(body.action==='configure'){
-    const {merchantId,apiKey,mode,expectedRevision}=body;
-    if(typeof merchantId!=='string'||!/^[-A-Za-z0-9_]{1,128}$/.test(merchantId)||typeof apiKey!=='string'||!/^[!-~]{8,512}$/.test(apiKey)||!['sandbox','live'].includes(mode))throw err('invalid_credential');
+    const {apiKey,mode,expectedRevision}=body,merchantId=providerId;
+    if(!validKey(apiKey,mode))throw err('invalid_credential');
     await lock(c,'sendpost:bluepal:credential');const current=await currentCredential(c);if((current?.revision??null)!==expectedRevision)throw err('revision_conflict');
     const revision=randomUUID(),sealed=seal(key,apiKey,{revision,merchantId,mode});
-    await c.query('INSERT INTO billing_bluepal_credentials(revision,merchant_id,mode,sealed_key) VALUES($1,$2,$3,$4)',[revision,merchantId,mode,sealed]);
+    await c.query('INSERT INTO billing_bluepal_credentials(revision,merchant_id,mode,sealed_key,provider) VALUES($1,$2,$3,$4,\'blupal.top\')',[revision,merchantId,mode,sealed]);
     await c.query('INSERT INTO billing_bluepal_current_credential(singleton,revision) VALUES(true,$1) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision',[revision]);await audit(c,principal,'admin.bluepal.configure',revision);
-    return {revision,merchantId,mode,configured:true};
+    await c.query('UPDATE billing_blupal_admission SET active_revision=NULL,updated_at=$1 WHERE singleton',[now()]);
+    return {revision,provider:providerId,mode,configured:true};
+   }
+   if(['activate','deactivate'].includes(body.action)){
+    await lock(c,'sendpost:bluepal:credential');
+    const cred=await currentCredential(c),a=await admission(c);
+    if((cred?.revision??null)!==body.expectedRevision)throw err('revision_conflict');
+    if(body.action==='activate'&&(!enabled||cred?.provider!==providerId||cred.mode!=='live'||!sandboxReady(a)))throw err('payment_review');
+    const revision=body.action==='activate'?cred.revision:null;
+    await c.query('UPDATE billing_blupal_admission SET active_revision=$1,updated_at=$2 WHERE singleton',[revision,now()]);
+    await audit(c,principal,'admin.bluepal.'+body.action,cred?.revision??'blupal');
+    return {enabled:revision!==null};
    }
    if(body.action==='set-price'){
     const {planVersionId,amountToman,expectedPriceId}=body;if(typeof planVersionId!=='string'||planVersionId.length>128||!validPrice(amountToman))throw err('invalid_price');
@@ -126,26 +188,27 @@ export function createBluePalService(pool,{enabled=false,masterKey,publicOrigin,
   });
  },
  async customer(session,body){
-  if(!body)return transaction(pool,async c=>{await member(c,session);const cred=await currentCredential(c);return {enabled:enabled&&cred?.mode==='live',plans:(await many(c,catalogSQL+" WHERE b.id IS NOT NULL AND (p.active OR p.id IN ('basic','plus','pro','business')) ORDER BY b.amount_toman")).map(r=>{
+  if(!body)return transaction(pool,async c=>{await member(c,session);const cred=await currentCredential(c),active=activeCheckout(cred,await admission(c));return {enabled:active,reconcileEnabled:enabled,plans:(await many(c,catalogSQL+" WHERE b.id IS NOT NULL AND (p.active OR p.id IN ('basic','plus','pro','business')) ORDER BY b.amount_toman")).map(r=>{
     const item=catalogItem(r);
     return {...item,limits:{channels:r.limits?.channels,posts:r.limits?.posts}};
-   }),orders:(await many(c,ordersSQL+' WHERE a.tenant_id=$1 AND a.payer_id=$2 ORDER BY a.created_at DESC LIMIT 100',[session.tenantId,session.userId])).map(r=>cleanOrder(r,enabled&&cred?.mode==='live',now()))}});
+   }),orders:(await many(c,ordersSQL+' WHERE a.tenant_id=$1 AND a.payer_id=$2 ORDER BY a.created_at DESC LIMIT 100',[session.tenantId,session.userId])).map(r=>cleanOrder(r,active,now()))}});
   if(!enabled)throw err('bluepal_disabled');
   if(body.action==='start'){
    if(body.confirm!==true||!validId(body.requestId)||!validId(body.expectedPriceId)||typeof body.planVersionId!=='string')throw err('invalid_order');
-   const claim=await transaction(pool,async c=>{await member(c,session);const {tenantId,userId}=session;
-    const cred=await currentCredential(c);if(cred?.mode!=='live')throw err('bluepal_not_configured');
-    const prev=await one(c,ordersSQL+' WHERE a.tenant_id=$1 AND a.payer_id=$2 AND a.request_id=$3 FOR UPDATE OF a,o',[tenantId,userId,body.requestId]);if(prev){if(prev.plan_version_id!==body.planVersionId||prev.price_id!==body.expectedPriceId)throw err('request_conflict');return {existing:prev}}
-    const outstanding=await one(c,"SELECT order_id FROM billing_bluepal_attempts WHERE tenant_id=$1 AND state IN ('requesting','pending','checking','review') LIMIT 1",[tenantId]);if(outstanding)throw err('checkout_outstanding');
-    const p=await one(c,catalogSQL+' WHERE p.active AND v.id=$1 AND b.id IS NOT NULL FOR SHARE OF p',[body.planVersionId]);if(!p)throw err('plan_not_available');if(p.price_id!==body.expectedPriceId)throw err('price_changed');
+   const claim=await transaction(pool,async c=>{await member(c,session);await lock(c,'sendpost:bluepal:credential');const {tenantId,userId}=session;
+    const cred=await currentCredential(c);if(cred?.provider!==providerId||cred?.mode!=='live')throw err('bluepal_not_configured');
+    if(!activeCheckout(cred,await admission(c)))throw err('bluepal_disabled');
+    const prev=await one(c,ordersSQL+' WHERE a.tenant_id=$1 AND a.payer_id=$2 AND a.request_id=$3 FOR UPDATE OF a,o',[tenantId,userId,body.requestId]);if(prev){if(prev.provider!==providerId||prev.plan_version_id!==body.planVersionId||prev.price_id!==body.expectedPriceId)throw err('request_conflict');return {existing:prev}}
+    const outstanding=await one(c,"SELECT order_id FROM billing_bluepal_attempts WHERE tenant_id=$1 AND provider='blupal.top' AND state IN ('requesting','pending','checking','review') LIMIT 1",[tenantId]);if(outstanding)throw err('checkout_outstanding');
+    const p=await one(c,catalogSQL+' WHERE p.active AND v.id=$1 AND b.id IS NOT NULL FOR SHARE OF p',[body.planVersionId]);if(!p||!validPrice(p.amount_toman))throw err('plan_not_available');if(p.price_id!==body.expectedPriceId)throw err('price_changed');
     const id=randomUUID(),when=now(),expires=new Date(+when+1800000);await c.query("INSERT INTO billing_orders(id,tenant_id,payer_id,plan_id,plan_version_id,name,limits,amount,currency,duration_days,state,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,'IRR',$9,'pending',$10,$11)",[id,tenantId,userId,p.plan_id,p.plan_version_id,p.name,JSON.stringify(p.limits),p.amount_toman*10,p.duration_days,when,expires]);
-    await c.query("INSERT INTO billing_bluepal_attempts(order_id,tenant_id,payer_id,request_id,price_id,credential_revision,state,created_at) VALUES($1,$2,$3,$4,$5,$6,'requesting',$7)",[id,tenantId,userId,body.requestId,p.price_id,cred.revision,when]);return {id,p,cred};
+    await c.query("INSERT INTO billing_bluepal_attempts(order_id,tenant_id,payer_id,request_id,price_id,credential_revision,state,created_at,provider) VALUES($1,$2,$3,$4,$5,$6,'requesting',$7,'blupal.top')",[id,tenantId,userId,body.requestId,p.price_id,cred.revision,when]);return {id,p,cred};
    });
    if(claim.existing)return cleanOrder(claim.existing,true,now());
-   let outcome;try{outcome=await provider.request(unseal(key,claim.cred),{amountToman:claim.p.amount_toman,callbackUrl:origin.origin+'/subscription/',description:'SendPost subscription '+claim.id})}catch{}
+   let outcome;try{outcome=await provider.request(unseal(key,claim.cred),{amountRial:claim.p.amount_toman*10})}catch{}
    return transaction(pool,async c=>{const r=await orderFor(c,session,claim.id);if(!r||r.state!=='requesting')throw err('order_conflict');
     if(!outcome){await updateState(c,claim.id,'review','REQUEST_UNCERTAIN');}
-    else{await c.query("UPDATE billing_orders SET state='checkout',checkout_id=$2,checkout_at=$3 WHERE id=$1 AND state='pending'",[claim.id,'bluepal:'+outcome.trackId,now()]);await c.query("UPDATE billing_bluepal_attempts SET state='pending',track_id=$2,next_check_at=$3 WHERE order_id=$1",[claim.id,outcome.trackId,now()]);}return cleanOrder(await orderFor(c,session,claim.id),enabled&&(await currentCredential(c))?.mode==='live',now());
+    else{await c.query("UPDATE billing_orders SET state='checkout',checkout_id=$2,checkout_at=$3 WHERE id=$1 AND state='pending'",[claim.id,'blupal:invoice:'+outcome.invoiceId,now()]);await c.query("UPDATE billing_bluepal_attempts SET state='pending',invoice_id=$2,next_check_at=$3,payment_token=$4,final_amount_rial=$5 WHERE order_id=$1",[claim.id,outcome.invoiceId,now(),extractToken(outcome.paymentUrl,'live'),outcome.finalAmountRial]);}return cleanOrder(await orderFor(c,session,claim.id),activeCheckout(await currentCredential(c),await admission(c)),now());
    });
   }
   if(body.action==='verify')return verifyOrder(session,body.orderId);

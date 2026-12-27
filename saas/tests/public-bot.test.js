@@ -87,7 +87,7 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  await make().drain();assert.equal(posted.length,1);
  await send(first);assert.equal(posted.length,1);
  await click('locale:fa');await click('register');
- assert.equal(posted.at(-1).reply_markup.inline_keyboard.flat().at(-1).web_app.url,origin+'/subscription/');
+ assert.equal(posted.at(-1).reply_markup.inline_keyboard.flat().at(-1).web_app.url,origin+'/subscription/miniapp/');
  await click('account');assert.match(posted.at(-1).text,/700/);
  await click('back');await click('subscription');await click('section:catalog');assert.match(posted.at(-1).text,/استارز/);
  await click('back');await click('section:referrals');
