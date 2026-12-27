@@ -25,6 +25,8 @@ compose() { docker compose -p sendpost-subscription-staging -f saas/deploy/compo
 if [ -n "$(compose ps --status running -q api worker)" ]; then
   echo 'Existing staging app is running; drain and back up first.' >&2; exit 1
 fi
+# Git checkout may have umask 077; bind-mounted init scripts must be readable by the database UID.
+chmod 0644 saas/deploy/init-db.sh saas/deploy/redis-start.sh
 compose config -q
 compose build api
 compose up -d --wait postgres redis

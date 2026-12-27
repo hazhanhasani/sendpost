@@ -22,12 +22,13 @@ export function createBillingRepository(pool) {
         markPaid:id=>one("UPDATE billing_orders SET state='paid' WHERE id=$1 AND state='checkout' RETURNING *",[id]),
         entitlement:(id,at)=>one('SELECT * FROM billing_subscriptions WHERE tenant_id=$1 AND starts_at<=$2 AND ends_at>$2 AND revoked_at IS NULL ORDER BY starts_at DESC LIMIT 1',[id,at]),
         // Admin-only operations; authorized admin/audited caller must invoke explicitly.
-        publishPlanVersion:async ({planId,name,amount,durationDays,limits,active=false})=>{
+        publishPlanVersion:async ({planId,name,amount,durationDays,limits,active=false,actorId})=>{
           if(typeof planId!=='string'||!planId||typeof name!=='string'||!name.trim()||!Number.isSafeInteger(amount)||amount<1||amount>2147483647||!Number.isSafeInteger(durationDays)||durationDays<1||durationDays>3660||!limits||typeof limits!=='object'||Array.isArray(limits)||typeof active!=='boolean')throw new Error('INVALID_PLAN');
           await q('INSERT INTO billing_plans(id,name) VALUES($1,$2) ON CONFLICT(id) DO NOTHING',[planId,name]);
           await one('SELECT id FROM billing_plans WHERE id=$1 FOR UPDATE',[planId]);
           const ver=randomUUID();
           await q("INSERT INTO billing_plan_versions(id,plan_id,name,amount,currency,duration_days,limits) VALUES($1,$2,$3,$4,'XTR',$5,$6::jsonb)",[ver,planId,name,amount,durationDays,JSON.stringify(limits)]);
+          if(actorId)await q('INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES(NULL,$1,$2,$3)',[actorId,'admin.plan.publish',planId]);
           return one('UPDATE billing_plans SET name=$2,current_version_id=$3,active=$4 WHERE id=$1 RETURNING *',[planId,name,ver,active]);
         },
         listPlans:async()=> (await q(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits FROM billing_plans p JOIN billing_plan_versions v ON v.plan_id=p.id AND p.current_version_id=v.id WHERE p.active ORDER BY v.amount,p.id`)).rows,

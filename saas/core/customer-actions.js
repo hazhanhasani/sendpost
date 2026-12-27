@@ -1,0 +1,40 @@
+import {randomUUID,createHash} from 'node:crypto';
+import {tenantTransaction} from './store.js';
+const invalid=()=>{throw Error('invalid_action')},str=(x,n)=>{if(typeof x!=='string'||!x.trim()||x.length>n||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(x))invalid();return x.trim()};
+const channel=x=>{if(typeof x!=='string'||!/^\-100\d{1,13}$/.test(x))invalid();return x};
+const clock=x=>{if(typeof x!=='string'||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x))invalid();return x};
+export function validateAction(section,b){
+ if(!b||typeof b!=='object'||Array.isArray(b))invalid();
+ if(section==='settings'){if(!['fa','ckb','en'].includes(b.locale))invalid();return {locale:b.locale}}
+ if(section==='support')return {subject:str(b.subject,500)};
+ if(section==='drafts')return {channelId:channel(b.channelId),body:str(b.body,4000)};
+ if(section==='channels'){let zone=str(b.timezone,128);try{new Intl.DateTimeFormat('en',{timeZone:zone})}catch{invalid()};if(typeof b.paused!=='boolean'||!['draft','approval'].includes(b.publicationMode))invalid();return {channelId:channel(b.channelId),paused:b.paused,timezone:zone,quietStart:clock(b.quietStart),quietEnd:clock(b.quietEnd),publicationMode:b.publicationMode}}
+ if(section==='sources'){
+  if(!['website','rss','telegram','api','file','custom'].includes(b.kind)||b.permission!=='pending')invalid();
+  const uri=str(b.uri,500);
+  if(!/^@[A-Za-z0-9_]{5,32}$/.test(uri)){
+   let u;try{u=new URL(uri)}catch{invalid()}
+   if(u.protocol!=='https:'||u.username||u.password||u.port||!u.hostname.includes('.')||/^[\d.]+$/.test(u.hostname)||u.hostname.endsWith('.local')||u.hostname.includes(':'))invalid()
+  }
+  return {channelId:channel(b.channelId),kind:b.kind,uri,permission:'pending'}
+ }
+ invalid()
+}
+export function createCustomerActions(pool){
+ return async function(u,section,input){
+  const b=validateAction(section,input),t=u.tenantId;
+  return tenantTransaction(pool,t,async c=>{
+   const tenant=await c.query('SELECT id FROM saas_tenants WHERE id=$1 AND NOT disabled FOR UPDATE',[t]);
+   if(!tenant.rowCount)return {ok:false,code:'account_disabled'};
+   const member=await c.query("SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND NOT u.disabled AND m.role IN ('customer','channel_manager')",[t,u.id]);if(!member.rowCount)return {ok:false,code:'account_disabled'};
+   let id=randomUUID(),r;
+   if(section==='settings')r=await c.query('UPDATE saas_users SET locale=$1 WHERE id=$2 AND NOT disabled RETURNING id',[b.locale,u.id]);
+   if(section==='support')r=await c.query("INSERT INTO saas_support_tickets(tenant_id,id,subject) SELECT $1,$2,$3 WHERE (SELECT count(*) FROM saas_support_tickets WHERE tenant_id=$1 AND state='open')<10 RETURNING id",[t,id,b.subject]);
+   if(section==='channels'){id=b.channelId;r=await c.query('UPDATE saas_channels SET paused=$3,time_zone=$4,quiet_start=$5,quiet_end=$6,publication_mode=$7 WHERE tenant_id=$1 AND id=$2 AND verified RETURNING id',[t,id,b.paused,b.timezone,b.quietStart,b.quietEnd,b.publicationMode])}
+   if(section==='drafts'){const digest=createHash('sha256').update(b.body.normalize('NFKC').trim()).digest('hex');r=await c.query("INSERT INTO saas_posts(tenant_id,channel_id,id,body,fingerprint) SELECT $1,$2,$3,$4,$5 WHERE EXISTS(SELECT 1 FROM saas_channels WHERE tenant_id=$1 AND id=$2 AND verified) AND (SELECT count(*) FROM saas_posts WHERE tenant_id=$1 AND state='draft')<100 ON CONFLICT DO NOTHING RETURNING id",[t,b.channelId,id,b.body,digest])}
+   if(section==='sources')r=await c.query("INSERT INTO saas_sources(tenant_id,channel_id,id,kind,uri,permission,enabled) SELECT $1,$2,$3,$4,$5,'pending',false WHERE EXISTS(SELECT 1 FROM saas_channels WHERE tenant_id=$1 AND id=$2 AND verified) AND (SELECT count(*) FROM saas_sources WHERE tenant_id=$1)<100 RETURNING id",[t,b.channelId,id,b.kind,b.uri]);
+   if(r?.rowCount!==1)return {ok:false,code:'not_available'};
+   await c.query('INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,$3,$4)',[t,u.id,'customer.'+section,id]);return {ok:true}
+  })
+ }
+}

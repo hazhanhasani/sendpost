@@ -24,3 +24,6 @@ A modular monolith with dedicated background worker and PostgreSQL durable recor
 7. Only then enable public intake, live billing and publishing using explicit release gate and successful rollback rehearsal. Keep legacy owner service working.
 
 See [deployment and rollback](SAAS-OPERATIONS.md). 
+
+## Alpha.2 integration (staging only)
+Adds customer edit forms and validated actions for draft, account locale, channel settings, unapproved source reference and support ticket. Admin has separate password/TOTP authentication and privileged read views plus versioned plan API; no bundled admin identity, no live payments. AI reservation tables and tenant-scoped adapter have been integrated, but provider keys/models and feature flags remain disabled. Stage Docker ownership corrected for strict 077 checkout; PostgreSQL bootstrap scripts normalized to read-only readable modes. Live scheduler delivery, image/video/album production, source ingestion, complete analytics, wallet/refunds/coupons/referrals, integrated central panel navigation and production security/load/restore acceptance remain separate gates.

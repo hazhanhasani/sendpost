@@ -128,3 +128,8 @@ test('FreeModel adapter refuses unapproved providers, mismatched model and unkno
  const bad=createFreeModelTransport({resolveKey:async()=> 'test',fetcher:async()=>new Response(JSON.stringify({error:{code:'unknown',message:'do not leak'}}),{status:503})});
  assert.deepEqual(await bad.complete({...req,model:{...req.model,providerId:'freemodel'}}),{status:'uncertain'});
 });
+test('Telegram negative numeric channel IDs are valid tenant-scoped IDs',async()=>{
+ const f=fixture();const fctx={tenantId,channelId:'-1001234567890'};
+ const result=await f.gateway.generate({tenantId,channelId:fctx.channelId,jobId,profile:{...profile,...fctx},policy:{...policy,...fctx},sources:[{...source,...fctx}]});
+ assert.equal(result.ok,true);
+});

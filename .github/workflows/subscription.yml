@@ -52,4 +52,6 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/subscription/api/channels)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/subscription/)" = 200
       - run: docker build -f saas/deploy/Dockerfile -t sendpost-subscription:ci .
+      - run: docker run --rm --entrypoint node sendpost-subscription:ci --check deploy/start.mjs
+      - run: docker run --rm --entrypoint node sendpost-subscription:ci --check server.js
       - run: npm audit --prefix saas --omit=dev --audit-level=high
