@@ -1,5 +1,8 @@
 // Independent customer bot. Transport, persistence, billing and AI are adapters.
 // No secrets, direct publication, or external network access are owned here.
+import {normalizeOnboardingReference} from '../sources/references.js';
+import {normalizeContentLanguage,normalizeProfileLabel} from '../profiles/policy.js';
+import {profileText,profilePanel,openProfiles,handleProfileAction} from '../profiles/bot.js';
 const locales = ['fa','ckb','en'];
 const contentLanguages = [['fa','فارسی'],['ckb','کوردیی سۆرانی'],['kmr','Kurmancî'],['en','English'],['ar','العربية'],['tr','Türkçe'],['de','Deutsch']];
 const topics = [
@@ -17,12 +20,12 @@ const copy={
  fa:{locale:'به SendPost Subscription خوش آمدید. زبان رابط کاربری را انتخاب کنید.',register:'برای ساخت حساب کاربری، شناسه تلگرام و تنظیمات شما ثبت می‌شود.',registerButton:'ساخت حساب',home:'دستیار هوشمند مدیریت کانال شما\nیک بخش را انتخاب کنید.',add:'➕ افزودن کانال',account:'🏠 حساب کاربری',channels:'📢 کانال‌های من',subscription:'💎 اشتراک',content:'📝 مدیریت محتوا',analytics:'📊 آمار',support:'🎫 پشتیبانی',settings:'⚙️ تنظیمات',back:'‹ بازگشت',topic:'موضوع کانال را انتخاب کنید یا موضوع سفارشی بنویسید.',channel:'نام کاربری یا شناسه عددی کانال را بفرستید یا یک پست کانال را فوروارد کنید. ربات مشتریان را با اجازه انتشار، مدیر کانال کنید.',verify:'پس از افزودن ربات به عنوان مدیر، مالکیت یا مجوز مدیریت شما و اجازه انتشار ربات بررسی می‌شود.',verifyButton:'بررسی دسترسی‌ها',contentLanguage:'زبان پست‌های کانال را انتخاب کنید.',style:'سبک نگارش را انتخاب کنید یا سبک دلخواه را بنویسید.',source:'یک منبع مجاز شامل آدرس سایت، آیدی کانال یا توضیح کوتاه وارد کنید. منابع بیشتر را بعداً اضافه کنید. اطلاعات محرمانه نفرستید.',nosources:'ادامه بدون منبع',types:'نوع پست دلخواه را انتخاب کنید.',plans:'یک پلن در دسترس انتخاب کنید. قیمت و امکانات توسط سرویس پرداخت اعتبارسنجی می‌شود.',payment:'پرداخت با استارز تلگرام را انجام دهید یا اشتراک فعال خود را بررسی کنید. در این مرحله هیچ پستی منتشر نمی‌شود.',pay:'پرداخت با استارز',checkpayment:'بررسی اشتراک',preview:'اولین پیش‌نمایش خصوصی آماده است. سرویس در حالت پیش‌نویس فعال می‌شود؛ هیچ پستی منتشر نشده است.',activate:'فعال‌سازی حالت پیش‌نویس',busy:'درخواست دیگری در حال پردازش است. کمی بعد /start را بزنید.',badInput:'ورودی برای این مرحله معتبر نیست.',permission:'مجوز مدیریت کانال شما و اجازه انتشار ربات تأیید نشد. دسترسی‌ها را بررسی کنید.',expired:'اشتراک فعال برای این کانال و پلن یافت نشد.',unavailable:'این قابلیت هنوز در دسترس نیست؛ عملیات انجام نشد.',error:'درخواست تکمیل نشد. با /start ادامه دهید. تلاش خودکار مجدد انجام نمی‌شود.',success:'کانال در حالت پیش‌نویس ثبت شد.',noPlans:'پلنی در دسترس نیست. بعداً ادامه دهید.',wallet:'💳 کیف پول',buy:'💎 خرید اشتراک',renew:'🔄 تمدید اشتراک',referrals:'🎁 دعوت دوستان',ai:'🧠 تنظیمات هوش مصنوعی',manage:'📝 مدیریت محتوا',schedule:'📅 برنامه انتشار',drafts:'👁 پیش‌نمایش پست‌ها',reports:'📊 گزارش‌ها',uiLanguage:'🌐 زبان رابط',sources:'📚 منابع محتوا',channelSettings:'⚙️ تنظیمات کانال',custom:'سفارشی (بنویسید)',paid:'پرداخت ثبت شد. با /start وضعیت اشتراک را بررسی کنید.',paidFail:'پرداخت تأیید نشد؛ با پشتیبانی تماس بگیرید.',paymentFailed:'اعتبارسنجی پرداخت موفق نبود.'},
  ckb:{locale:'بەخێربێیت بۆ SendPost Subscription. زمانی ڕووکارەکە هەڵبژێرە.',register:'بۆ دروستکردنی هەژمار، تەنها ناسنامەی تێلێگرام و ڕێکخستنەکانت تۆمار دەکرێن.',registerButton:'دروستکردنی هەژمار',home:'یاریدەدەری زیرەکی بەڕێوەبردنی کەناڵەکەت\nبەشێک هەڵبژێرە.',add:'➕ زیادکردنی کەناڵ',account:'🏠 هەژمار',channels:'📢 کەناڵەکانم',subscription:'💎 بەشداریکردن',content:'📝 ناوەڕۆک',analytics:'📊 ئامار',support:'🎫 پشتیوانی',settings:'⚙️ ڕێکخستنەکان',back:'‹ گەڕانەوە',topic:'بابەتی کەناڵەکە هەڵبژێرە یان بابەتێکی تایبەت بنووسە.',channel:'ناوی بەکارهێنەر یان ناسنامەی ژمارەیی کەناڵەکە بنێرە، یان پۆستێکی کەناڵەکە ڕەوانە بکە. ڕۆبۆتەکە وەک بەڕێوەبەر بە مافی بڵاوکردنەوە زیاد بکە.',verify:'دوای زیادکردنی ڕۆبۆت، مافی بەڕێوەبردنی تۆ و مافی بڵاوکردنەوەی ڕۆبۆت بپشکنە.',verifyButton:'پشکنینی مافەکان',contentLanguage:'زمانی پۆستەکان هەڵبژێرە.',style:'شێوازی نووسین هەڵبژێرە یان بە دڵی خۆت بینووسە.',source:'بەستەر یان ناونیشانی سەرچاوەیەکی ڕێگەپێدراو بنێرە. زانیاریی نهێنی مەنووسە.',nosources:'بەردەوام بە بێ سەرچاوە',types:'جۆری پۆستەکە هەڵبژێرە.',plans:'پلانێکی بەردەست هەڵبژێرە. نرخ و تایبەتمەندییەکان لەلایەن سیستەمی پارەدان دەپشکنرێن.',payment:'بە ئەستێرەکانی تێلێگرام پارە بدە یان بەشداریکردنە چالاکەکەت بپشکنە. لەم هەنگاوەدا هیچ پۆستێک بڵاو ناکرێتەوە.',pay:'پارەدان بە ئەستێرە',checkpayment:'پشکنینی بەشداریکردن',preview:'یەکەم پێشبینینی تایبەت ئامادەیە. خزمەتگوزارییەکە بە شێوازی ڕەشنووس چالاک دەبێت؛ هیچ پۆستێک بڵاو نەکراوەتەوە.',activate:'چالاککردن لە دۆخی ڕەشنووس',busy:'داواکارییەک لە پرۆسەدایە. دوای کەمێک /start بنێرە.',badInput:'زانیارییەکە بۆ ئەم هەنگاوە دروست نییە.',permission:'مافی بەڕێوەبردنی تۆ یان مافی بڵاوکردنەوەی ڕۆبۆت پشتڕاست نەکرایەوە. مافەکان بپشکنە.',expired:'بەشداریکردنێکی چالاک بۆ ئەم کەناڵ و پلانە نەدۆزرایەوە.',unavailable:'ئەم تایبەتمەندییە هێشتا بەردەست نییە؛ هیچ کارێک نەکرا.',error:'داواکارییەکە جێبەجێ نەبوو. بە /start بەردەوام بە. دووبارەکردنەوەی خۆکار ناکرێت.',success:'کەناڵەکە بە شێوازی ڕەشنووس تۆمار کرا.',noPlans:'هیچ پلانێک بەردەست نییە. دواتر بەردەوام بە.',wallet:'💳 جزدان',buy:'💎 کڕینی بەشداریکردن',renew:'🔄 نوێکردنەوەی بەشداریکردن',referrals:'🎁 بانگهێشتی هاوڕێیان',ai:'🧠 ڕێکخستنی زیرەکیی دەستکرد',manage:'📝 بەڕێوەبردنی ناوەڕۆک',schedule:'📅 کات‌بەندیی بڵاوکردنەوە',drafts:'👁 پێشبینینی پۆستەکان',reports:'📊 ڕاپۆرتەکان',uiLanguage:'🌐 زمانی ڕووکار',sources:'📚 سەرچاوەکان',channelSettings:'⚙️ ڕێکخستنی کەناڵ',custom:'تایبەت (بینووسە)',paid:'پارەدان تۆمار کرا. بە /start دۆخی بەشداریکردن بپشکنە.',paidFail:'پارەدان پشتڕاست نەکرایەوە؛ پەیوەندی بە پشتیوانی بکە.',paymentFailed:'پارەدان پشتڕاست نەکرایەوە.'}
 };
-const textOf = (s,k)=>copy[s.locale]?.[k]??copy.en[k]??k;
+const textOf = (s,k)=>copy[s.locale]?.[k]??profileText(s.locale,k)??copy.en[k]??k;
 const localized = (s,item)=>item[s.locale==='fa'?2:s.locale==='ckb'?3:1];
 const bounded = (value,max=120)=>typeof value==='string'?value.trim().replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,max):'';
 const rows = (items,width=2)=>{const a=[];for(let i=0;i<items.length;i+=width)a.push(items.slice(i,i+width));return a};
-const sectionGroups = {subscription:['buy','renew','wallet','referrals'],content:['manage','ai','schedule','drafts','sources'],analytics:['reports'],settings:['channelSettings','uiLanguage']};
-const backStages={existingChannels:'subscription',register:'locale',topic:'home',channel:'topic',verify:'channel',contentLanguage:'verify',style:'contentLanguage',source:'style',types:'source',plans:'types',payment:'plans',preview:'payment',section:'home',subscription:'home',content:'home',analytics:'home',settings:'home',support:'home',account:'home',channels:'home',changeLocale:'settings',customLanguage:'contentLanguage'};
+const sectionGroups = {subscription:['buy','renew','wallet','referrals'],content:['manage','profiles','ai','schedule','drafts','sources'],analytics:['reports'],settings:['channelSettings','uiLanguage']};
+const backStages={existingChannels:'subscription',register:'locale',topic:'home',channel:'topic',verify:'channel',contentLanguage:'verify',style:'contentLanguage',source:'style',types:'source',plans:'types',payment:'plans',preview:'payment',section:'home',subscription:'home',content:'home',analytics:'home',settings:'home',support:'home',account:'home',channels:'home',changeLocale:'settings',customLanguage:'contentLanguage',profileChannels:'content',profileEdit:'profileChannels',profileField:'profileEdit'};
 function screen(s,notice=''){
  let title=s.stage, a=[], extra='';
  const b=(action,label=textOf(s,action))=>({text:bounded(label,80),callback_data:'sp:'+s.revision+':'+action});
@@ -34,7 +37,7 @@ function screen(s,notice=''){
   case 'channel':break;
   case 'verify':a=[[b('verify',textOf(s,'verifyButton'))]];extra=s.draft?.channelRef??'';break;
   case 'contentLanguage':a=rows(contentLanguages.map(x=>b('lang:'+x[0],x[1])));a.push([b('lang:custom',textOf(s,'custom'))]);break;
-  case 'customLanguage':title='custom';break;
+  case 'customLanguage':title='profileLanguage';break;
   case 'style':a=rows(styles.map(x=>b('style:'+x[0],localized(s,x))));break;
   case 'source':a=[[b('nosources')]];break;
   case 'types':a=rows(mediaTypes.map(x=>b('types:'+x[0],localized(s,x))));break;
@@ -48,6 +51,7 @@ function screen(s,notice=''){
   }
   case 'payment':a=[[b('pay')],[b('checkpayment')]];extra=s.draft?.planName??'';break;
   case 'preview':a=[[b('activate')]];extra=s.preview??'';break;
+  case 'profileChannels':case 'profileEdit':case 'profileField':({title,extra,a}=profilePanel(s,b,rows,{contentLanguages,topics,styles,mediaTypes}));break;
   case 'subscription':case 'content':case 'analytics':case 'settings':a=rows(sectionGroups[s.stage].map(k=>b('section:'+k,textOf(s,k))));break;
   case 'section':title=s.section??'unavailable';extra=s.sectionText??'';break;
   case 'account':case 'channels':case 'support':extra=s.sectionText??'';if(s.stage==='channels')a=[[b('add')]];break;
@@ -115,6 +119,8 @@ export function createCustomerBot({store,telegram,billing,content}){
  }
  function assertStage(s,step){return s.stage===step}
  async function handleAction(s,action,message,userId,updateId){
+   const profileAction=await handleProfileAction({s,action,message,userId,store,verify:(channelId,id)=>verifiedChannel(telegram,channelId,id)});
+   if(profileAction!==null)return profileAction;
    const d=s.draft;
    if(action==='back'){
      const prev=backStages[s.stage];if(!prev)return 'badInput';
@@ -145,6 +151,7 @@ export function createCustomerBot({store,telegram,billing,content}){
    if(sectionGroups[s.stage]&&action?.startsWith('section:')){
      const k=action.slice(8);if(!sectionGroups[s.stage].includes(k))return 'badInput';
      if(k==='uiLanguage'){s.stage='changeLocale';return ''}
+     if(k==='profiles')return openProfiles(s,store,userId);
      if(k==='buy'||k==='renew'){
        const channels=await store.listChannels(userId);
        s.existingChannels=(Array.isArray(channels)?channels:[]).filter(c=>/^-100\d{1,13}$/.test(String(c?.telegramChatId))&&Number.isSafeInteger(Number(c.telegramChatId))).slice(0,30).map(c=>({id:String(c.telegramChatId),title:bounded(c.title??c.name,60)||String(c.telegramChatId)}));
@@ -163,8 +170,7 @@ export function createCustomerBot({store,telegram,billing,content}){
    if(s.stage==='topic'){
      let topic=action?.startsWith('topic:')?action.slice(6):null;
      if(topic&&!topics.some(t=>t[0]===topic))return 'badInput';
-     if(!topic)topic=bounded(message?.text,120);
-     if(!topic)return 'badInput';
+     if(!topic){try{topic=normalizeProfileLabel(message?.text)}catch{return 'badInput'}}
      s.draft={mode:'draft',topic};s.stage='channel';return '';
    }
    if(s.stage==='channel'){
@@ -183,23 +189,21 @@ export function createCustomerBot({store,telegram,billing,content}){
      d.language=lang;s.stage='style';return '';
    }
    if(s.stage==='customLanguage'){
-     const lang=bounded(message?.text,60);if(!lang)return 'badInput';
-     d.language=lang;s.stage='style';return '';
+     try{d.language=normalizeContentLanguage(message?.text)}catch{return 'badInput'}s.stage='style';return '';
    }
    if(s.stage==='style'){
      let style=action?.startsWith('style:')?action.slice(6):null;
      if(style&&!styles.some(x=>x[0]===style))return 'badInput';
-     if(!style)style=bounded(message?.text,120);
-     if(!style)return 'badInput';d.style=style;s.stage='source';return '';
+     if(!style){try{style=normalizeProfileLabel(message?.text)}catch{return 'badInput'}}d.style=style;d.tone=style;s.stage='source';return '';
    }
    if(s.stage==='source'){
      if(action==='nosources')d.sources=[];
-     else{const source=bounded(message?.text,500);if(!source)return 'badInput';d.sources=[{reference:source,reviewRequired:true}]}
+     else{const source=bounded(message?.text,500);if(!source)return 'badInput';try{d.sources=[normalizeOnboardingReference(source)]}catch{return 'badInput'}}
      s.stage='types';return '';
    }
    if(s.stage==='types'&&action?.startsWith('types:')){
      const type=action.slice(6);if(!mediaTypes.some(x=>x[0]===type))return 'badInput';
-     d.types=[type];await plans(userId,s);return '';
+     Object.assign(d,{types:[type],minChars:30,maxChars:400,emojiPolicy:'minimal',emojis:[],hashtags:[],signature:'',restrictions:[]});await plans(userId,s);return '';
    }
    if(s.stage==='plans'){
      if(action==='prevpage'){s.planPage=Math.max(0,s.planPage-1);return ''}

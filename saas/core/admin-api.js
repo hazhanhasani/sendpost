@@ -37,8 +37,37 @@ export function validatePlan(p){
  const ai=l.ai===undefined?undefined:validateAI(l.ai);if(l.ai!==undefined&&(!ai||!l.postTypes.includes('text')))return null;
  return {planId:p.planId,name:p.name.trim(),amount:p.amount,durationDays:p.durationDays,active:p.active,limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes],...(ai?{ai}:{})}}
 }
-export function createAdminApi(store,repo,botConfiguration,promptService,sourceService){
+export function createAdminApi(store,repo,botConfiguration,promptService,sourceService,credentialService,promotionService){
  return async function({principal,section,method,body}){
+  if(section==='provider-credential'){
+   if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
+   if(!credentialService)return {status:503,body:{error:'credential_configuration_unavailable'}};
+   try{
+    if(method==='POST'){
+     const fields=body?.action==='configure'?['action','providerId','secret','expectedRevision','confirmDedicated']:['action','providerId','expectedRevision'];
+     if(!exact(body,fields)||!['configure','revoke'].includes(body.action)||body.providerId!=='freemodel')return {status:400,body:{error:'invalid_credential'}};
+     const r=await credentialService[body.action]({...body,principal});
+     return {status:200,body:{ok:true,providerId:r.providerId,configured:r.configured,revision:r.revision,state:r.state,verification:r.verification,updatedAt:r.updatedAt??null}}
+    }
+    const r=await credentialService.status({principal,providerId:'freemodel'});
+    const item={providerId:r.providerId,configured:r.configured,revision:r.revision,state:r.state,verification:r.verification,updatedAt:r.updatedAt??null};
+    return {status:200,body:{items:[item],columns:cols(Object.keys(item))}};
+   }catch(e){const code=['permission_denied','invalid_provider','invalid_credential','dedicated_confirmation_required','revision_conflict','credential_configuration_unavailable'].includes(e?.message)?e.message:'credential_configuration_unavailable';return {status:code==='permission_denied'?403:code==='revision_conflict'?409:400,body:{error:code}}}
+  }
+  if(section==='promotions'){
+   if(!canAdmin(principal,'billing.write'))return {status:403,body:{error:'permission_denied'}};
+   if(!promotionService)return {status:503,body:{error:'promotion_configuration_unavailable'}};
+   try{
+    if(method==='POST'){
+     if(body?.action==='disable'&&exact(body,['action','promotionId'])){const result=await promotionService.disablePromotion({principal,promotionId:body.promotionId});return {status:200,body:{ok:true,promotionId:result.promotionId,active:result.active}}}
+     const required=['action','code','kind','discountType','discountValue','planId','startsAt','expiresAt','maxRedemptions'];
+     const allowed=[...required,'referrerTenantId','eligibleTenantId','eligiblePayerId','firstPurchaseOnly'];
+     if(body?.action!=='create'||!required.every(x=>Object.hasOwn(body,x))||Object.keys(body).some(x=>!allowed.includes(x)))return {status:400,body:{error:'invalid_promotion'}};
+     const result=await promotionService.createPromotion({...body,principal});return {status:200,body:{ok:true,promotionId:result.promotionId,active:result.active}};
+    }
+    const items=await promotionService.listPromotions({principal,limit:100});return {status:200,body:{items,columns:cols(['promotionId','kind','planId','discountType','discountValue','maxRedemptions','startsAt','expiresAt','active','firstPurchaseOnly'])}};
+   }catch{return {status:400,body:{error:'promotion_operation_failed'}}}
+  }
   if(section==='sources'){
    if(!canAdmin(principal,'content.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
    if(!sourceService)return {status:503,body:{error:'source_review_unavailable'}};
@@ -93,6 +122,31 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
    if(!canAdmin(principal,'dashboard.read'))return {status:403,body:{error:'permission_denied'}};
    const metrics=[];if(canAdmin(principal,'users.read')){const r=(await store.query('SELECT count(*)::int AS users,count(*) FILTER (WHERE NOT disabled)::int AS active FROM saas_users')).rows[0];metrics.push({key:'customers',value:r.users},{key:'active_customers',value:r.active})}
    if(canAdmin(principal,'billing.read')){const r=(await store.query("SELECT count(*) FILTER(WHERE starts_at<=now() AND ends_at>now() AND revoked_at IS NULL)::int AS active,count(*) FILTER(WHERE ends_at<=now())::int AS expired FROM billing_subscriptions")).rows[0];metrics.push({key:'active_subscriptions',value:r.active},{key:'expired_subscriptions',value:r.expired})}
+   if(canAdmin(principal,'billing.read')){
+    const r=(await store.query("SELECT COALESCE(sum(amount) FILTER(WHERE paid_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS today, COALESCE(sum(amount) FILTER(WHERE paid_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS month FROM billing_payments WHERE currency='XTR'")).rows[0];
+    metrics.push({key:'revenue_today_xtr',value:r.today,label:'Non-refunded Stars receipts today (UTC)'},{key:'revenue_month_xtr',value:r.month,label:'Non-refunded Stars receipts this month (UTC)'});
+   }
+   if(canAdmin(principal,'channels.read')||canAdmin(principal,'system.read')){
+    const tenantRows=(await store.query('SELECT id FROM saas_tenants ORDER BY id LIMIT 201')).rows;
+    // Do not display partial totals as global totals. Keep per-tenant RLS for reads.
+    if(tenantRows.length<=200){
+     const rows={channels:0n,verified_channels:0n,drafts:0n,published:0n,publishing_queued:0n,publication_failed:0n,publication_uncertain:0n,pending_jobs:0n,ai_charged_microusd:0n,ai_uncertain_microusd:0n};
+     const keys=[];
+     if(canAdmin(principal,'channels.read'))keys.push('channels','verified_channels','drafts','published','publishing_queued','publication_failed','publication_uncertain');
+     if(canAdmin(principal,'system.read'))keys.push('pending_jobs','ai_charged_microusd','ai_uncertain_microusd');
+     for(const t of tenantRows){
+      if(canAdmin(principal,'channels.read')){
+       const r=(await store.tenantQuery(t.id,"SELECT (SELECT count(*) FROM saas_channels WHERE tenant_id=$1)::text AS channels,(SELECT count(*) FROM saas_channels WHERE tenant_id=$1 AND verified)::text AS verified_channels,count(*) FILTER(WHERE state='draft')::text AS drafts,count(*) FILTER(WHERE state='sent')::text AS published,count(*) FILTER(WHERE state='queued')::text AS publishing_queued,count(*) FILTER(WHERE state='failed')::text AS publication_failed,count(*) FILTER(WHERE state='uncertain')::text AS publication_uncertain FROM saas_posts WHERE tenant_id=$1",[t.id])).rows[0];
+       for(const key of ['channels','verified_channels','drafts','published','publishing_queued','publication_failed','publication_uncertain'])rows[key]+=BigInt(r[key]);
+      }
+      if(canAdmin(principal,'system.read')){
+       const r=(await store.tenantQuery(t.id,"SELECT (SELECT count(*) FROM saas_jobs WHERE tenant_id=$1 AND state IN ('queued','sending'))::text AS pending_jobs,COALESCE(sum(charged_microusd) FILTER(WHERE state='charged'),0)::text AS ai_charged_microusd,COALESCE(sum(max_microusd) FILTER(WHERE state='uncertain'),0)::text AS ai_uncertain_microusd FROM saas_ai_reservations WHERE tenant_id=$1",[t.id])).rows[0];
+       for(const key of ['pending_jobs','ai_charged_microusd','ai_uncertain_microusd'])rows[key]+=BigInt(r[key]);
+      }
+     }
+     for(const key of keys)metrics.push({key,value:rows[key]<=BigInt(Number.MAX_SAFE_INTEGER)?Number(rows[key]):String(rows[key])});
+    }
+   }
    return {status:200,body:{metrics,items:[],columns:[]}}
   }
   if(spec[section]){const v=spec[section];if(!canAdmin(principal,v.perm))return {status:403,body:{error:'permission_denied'}};const r=await store.query(v.sql);return {status:200,body:{items:r.rows,columns:cols(v.cols)}}}

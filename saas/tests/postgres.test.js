@@ -11,6 +11,8 @@ import {createBotConfiguration,createBotConfigurationRepository} from '../bot/co
 import {createQueueRepository} from '../queue/postgres.js';
 import {createSourceService} from '../sources/service.js';
 import {createSourceRepository} from '../sources/postgres.js';
+import {createCommercialCredentialAdmin} from '../ai/commercial-credentials.js';
+import {createPromotionService,createPromotionRepository} from '../billing/promotions.js';
 import {createAdminApi} from '../core/admin-api.js';
 import {createStore} from '../core/store.js';
 import {tenantTransaction} from '../core/store.js';
@@ -23,7 +25,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');
   await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../ai/credential-migrations/0001-commercial-provider.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
   await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA '+schema+' TO '+role);
@@ -101,10 +103,19 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   assert.equal((await restricted.query('SELECT * FROM saas_source_permissions')).rowCount,0);
   // Admin-model metadata requires active authenticated principal and creates audit atomically.
   now+=31000;const logged=await auth.login({username,password:attempt.password,otp:generateTotp(raw,now),clientKey:'fixture'});assert.ok(logged.principal);
-  const api=createAdminApi(createStore(restricted),createBillingRepository(restricted));
+  const api=createAdminApi(createStore(restricted),createBillingRepository(restricted),null,null,null,createCommercialCredentialAdmin(restricted,{masterKey:key}),createPromotionService(createPromotionRepository(restricted)));
   const m={id:'fixture-model',providerId:'freemodel',roles:['writer','editor'],priority:3,inputMicrousdPerMillionTokens:100,outputMicrousdPerMillionTokens:120,timeoutMs:1000,enabled:false};
   assert.equal((await api({principal:logged.principal,section:'providers',method:'POST',body:m})).status,200);
   assert.equal((await api({principal:logged.principal,section:'providers',method:'GET'})).body.items[0].roles,'writer,editor');
+  const metrics=(await api({principal:logged.principal,section:'dashboard',method:'GET'})).body.metrics;
+  assert.equal(metrics.find(x=>x.key==='channels').value,3);assert.equal(metrics.find(x=>x.key==='published').value,1);
+  assert.equal(metrics.find(x=>x.key==='ai_charged_microusd').value,0);
+  assert.equal((await api({principal:logged.principal,section:'provider-credential',method:'GET'})).body.items[0].revision,0);
+  const cred=await api({principal:logged.principal,section:'provider-credential',method:'POST',body:{action:'configure',providerId:'freemodel',secret:'fixture-only-123',expectedRevision:0,confirmDedicated:true}});
+  assert.equal(cred.status,200);assert.ok(!JSON.stringify(cred).includes('fixture-only-123'));
+  assert.equal((await api({principal:logged.principal,section:'provider-credential',method:'POST',body:{action:'revoke',providerId:'freemodel',expectedRevision:1}})).status,200);
+  assert.equal((await api({principal:logged.principal,section:'promotions',method:'GET'})).status,200);
+
 
 
 

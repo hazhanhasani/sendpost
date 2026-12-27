@@ -19,10 +19,10 @@ async function boundedJSON(res,max){
  * No raw provider data, auth headers, secrets, or errors are logged.
  */
 export function createFreeModelTransport({resolveKey,fetcher=(...args)=>fetch(...args)}){
- return {async complete({tenantId,model,messages,maxOutputTokens,signal}){
+ return {async complete({tenantId,channelId,jobId,reservationId,inputTokenBound,model,messages,maxOutputTokens,signal}){
   if(model?.providerId!=='freemodel')return {status:'not_accepted'};
   let key;
-  try{key=await resolveKey({tenantId,providerId:model.providerId})}catch{return {status:'not_accepted'}}
+  try{const scope={tenantId,providerId:model.providerId};if(channelId!==undefined)Object.assign(scope,{channelId,jobId,reservationId,modelId:model.id,inputTokenBound,maxOutputTokens});key=await resolveKey(scope)}catch{return {status:'not_accepted'}}
   if(typeof key!=='string'||!key||key.length>4096||/[\r\n]/.test(key))return {status:'not_accepted'};
   try{
    const res=await fetcher(ENDPOINT,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},

@@ -1,4 +1,7 @@
 import {createCustomerBot} from '../bot/index.js';
+import {randomUUID} from 'node:crypto';
+import {normalizeLegacyProfile} from '../profiles/policy.js';
+import {normalizeOnboardingReference} from '../sources/references.js';
 import {tenantTransaction} from './store.js';
 const safeMethods=new Set(['getMe','getChat','getChatMember','sendMessage','editMessageText','answerCallbackQuery','sendInvoice','answerPreCheckoutQuery']);
 export function createTelegramAdapter(token,{fetcher=fetch}={}){
@@ -9,8 +12,13 @@ export function createTelegramAdapter(token,{fetcher=fetch}={}){
   const data=await r.json();if(!r.ok||data.ok!==true)throw Error('telegram_request_failed');return data.result
  }}
 }
-export function createStagingBot({store,pool,repo,billing,token,content}){
+export function createStagingBot({store,pool,repo,billing,token,content,profileService}){
+ const getScope=async(userId,channelId)=>{const u=await store.getCustomer(userId);return u?{tenantId:u.tenantId,actorId:u.id,...(channelId?{channelId}:{})}:null};
  const customerStore={...store,
+  async listProfiles(userId){const scope=await getScope(userId);return scope&&profileService?profileService.list(scope):[]},
+  async getProfile(userId,channelId){const scope=await getScope(userId,channelId);return scope&&profileService?profileService.get(scope):null},
+  async updateProfile({userId,channelId,expectedRevision,profile}){const scope=await getScope(userId,channelId);return scope&&profileService?profileService.update({...scope,expectedRevision,profile}):{ok:false,code:'profile_unavailable'}},
+
   async listPlans(userId){if(!await store.getCustomer(userId))return [];const plans=await repo.transaction(tx=>tx.listPlans());return plans.map(p=>({id:p.version_id,name:p.name,priceStars:p.amount,durationDays:p.duration_days}))},
   async activateChannel({userId,channelId,profile,planId}){
    const u=await store.getCustomer(userId);if(!u||!/^\-100\d{1,13}$/.test(channelId)||profile.mode!=='draft')return false;
@@ -18,10 +26,13 @@ export function createStagingBot({store,pool,repo,billing,token,content}){
     await c.query('SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[u.tenantId]);
     const sub=(await c.query('SELECT plan_version_id,limits FROM billing_subscriptions WHERE tenant_id=$1 AND starts_at<=now() AND ends_at>now() AND revoked_at IS NULL ORDER BY starts_at DESC LIMIT 1',[u.tenantId])).rows[0];
     if(!sub||sub.plan_version_id!==planId||!Number.isSafeInteger(sub.limits?.channels)||sub.limits.channels<1||!Array.isArray(profile.types)||!Array.isArray(sub.limits?.postTypes)||!profile.types.every(x=>sub.limits.postTypes.includes(x)))return false;
+    const projection={...profile};delete projection.minChars;delete projection.maxChars;
+    const canonical=normalizeLegacyProfile(projection,sub.limits);if(!canonical)return false;
+    let refs=[];try{refs=(Array.isArray(profile.sources)?profile.sources:[]).slice(0,5).map(x=>normalizeOnboardingReference(x.reference))}catch{return false}
     const existing=(await c.query('SELECT id FROM saas_channels WHERE tenant_id=$1 AND id=$2',[u.tenantId,channelId])).rowCount;
     const used=(await c.query('SELECT count(*)::int AS count FROM saas_channels WHERE tenant_id=$1',[u.tenantId])).rows[0].count;
     if(!existing&&used>=sub.limits.channels)return false;
-    try{const r=await c.query("INSERT INTO saas_channels(tenant_id,id,title,verified,paused,publication_mode,profile) VALUES($1,$2,$3,true,true,'draft',$4) ON CONFLICT(tenant_id,id) DO UPDATE SET title=EXCLUDED.title,verified=true,paused=true,publication_mode='draft',profile=EXCLUDED.profile RETURNING id",[u.tenantId,channelId,String(profile.channelTitle||channelId).slice(0,200),JSON.stringify(profile)]);return r.rowCount===1}catch(e){if(e.code==='23505')return false;throw e}
+    try{const r=await c.query("INSERT INTO saas_channels(tenant_id,id,title,verified,paused,publication_mode,profile) VALUES($1,$2,$3,true,true,'draft',$4) ON CONFLICT(tenant_id,id) DO UPDATE SET title=EXCLUDED.title,verified=true,profile=EXCLUDED.profile,profile_revision=saas_channels.profile_revision+1 RETURNING id",[u.tenantId,channelId,String(profile.channelTitle||channelId).slice(0,200),JSON.stringify(canonical)]);if(r.rowCount!==1)return false;for(const ref of refs)await c.query("INSERT INTO saas_sources(tenant_id,channel_id,id,kind,uri,permission,enabled) SELECT $1,$2,$3,$4,$5,'pending',false WHERE NOT EXISTS(SELECT 1 FROM saas_sources WHERE tenant_id=$1 AND channel_id=$2 AND kind=$4 AND uri=$5) AND (SELECT count(*) FROM saas_sources WHERE tenant_id=$1)<100",[u.tenantId,channelId,randomUUID(),ref.kind,ref.reference]);return true}catch(e){if(e.code==='23505')return false;throw e}
    })
   }
  };
