@@ -35,6 +35,7 @@ export function createAdminControlRepository(pool){return {async mutate(input){
    const row=await one(c,"SELECT u.id,u.disabled FROM saas_users u JOIN saas_members m ON m.user_id=u.id WHERE m.tenant_id=$1 AND u.id=$2 AND m.role IN ('customer','channel_manager') FOR UPDATE OF u FOR SHARE OF m",[input.tenantId,input.userId]);if(!row)return missing();
    if(row.disabled===input.disabled)return {ok:true,unchanged:true,disabled:row.disabled};
    await c.query('UPDATE saas_users SET disabled=$1 WHERE id=$2',[input.disabled,input.userId]);
+   if(input.disabled&&/^8[0-9]{15}$/.test(input.userId))await c.query('UPDATE saas_web_invites SET session_digest=NULL,session_until=NULL WHERE user_id=$1 AND tenant_id=$2',[input.userId,input.tenantId]);
    await c.query('INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,$3,$4)',[input.tenantId,input.principalId,input.disabled?'admin.user.disable':'admin.user.enable',input.userId]);
    return {ok:true,disabled:input.disabled};
   }

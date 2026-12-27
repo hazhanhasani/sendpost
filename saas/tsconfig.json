@@ -1,0 +1,14 @@
+{
+ "compilerOptions": {
+  "target": "ES2023",
+  "module": "NodeNext",
+  "allowJs": true,
+  "checkJs": true,
+  "noEmit": true,
+  "skipLibCheck": true
+ },
+ "include": [
+  "core/private-web.js", "admin/operations.js", "admin/auth.js", "core/store.js",
+  "billing/stars.js", "billing/service.js", "billing/postgres.js", "web/private-web.js"
+ ]
+}

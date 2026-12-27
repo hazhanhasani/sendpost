@@ -2,6 +2,8 @@ import {createServer} from 'node:http';
 import {Pool} from 'pg';
 import {createClient} from 'redis';
 import {createStore} from './core/store.js';
+import {createOperations} from './admin/operations.js';
+import {createPrivateWeb} from './core/private-web.js';
 import {createHandler} from './core/http.js';
 import {createBotLifecycle,createBotLifecycleRepository} from './bot/lifecycle.js';
 import {createNotificationService,createNotificationRepository} from './notifications/service.js';
@@ -67,7 +69,8 @@ const financeReporting=createFinanceReportingService(createFinanceReportingRepos
 const scheduleSubsystem=createScheduleSubsystem(pool,{planningEnabled:false});
 const sourceRefresh=createSourceRefreshSubsystem(pool,{networkEnabled:false});
 const sourceService=createSourceService(createSourceRepository(pool),{transport:{get:async()=>{throw Error('source_ingestion_disabled')}}});
-const handler=createHandler({refundService,store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo,botConfiguration,createPromptService(createPromptRepository(pool)),sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem),customerActions:createCustomerActions(pool,createQueueRepository(pool),sourceService,profileService,supportService),profileService,supportService,notificationService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,sessionKey,botToken:null,webhookSecret:null,origin:env.SAAS_PUBLIC_ORIGIN,billing});
+const privateWeb=adminAuth?createPrivateWeb(pool,Buffer.from(env.SAAS_MASTER_KEY,'hex')):null;
+const handler=createHandler({operations:createOperations(pool),privateWeb,refundService,store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo,botConfiguration,createPromptService(createPromptRepository(pool)),sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem),customerActions:createCustomerActions(pool,createQueueRepository(pool),sourceService,profileService,supportService),profileService,supportService,notificationService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,sessionKey,botToken:null,webhookSecret:null,origin:env.SAAS_PUBLIC_ORIGIN,billing});
 const server=createServer(handler);server.requestTimeout=30000;server.headersTimeout=10000;server.listen(Number(env.PORT||8080),'0.0.0.0',()=>console.log('SendPost Subscription staging API ready'));
 let stopping=false;async function shutdown(){if(stopping)return;stopping=true;server.close();await Promise.allSettled([pool.end(),redis.quit()])}
 process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);

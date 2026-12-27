@@ -5,6 +5,7 @@ export function createStore(pool){
  const query=(sql,params=[])=>pool.query(sql,params);
  const getCustomer=async userId=>{const r=await query('SELECT u.id,u.display_name AS "displayName",u.locale,m.role,m.tenant_id AS "tenantId",t.name AS "tenantName" FROM saas_users u JOIN saas_members m ON m.user_id=u.id JOIN saas_tenants t ON t.id=m.tenant_id WHERE u.id=$1 AND NOT u.disabled AND NOT t.disabled',[userId]);return r.rows[0]??null};
  async function upsertCustomer({userId,displayName='',locale='fa'}){
+  if(!/^[1-9][0-9]{0,15}$/.test(userId)||Number(userId)>4503599627370495)throw Error('invalid_telegram_user');
   await transaction(pool,async c=>{await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[userId]);await c.query("INSERT INTO saas_users(id,display_name,locale) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET locale=EXCLUDED.locale,display_name=CASE WHEN EXCLUDED.display_name<>'' THEN EXCLUDED.display_name ELSE saas_users.display_name END",[userId,displayName,locale]);const m=await c.query('SELECT 1 FROM saas_members WHERE user_id=$1',[userId]);if(!m.rowCount){const tid=randomUUID();await c.query('INSERT INTO saas_tenants(id,name) VALUES($1,$2)',[tid,'SendPost']);await c.query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES($1,$2,'customer')",[tid,userId])}});
   return getCustomer(userId)
  }

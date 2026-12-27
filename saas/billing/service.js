@@ -23,6 +23,13 @@ function checkoutVerified(order,q){return !!order.checkout_at&&!!q.bound_at&&tim
 /** No outbound API calls. Caller must authenticate tenant membership and verified Telegram webhook.
  * Discounted orders require separate explicit feature flag; already-paid verified receipts reconcile even if disabled. */
 export function createBillingService(repo,{enabled=false,discountedOrdersEnabled=false,clock=()=>new Date(),invoiceTtlMs=900000}={}) {
+  async function fullPrice(tx,p,tid,pid){
+    if(!p||!p.active||p.currency!=='XTR')fail('PLAN_UNAVAILABLE');
+    const n=amount(p.amount),days=numDays(p.duration_days);
+    if(typeof p.name!=='string'||!p.name.trim()||!p.limits||typeof p.limits!=='object'||Array.isArray(p.limits))fail('INVALID_PLAN');
+    const created=clock(),order={id:randomUUID(),tenant_id:tid,payer_id:pid,plan_id:id(p.id),plan_version_id:id(p.version_id),name:p.name,limits:structuredClone(p.limits),amount:n,currency:'XTR',duration_days:days,state:'pending',created_at:created,expires_at:new Date(created.getTime()+invoiceTtlMs)};
+    await tx.insertOrder(order);return invoiceFor(order);
+  }
   return {
     async createOrder({tenantId,payerId,planId,quoteId}) {
       if(!enabled)fail('BILLING_DISABLED');
@@ -42,26 +49,46 @@ export function createBillingService(repo,{enabled=false,discountedOrdersEnabled
         });
       }
       return repo.transaction(async tx=>{
-        const p=await tx.getPlan(plan);if(!p||!p.active||p.currency!=='XTR')fail('PLAN_UNAVAILABLE');
-        const n=amount(p.amount),days=numDays(p.duration_days);if(typeof p.name!=='string'||!p.name.trim())fail('INVALID_PLAN');if(!p.limits||typeof p.limits!=='object'||Array.isArray(p.limits))fail('INVALID_PLAN');
-        const created=clock();const order={id:randomUUID(),tenant_id:tid,payer_id:pid,plan_id:plan,plan_version_id:id(p.version_id),name:p.name,limits:structuredClone(p.limits),amount:n,currency:'XTR',duration_days:days,state:'pending',created_at:created,expires_at:new Date(created.getTime()+invoiceTtlMs)};
-        await tx.insertOrder(order);return invoiceFor(order);
+        await lockIdentity(tx,tid,pid);if(!await tx.getMember(tid,pid))fail('ACCESS_DENIED');
+        return fullPrice(tx,await tx.getPlan(plan),tid,pid);
+      });
+    },
+    async createTelegramInvoice({tenantId,payerId,planVersionId,channelId,requestId}){
+      if(!enabled)fail('BILLING_DISABLED');
+      const tid=id(tenantId),pid=payer(payerId),version=id(planVersionId);
+      if(typeof requestId!=='string'||!/^(0|[1-9][0-9]{0,15})$/.test(requestId)||!Number.isSafeInteger(Number(requestId))
+        ||typeof channelId!=='string'||!/^-100[0-9]{1,13}$/.test(channelId)||!Number.isSafeInteger(Number(channelId)))fail('INVALID_ID');
+      return repo.transaction(async tx=>{
+        await lockIdentity(tx,tid,pid);
+        if(!await tx.getMember(tid,pid))fail('ACCESS_DENIED');
+        const prior=await tx.lookupIntent(tid,pid,requestId);
+        if(prior){
+          if(prior.plan_version_id!==version||prior.channel_id!==channelId)fail('REQUEST_CONFLICT');
+          if(prior.state!=='pending'||time(prior.expires_at)<=time(clock()))fail('ORDER_UNAVAILABLE');
+          return invoiceFor(prior);
+        }
+        const plan=await tx.currentVersion(version);
+        if(!plan||plan.version_id!==version)fail('PLAN_UNAVAILABLE');
+        const invoice=await fullPrice(tx,plan,tid,pid);
+        await tx.saveIntent(tid,pid,requestId,channelId,invoice.orderId);
+        return invoice;
       });
     },
     async preCheckout(q) {
       if(!enabled)return {ok:false,error:'BILLING_DISABLED'};
       try{return await repo.transaction(async tx=>{
         const order=await lockExistingOrder(tx,payload(q?.invoice_payload));checked(order,q,q?.from?.id);const checkout=id(q.id),quote=await linkedQuote(tx,order),now=clock();
+        if(!await tx.getMember(order.tenant_id,order.payer_id))fail('ACCESS_DENIED');
         if(quote&&!discountedOrdersEnabled)fail('DISCOUNTED_ORDERS_DISABLED');
         if(order.state==='checkout'&&order.checkout_id===checkout){if(quote&&(quote.state!=='bound'||!checkoutVerified(order,quote)))fail('PROMOTION_STATE_MISMATCH');return {ok:true};}
         if(order.state!=='pending'||time(order.expires_at)<=time(now))fail('ORDER_UNAVAILABLE');
         if(await tx.hasFirstPurchaseCheckout(order.tenant_id,order.payer_id,order.id))fail('FIRST_PURCHASE_CHECKOUT_OPEN');
-        if(quote){if(quote.state!=='bound'||time(quote.expires_at)<=time(now)||!await tx.getMember(order.tenant_id,order.payer_id))fail('QUOTE_UNAVAILABLE');if(quote.first_purchase_only&&(await tx.hasPaid(order.tenant_id,order.payer_id)||await tx.hasOtherCheckout(order.tenant_id,order.payer_id,order.id)))fail('PROMOTION_INELIGIBLE');}
+        if(quote){if(quote.state!=='bound'||time(quote.expires_at)<=time(now))fail('QUOTE_UNAVAILABLE');if(quote.first_purchase_only&&(await tx.hasPaid(order.tenant_id,order.payer_id)||await tx.hasOtherCheckout(order.tenant_id,order.payer_id,order.id)))fail('PROMOTION_INELIGIBLE');}
         const claimed=await tx.claimCheckout(order.id,checkout,now);if(!claimed)fail('ORDER_UNAVAILABLE');return {ok:true};
       });}catch(e){if(e instanceof BillingError)return {ok:false,error:e.code};throw e;}
     },
     async successfulPayment(message) {
-      const r=message?.successful_payment;if(!r||r.is_recurring||r.is_first_recurring)fail('INVALID_PAYMENT');const charge=id(r.telegram_payment_charge_id);
+      const r=message?.successful_payment;if(!r||r.is_recurring||r.is_first_recurring||r.subscription_expiration_date!=null)fail('INVALID_PAYMENT');const charge=id(r.telegram_payment_charge_id);
       return repo.transaction(async tx=>{
         const order=await lockExistingOrder(tx,payload(r.invoice_payload));checked(order,r,message?.from?.id);const quote=await linkedQuote(tx,order);
         const previous=await tx.getPayment(charge);

@@ -6,6 +6,7 @@ import { createBillingService, BillingError } from '../billing/service.js';
 function fixture(opts={}) {
   const state={plans:[{id:'p1', version_id:'v1', name:'Basic', active:true, amount:100, currency:'XTR', duration_days:30, limits:{channels:1,posts:3}}],orders:[], payments:[], subscriptions:[]};
   const repo={transaction:async fn=>fn({
+    getMember:async(t,p)=>t==='tenant-A'&&p==='1000'&&!state.disabled,
     getPlan:async id=>state.plans.find(x=>x.id===id&&x.active),
     insertOrder:async row=>{state.orders.push(row);return row;},
     findOrder:async id=>state.orders.find(x=>x.id===id),
@@ -41,3 +42,15 @@ test('no successful receipt before precheckout, no mismatched receipt',async()=>
 test('same tenant renewal queues behind paid term and plan snapshot unchanged',async()=>{const {service,state,setTime}=fixture();const first=await create(service);await service.preCheckout(query(first));await service.successfulPayment(message(first));state.plans[0].limits={channels:5};const second=await create(service);await service.preCheckout(query(second,{id:'checkout2'}));await service.successfulPayment(message(second,'charge2'));assert.equal(state.subscriptions[1].starts_at.toISOString(),'2026-01-31T00:00:00.000Z');assert.deepEqual((await service.entitlement('tenant-A')).limits,{channels:1,posts:3});setTime('2026-01-31T00:00:00Z');assert.deepEqual((await service.entitlement('tenant-A')).limits,{channels:5});setTime('2026-03-02T00:00:00Z');assert.equal(await service.entitlement('tenant-A'),null);});
 test('checked out receipt activates despite elapsed invoice TTL, earlier paid terms preserved',async()=>{const {service,setTime}=fixture();const o=await create(service);await service.preCheckout(query(o));setTime('2026-01-02T00:00:00Z');assert.equal((await service.successfulPayment(message(o))).duplicate,false);});
 
+
+test('regular checkout refuses a different tenant, and membership is rechecked before capture',async()=>{
+ const {service,state}=fixture();
+ await assert.rejects(service.createOrder({...orderArgs,tenantId:'tenant-B'}),{code:'ACCESS_DENIED'});
+ const o=await create(service);state.disabled=true;
+ assert.equal((await service.preCheckout(query(o))).ok,false);
+ assert.equal(state.orders[0].state,'pending');
+ state.disabled=false;assert.equal((await service.preCheckout(query(o))).ok,true);
+ state.disabled=true;assert.equal((await service.preCheckout(query(o))).ok,false);
+ // Money already received must still be reconciled, even after an account is blocked.
+ assert.equal((await service.successfulPayment(message(o))).duplicate,false);
+});

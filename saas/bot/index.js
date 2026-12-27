@@ -60,7 +60,7 @@ function screen(s,notice=''){
  if(backStages[s.stage])a.push([b('back')]);
  return {text:[textOf(s,title),extra,notice].filter(Boolean).join('\n\n').slice(0,3900),reply_markup:{inline_keyboard:a}};
 }
-function validUser(from){return from?.is_bot===false&&Number.isSafeInteger(from.id)&&from.id>0}
+function validUser(from){return from?.is_bot===false&&Number.isSafeInteger(from.id)&&from.id>0&&from.id<=4503599627370495}
 function privateMessage(message,from){return validUser(from)&&message?.chat?.type==='private'&&message.chat.id===from.id}
 function channelReference(message){
  const forwarded=message?.forward_origin;

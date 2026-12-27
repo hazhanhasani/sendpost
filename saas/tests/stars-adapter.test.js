@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {PGlite} from '@electric-sql/pglite';
+import {readFile} from 'node:fs/promises';
+import {createStore} from '../core/store.js';
+import {createBillingService} from '../billing/service.js';
+import {createBillingRepository} from '../billing/postgres.js';
+import {createStarsAdapter} from '../billing/stars.js';
+
+test('customer wizard prices a fixed plan version once, rejects stale selectors and disabled payers',async t=>{
+ const db=new PGlite();t.after(()=>db.close());
+ for(const dir of ['migrations/0001-core','admin/migrations/0001-admin','billing/001_billing','billing/promo-migrations/0001-promotions','billing/promo-migrations/0002-discounted-orders','billing/receipt-migrations/0002-invoice-intents'])
+  await db.exec(await readFile(new URL('../'+dir+'.sql',import.meta.url),'utf8'));
+ const query=async(sql,p=[])=>{const r=await db.query(sql,p);return {...r,rowCount:r.affectedRows||r.rows.length}};
+ const pool={query,connect:async()=>({query,release(){}})},store=createStore(pool);
+ const u=await store.upsertCustomer({userId:'101'});
+ const repo=createBillingRepository(pool);
+ const plan={name:'Trial fixture',planId:'custom',amount:3,active:true,durationDays:7,limits:{channels:1,posts:3}};
+ const v=await repo.transaction(tx=>tx.publishPlanVersion(plan));
+ const request={planId:v.current_version_id,userId:u.id,channelId:'-100111',requestId:'54321'};
+ const billing=createBillingService(repo,{enabled:true}),receiptRecovery={acceptSuccessful:async()=>({status:'review'})};
+ assert.equal(await createStarsAdapter({store,billing}).startCheckout(request),null);
+ assert.throws(()=>createStarsAdapter({store,billing,enabled:true}),/checkout_not_ready/);
+ const stars=createStarsAdapter({store,billing,receiptRecovery,enabled:true});
+ assert.equal(await stars.startCheckout({...request,userId:'102'}),null);
+ const invoice=await stars.startCheckout(request);
+ assert.equal(invoice.currency,'XTR');assert.equal(invoice.prices[0].amount,3);
+ await repo.transaction(tx=>tx.publishPlanVersion({...plan,amount:6}));
+ assert.deepEqual(await stars.startCheckout(request),invoice);
+ await assert.rejects(stars.startCheckout({...request,requestId:'54322'}),{code:'PLAN_UNAVAILABLE'});
+ await assert.rejects(stars.startCheckout({...request,channelId:'-100222'}),{code:'REQUEST_CONFLICT'});
+ assert.equal((await query('SELECT * FROM billing_orders')).rows.length,1);
+ const check={id:'checkout',from:{id:101},currency:'XTR',invoice_payload:invoice.payload,total_amount:3};
+ assert.equal(await stars.preCheckout({...check,total_amount:6}),false);
+ await query("UPDATE saas_users SET disabled=true WHERE id='101'");
+ assert.equal(await stars.preCheckout(check),false);
+ await query("UPDATE saas_users SET disabled=false WHERE id='101'");
+ assert.equal(await stars.preCheckout(check),true);
+ assert.equal(await stars.preCheckout(check),true);
+ assert.equal(await stars.isEntitled(request),false);
+ const event={from:check.from,successful_payment:{...check,telegram_payment_charge_id:'fixture'}};
+ assert.equal((await billing.successfulPayment(event)).duplicate,false);
+ assert.equal((await billing.successfulPayment(event)).duplicate,true);
+ assert.equal(await stars.isEntitled(request),true);
+ assert.equal((await query('SELECT * FROM billing_subscriptions')).rows.length,1);
+ assert.equal((await query('SELECT * FROM saas_jobs')).rows.length,0);
+});

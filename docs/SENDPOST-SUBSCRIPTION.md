@@ -69,3 +69,7 @@ Owner-only secure independent Telegram bot credential registration validates get
 - Calendar configuration and preview calculate quota-day slots with verified channel timezone/quiet hours, deterministic jitter, DST-safe wall minutes and immutable tenant quota timezone. No publication jobs or quota reservations are created; process and DB planning gates disabled.
 - Customer delivery analytics uses confirmed settled queue attempts and post kinds, hour bins and actual latency; engagement/views/reactions are explicitly unavailable, not inferred. Finance reports/CSV show actual confirmed XTR receipts/refunds, distinct metered/uncertain/reserved microUSD, immutable plan versions and role/tenant scopes.
 - Media quarantine requires a valid bounded malware scanner and decoder attestation before storage, rejects unavailable/timeout/malformed verdicts and validates exact bytes and entitlement. Actual scanner/decoder and dedicated private volume are not provisioned; production media remains disabled. No external content or costs.
+
+## Web access and operations
+
+See [alpha.14](SAAS-ALPHA14.md) for private web tenant isolation, independent customer credentials, early channel preparation, Stars invoice idempotency, plan templates, operational controls and the verified local PostgreSQL backup service.
