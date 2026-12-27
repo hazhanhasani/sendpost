@@ -117,7 +117,9 @@ class LocalEngine(unittest.IsolatedAsyncioTestCase):
  async def test_vps_mode_never_falls_back_to_cloud(self):
   with tempfile.TemporaryDirectory() as tmp,patch('panel.D',Path(tmp)):
    d=Path(tmp);(d/'engine').mkdir()
-   self.assertEqual(panel.backend_mode(),'cloud')
+   self.assertEqual(panel.backend_mode(),'vps')
+   (d/'backend.mode').write_text('cloud')
+   self.assertEqual(panel.backend_mode(),'draining')
    (d/'backend.mode').write_text('draining')
    self.assertEqual(panel.backend_mode(),'draining')
    (d/'backend.mode').write_text('vps')

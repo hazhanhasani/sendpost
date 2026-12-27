@@ -4,13 +4,12 @@ import sqlite3, tempfile
 
 ACTIONS={"pause","resume","auto_on","auto_off","image_on","image_off"}
 D=Path(os.environ.get("DATA_DIR","/data"))
-WORKER="https://sendpost.hazhanhasani4268.workers.dev/panel-api"
 COOKIE="__Host-sendpost"
 def backend_mode():
  # A missing Unix socket in VPS mode must never trigger a write to the old Worker.
  try:mode=(D/"backend.mode").read_text().strip()
- except FileNotFoundError:return "cloud"
- return mode if mode in {"cloud","vps"} else "draining"
+ except FileNotFoundError:return "vps"
+ return "vps" if mode=="vps" else "draining"
 def parse_link(link):
  m=re.fullmatch(r"https://t\.me/([A-Za-z][A-Za-z0-9_]{4,31})/([1-9][0-9]{0,9})",link.strip())
  if not m: raise ValueError("invalid link")
@@ -381,8 +380,7 @@ def build():
  def engine():
   mode=backend_mode()
   if mode=="draining":raise web.HTTPServiceUnavailable(text="انتقال در حال انجام است.")
-  if mode=="vps":return "http://localhost/panel-api",UnixConnector(path=str(D/"engine"/"engine.sock"))
-  return WORKER,None
+  return "http://localhost/panel-api",UnixConnector(path=str(D/"engine"/"engine.sock"))
  async def worker(path,action=None,payload=None):
   try:
    base,connector=engine()
@@ -421,7 +419,7 @@ def build():
     (D/filename).unlink(missing_ok=True)
  async def editor_identity():
   try:return await worker("/editor")
-  except web.HTTPBadGateway:return await worker("/status") # during rolling Worker upgrade
+  except web.HTTPBadGateway:return await worker("/status") # during a rolling service upgrade
  async def identity(client):
   w=await editor_identity()
   expected=str(w.get("editor_id") or "")

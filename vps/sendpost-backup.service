@@ -1,0 +1,21 @@
+[Unit]
+Description=Verify SendPost local SQLite backup
+After=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /opt/sendpost-vps/backup.py
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/sendpost-vps/daily
+ReadOnlyPaths=/opt/sendpost-vps/live/data
+InaccessiblePaths=/opt/sendpost-vps/live/config /opt/sendpost/data
+ProtectKernelTunables=true
+ProtectControlGroups=true
+TimeoutStartSec=90
+MemoryMax=128M

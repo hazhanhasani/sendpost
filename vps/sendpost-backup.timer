@@ -1,0 +1,11 @@
+[Unit]
+Description=SendPost daily database snapshot
+
+[Timer]
+OnCalendar=*-*-* 01:00:00 UTC
+Persistent=true
+RandomizedDelaySec=180
+Unit=sendpost-backup.service
+
+[Install]
+WantedBy=timers.target

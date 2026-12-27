@@ -329,7 +329,7 @@ function learningView(s){
 }
 function replicaView(s){
  const r=s.replica||{},box=empty('replicaStatus');
- $('primaryStorage').textContent=r.primary==='vps'?'پایگاه اصلی و نسخهٔ پشتیبان SQLite در دو مسیر مجزا روی سرور نگه‌داری می‌شوند.':'پایگاه اصلی روی D1 است. نسخهٔ پشتیبان روی سرور فقط خواندنی است.';
+ $('primaryStorage').textContent=r.primary==='vps'?'پایگاه اصلی و نسخهٔ پشتیبان SQLite در دو مسیر مجزا روی سرور نگه‌داری می‌شوند.':'سرویس انتشار در حال بررسی است.';
  const state={waiting:'در انتظار',checking:'در حال همگام‌سازی',ready:'نسخهٔ معتبر',unavailable:'ارتباط ناموفق، آخرین نسخهٔ معتبر حفظ شد'};
  line(box,'وضعیت',state[r.status]||'نامشخص');line(box,'جدول‌ها',fmt(r.tables));line(box,'رکوردها',fmt(r.rows));
  line(box,'آخرین نسخهٔ معتبر',r.snapshot_at?shortDate.format(r.snapshot_at):'هنوز ثبت نشده');
