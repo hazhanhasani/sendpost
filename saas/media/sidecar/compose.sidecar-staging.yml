@@ -1,0 +1,33 @@
+# Standalone opt-in staging overlay, not included in base deployment.
+# Operator must set immutable reviewed image and external volume names/permissions.
+services:
+  media-scanner:
+    profiles: [media-scanner-staging]
+    image: ${SENDPOST_MEDIA_SIDECAR_IMAGE:?immutable image digest required}
+    user: "65534:57051"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    cpus: 1.0
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    environment:
+      SENDPOST_MEDIA_SIDECAR_STAGING: "1"
+      SENDPOST_MEDIA_POLICY_JSON: ${SENDPOST_MEDIA_POLICY_JSON:?explicit validation policy required}
+      SENDPOST_MEDIA_SOCKET_BUDGET_JSON: ${SENDPOST_MEDIA_SOCKET_BUDGET_JSON:?explicit socket budget required}
+    volumes:
+      - media_socket:/run/sendpost-media
+      - media_secret:/run/secrets:ro
+    restart: "no" # explicit staging operator control, no looping on missing secret
+    stop_grace_period: 35s
+volumes:
+  media_socket:
+    external: true
+    name: ${SENDPOST_MEDIA_SOCKET_VOLUME:?socket-only external volume required}
+  media_secret:
+    external: true
+    name: ${SENDPOST_MEDIA_SECRET_VOLUME:?secret-only external volume required}

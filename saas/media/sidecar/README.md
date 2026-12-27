@@ -1,0 +1,33 @@
+# Staged local scanner sidecar (not deployed)
+
+Executable staged runtime, not an activation flag. API remains disconnected by default and customer admission/publication/billing remain disabled. No actual user files, protected music retrieval, VPS changes, new spend, external scan API or automatic updater. Separate one-shot disposable CI branch only; do not merge its heavy workflow into default branch.
+
+## Service boundary and provisioning
+
+Dockerfile takes an immutable trusted official Node22 Debian bookworm-slim digest as BASE, installs pinned distro ClamAV 1.4.6 and FFmpeg 5.1.9, uses setup-only official signed freshclam main/daily, retains no runtime network/updater. Rebuild reviewed image when signature definitions change; no fake or partial databases. Build from context of explicitly copied local-validation.js, quarantine.js, protocol.js, engine.js, main.js and Dockerfile (certify.mjs only for fixture target). Never put secrets into image/build context. Stock definitions and app image read-only at runtime, version manifest verifies exact binary versions and fresh signature age at startup and every scan. Prior disposable experiment measured small-stock sequential peak 974.64MiB, scan ~7s, cap 1.5GiB/1CPU; do not infer large-file/load or legacy service coexistence.
+ 
+Standalone compose.sidecar-staging.yml is opt-in profile `media-scanner-staging`, no base Compose edits, no auto deployment or live flags. Operator must verify immutable image digest and external volumes. Runtime refuses startup unless UID 65534:GID 57051, no effective caps/no-new-privileges, no external interface, readonly root, cgroup-v2 memory.max 1610612736/no swap/1CPU/pid64, no Docker socket or media volume path. Host must also verify no unexpected bind mounts, no privilege, proper tmpfs 64MiB/noexec/nosuid/nodev and resource reserves. Sidecar has no media storage/DB/Redis credentials. Only explicitly provision:
+- Dedicated socket-only external named volume mounted `/run/sendpost-media`, root directory owner 65534:57051 mode 0750; scanner creates `scanner.sock` mode 0660. API trusted worker gets supplemental GID 57051 and socket dir read-only (socket connect still allowed by Unix permissions); no API write permission to replace socket. If stale socket, startup refuses; operator quiesces both and cleans only verified stale socket.
+- Secret-only external named volume mounted read-only `/run/secrets` containing raw independent 32 random byte file `sendpost_media_hmac`, owner root:57051 mode 0440, no symlinks. Share same narrowly scoped read-only secret with trusted API. No bot/API/provider/database secrets or media files in these volumes. Verify actual UID/GID/mode/ownership rather than assuming Compose secrets emulate them. Never put key in GitHub or user chat.
+- Explicit policy JSON same shape as media/quarantine policy with maxConcurrent=1; explicit socket budget JSON {maxFileBytes,requestTimeoutMs,handshakeTimeoutMs}, size equals policy.maxFileBytes, request deadline <= quarantine total and handshake short. Recommend staging 1MiB and 25s per op/30s total with 2s handshake while collecting real larger fixture evidence; commercial limits require separate plan and tenant caps.
+
+## API contract
+
+```js
+import {createMediaSidecarAdapters} from './media/sidecar/protocol.js';
+import {createMediaQuarantine} from './media/quarantine.js';
+const {scanner,decoder}=createMediaSidecarAdapters({
+ socketPath:'/run/sendpost-media/scanner.sock',
+ key: trustedSecretBuffer,scannerVersion:'1.4.6',decoderVersion:'5.1.9-0-deb12u1',
+ budget:{maxFileBytes,requestTimeoutMs,handshakeTimeoutMs}
+});
+const quarantine=createMediaQuarantine({scanner,decoder,policy});
+```
+
+Actual sidecar requests carry one bounded byte payload; scanner and decoder each receive same authorized bytes in separate sequential authenticated connections. Defend socket path via permissions and canonical directory, per-connection random authenticated 32-byte challenge, domain-separated HMAC challenge/request/response bound to protocol version, op, MIME/kind, exact declared length, SHA-256 and typed result, constant-time comparison. No timestamp/replay storage dependency: new random challenge even after restart; request cannot replay to new connection and only one request/response allowed per connection. Header limit 2 KiB, response 8 KiB, request bounded by trusted server maxFileBytes, HMAC verified before retaining body, digest rechecked before and after handler, no trailing bytes. One active connection including handshake; busy or unauthorized rejected (no wait queue). Deadline abort closes socket and kills child process group; active slot retained until handler settles. No secret/client paths/errors/request content logged. Client verifies challenge before sending bytes, response MAC and exact pinned engine identities/versions/digest; unreachable, malformed, busy, timeout or mismatch rejects. Production gate remains fail-closed and productionCertified=false.
+
+Scanner uses fixed clamscan args, complete official stock DB, pinned version and fresh daily date, exact clean/infected verdict, before/after version match. Decoder uses strict full PNG/WAV/UTF8 structure and actual full FFmpeg decode; unsupported MIME rejected. Child processes use fixed binaries and args only, generated private tmpfs input path, no shell, detached process group/abort SIGKILL, bounded output and per-operation/aggregate deadline. Cgroup limits cover all child processes. Node pure parsing bounded, no public input route yet. No runtime network, no remote URLs, no arbitrary commands. Stock DB update via operator separately building signed official freshclam image, quiescing worker, deploy new immutable digest after health/fixture verification; expired defs stop scanning. No auto retry or partial DB workaround.
+
+## Still required before live admission
+
+This staged service does not modify existing customer routes/worker scheduling. Existing media library checks entitlement then holds a transaction/volume lock while gate runs; before real API admission split short reservation/commit transactions and add bounded tenant/global queue (one job active), customer auth/provenance/CSRF/rate-limit, cap/backpressure, fresh entitlement/permissions after scan, private media storage provision and backup/restore. Real server needs dedicated socket + secret volumes as described, exact pinned image, live isolated cgroup/namespace/definition update and coexistence drills. Docker fixture uses ephemeral random test key and private tmpfs Unix socket (not actual production secret/socket volumes), so successful fixture alone is not certification of actual VPS or Compose integration. No production flags changed. 

@@ -1,0 +1,57 @@
+name: Disposable scanner sidecar certification (one-shot)
+on:
+  push:
+    branches: [feature/media-sidecar-runtime]
+permissions:
+  contents: read
+jobs:
+  certify:
+    if: github.repository == 'hazhanhasani/sendpost' && github.ref == 'refs/heads/feature/media-sidecar-runtime'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pinned official Node22 Debian image and stock ClamAV/FFmpeg setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cp saas/media/local-validation.js saas/media/quarantine.js "$work/"
+          cp saas/media/sidecar/{protocol.js,engine.js,main.js,certify.mjs,Dockerfile} "$work/"
+          echo "SIDECAR_CERT_CONTEXT=$work" >> "$GITHUB_ENV"
+          docker pull node:22-bookworm-slim
+          base="$(docker image inspect node:22-bookworm-slim --format '{{index .RepoDigests 0}}')"
+          [[ "$base" =~ ^node@sha256:[a-f0-9]{64}$ ]]
+          echo "Official pinned Node22 distro base: $base"
+          docker build --progress plain --build-arg "BASE=$base" --target fixture -t sendpost-sidecar-cert:one-shot "$work"
+      - name: Real isolated Unix socket scanner and decoder synthetic fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cid="$(docker create --network none --read-only --user 65534:57051 --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 1536m --memory-swap 1536m --cpus 1 --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 sendpost-sidecar-cert:one-shot)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker inspect "$cid" | python3 -c '
+          import json,sys
+          x=json.load(sys.stdin)[0]; h=x["HostConfig"]
+          assert h["NetworkMode"]=="none" and h["ReadonlyRootfs"] is True and h["Privileged"] is False
+          assert "ALL" in h["CapDrop"] and any(v.startswith("no-new-privileges") for v in h["SecurityOpt"])
+          assert h["PidsLimit"]==64 and h["Memory"]==1610612736 and h["MemorySwap"]==1610612736 and h["NanoCpus"]==1000000000
+          assert x["Config"]["User"]=="65534:57051" and not h["Binds"] and not h.get("Devices")
+          assert set(h["Tmpfs"])=={"/tmp"} and "noexec" in h["Tmpfs"]["/tmp"]
+          assert not any(m["Type"] in ("bind","volume") for m in x["Mounts"])
+          print("Docker isolation verified (network none, read-only, nonroot, no privileges/caps, no host mounts, bounded CPU/memory/PIDs/temp)")
+          '
+          set +e
+          timeout 240s docker start -a "$cid"
+          rc=$?
+          set -e
+          docker inspect --format 'DOCKER_FINAL exit={{.State.ExitCode}} oomKilled={{.State.OOMKilled}} running={{.State.Running}}' "$cid"
+          [[ "$rc" == 0 && "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" == 0 ]]
+      - name: Cleanup disposable local image and context
+        if: always()
+        shell: bash
+        run: |
+          docker image rm sendpost-sidecar-cert:one-shot 2>/dev/null || true
+          if [[ -n "${SIDECAR_CERT_CONTEXT:-}" && "$SIDECAR_CERT_CONTEXT" == /tmp/tmp.* ]]; then rm -rf -- "$SIDECAR_CERT_CONTEXT"; fi
