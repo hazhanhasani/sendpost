@@ -72,12 +72,12 @@ test('authenticated customer mutation requires CSRF and rejects external routes 
  const {submitMutation}=await import('../web/dashboard.js');
  let calls=0;
  const creds={user:{role:'customer'},csrfToken:'test-token'};
- const fetcher=async(url,opts)=>{calls++;assert.equal(url,'/subscription/api/support');assert.equal(opts.headers['X-CSRF-Token'],'test-token');assert.deepEqual(JSON.parse(opts.body),{subject:'Help'});return new Response('{"ok":true}',{status:200})};
- await submitMutation('support',{subject:' Help '},creds,fetcher);
- await assert.rejects(submitMutation('support',{subject:'Help',tenantId:'wrong'},creds,fetcher));
- await assert.rejects(submitMutation('support',{subject:'Help'},{user:{role:'admin'},csrfToken:'x'},fetcher));
- await assert.rejects(submitMutation('support',{subject:'Help'},{user:{role:'customer'}},fetcher));
- await assert.rejects(submitMutation('other',{subject:'Help'},creds,fetcher));
+ const fetcher=async(url,opts)=>{calls++;assert.equal(url,'/subscription/api/support');assert.equal(opts.headers['X-CSRF-Token'],'test-token');assert.deepEqual(JSON.parse(opts.body),{subject:'Help',text:'Question'});return new Response('{"ok":true}',{status:200})};
+ await submitMutation('support',{subject:' Help ',text:'Question'},creds,fetcher);
+ await assert.rejects(submitMutation('support',{subject:'Help',text:'Question',tenantId:'wrong'},creds,fetcher));
+ await assert.rejects(submitMutation('support',{subject:'Help',text:'Question'},{user:{role:'admin'},csrfToken:'x'},fetcher));
+ await assert.rejects(submitMutation('support',{subject:'Help',text:'Question'},{user:{role:'customer'}},fetcher));
+ await assert.rejects(submitMutation('other',{subject:'Help',text:'Question'},creds,fetcher));
  assert.equal(calls,1);
 });
 test('channel settings reject automatic publishing and invalid time zone, sources stay pending',async()=>{
@@ -95,7 +95,7 @@ test('channel settings reject automatic publishing and invalid time zone, source
 test('mutation only reports confirmed server success and no automatic retry',async()=>{
  const {submitMutation}=await import('../web/dashboard.js');let calls=0;
  const creds={user:{role:'customer'},csrfToken:'test-token'};
- await assert.rejects(submitMutation('support',{subject:'Help'},creds,async()=>{calls++;return new Response('{"ok":false}',{status:200})}));
+ await assert.rejects(submitMutation('support',{subject:'Help',text:'Question'},creds,async()=>{calls++;return new Response('{"ok":false}',{status:200})}));
  assert.equal(calls,1);
 });
 test('source validation follows server constraints, rejects nonpublic literals & oversized uri',async()=>{
@@ -103,7 +103,7 @@ test('source validation follows server constraints, rejects nonpublic literals &
  const source={channelId:'-100123',kind:'website',uri:'https://example.org/',permission:'pending'};
  for(const uri of ['https://localhost','https://127.0.0.1/','https://host.local/','https://example.org:8080/','https://example.org/'+'x'.repeat(500)])assert.throws(()=>mutationPayload('sources',{...source,uri}));
  assert.throws(()=>mutationPayload('support',{subject:'bad\u0000control'}));
- assert.equal(mutationPayload('support',{subject:'x'.repeat(500)}).subject.length,500);
+ assert.equal(mutationPayload('support',{subject:'x'.repeat(160),text:'Question'}).subject.length,160);
 });
 test('admin login sends only credentials to fixed endpoint; server must confirm',async()=>{
  const {adminLogin}=await import('../web/dashboard.js');

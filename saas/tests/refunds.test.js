@@ -11,6 +11,9 @@ function fixture(opts={}){
  const subscriptions=payments.map(p=>({order_id:p.order_id,tenant_id:p.tenant_id,revoked_at:null})),refunds=[],audit=[];let queue=Promise.resolve();const actor={...admin};
  const repo={transaction(fn){const run=queue.then(()=>fn({
   getAdmin:async id=>id===actor.id?actor:null,
+  findPayment:async charge=>payments.find(p=>p.charge_id===charge),
+  lockPayer:async()=>{},
+  lockPromoQuote:async()=>null,
   lockPayment:async charge=>payments.find(p=>p.charge_id===charge),
   getRefund:async charge=>refunds.find(r=>r.charge_id===charge),
   insertRefund:async r=>{refunds.push({...r});return r;},
@@ -31,3 +34,4 @@ test('wrong secret/currency/amount/order/charge never revoke payment',async()=>{
 test('verified provider receipt confirms pending request once; only exact entitlement revoked',async()=>{const {service,refunds,payments,subscriptions,audit}=fixture();const pending=await service.requestRefund(request());const first=await service.confirmTelegramRefund(receipt());const repeat=await service.confirmTelegramRefund(receipt());assert.equal(first.duplicate,false);assert.equal(repeat.duplicate,true);assert.equal(refunds.length,1);assert.equal(refunds[0].id,pending.id);assert.equal(refunds[0].state,'confirmed');assert.equal(payments[0].refunded_at,now);assert.equal(subscriptions[0].revoked_at,now);assert.equal(subscriptions[1].revoked_at,null);assert.equal(payments[1].refunded_at,null);assert.equal(audit.length,2);});
 test('unsolicited authenticated Telegram refund reconciles even with processing disabled',async()=>{const {service,refunds,subscriptions}=fixture({enabled:false});assert.equal((await service.confirmTelegramRefund(receipt())).duplicate,false);assert.equal(refunds[0].state,'confirmed');assert.equal(refunds[0].requested_by,null);assert.equal(subscriptions[0].revoked_at,now);});
 test('concurrent pending and verified receipt yields one record; no duplicate revocation',async()=>{const {service,refunds,audit}=fixture();await Promise.all([service.requestRefund(request()),service.confirmTelegramRefund(receipt())]);assert.equal(refunds.length,1);assert.equal(refunds[0].state,'confirmed');assert.equal(audit.length,2);});
+

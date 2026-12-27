@@ -13,7 +13,7 @@ function fixture(opts={}){
  const repo={transaction(fn){const run=queue.then(()=>fn({
   getAdmin:async id=>id===actor.id?actor:null,
   getMember:async(t,p)=>members.some(m=>m.tenant===t&&m.payer===p),
-  lockTenant:async()=>{},
+  lockTenant:async()=>{},lockPayer:async()=>{},
   tenantExists:async t=>members.some(m=>m.tenant===t),
   hasPaid:async(t,p)=>payments.some(r=>r.tenant_id===t||r.payer_id===p),
   getPlan:async id=>id===plan.id?plan:null,
@@ -46,3 +46,4 @@ test('bind and settle require exact immutable discounted order and actual matchi
 test('settlement gate independent, disabled promotion blocks new reservations',async()=>{const {service}=fixture({settlementEnabled:false});const p=await service.createPromotion(rule);const q=await service.reserveQuote(request);await assert.rejects(service.settleQuote({quoteId:q.quoteId,chargeId:'fake'}),{code:'SETTLEMENT_DISABLED'});await service.disablePromotion({principal,promotionId:p.promotionId});await assert.rejects(service.reserveQuote({...request,tenantId:'tenant3',payerId:'3000'}),{code:'PROMOTION_INELIGIBLE'});});
 
 test('first purchase referral cannot be reserved twice using different codes',async()=>{const {service}=fixture();await service.createPromotion({...rule,kind:'referral',referrerTenantId:'tenant1'});await service.createPromotion({...rule,code:'REFERRAL-SECOND',kind:'referral',referrerTenantId:'tenant3'});await service.reserveQuote({...request,tenantId:'tenant2',payerId:'2000'});await assert.rejects(service.reserveQuote({...request,tenantId:'tenant2',payerId:'2000',code:'REFERRAL-SECOND'}),{code:'PROMOTION_INELIGIBLE'});assert.equal((await service.listPromotions({principal})).length,2);});
+

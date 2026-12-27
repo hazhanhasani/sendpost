@@ -33,6 +33,13 @@ jobs:
       SESSION_SECRET: test-only-secret-not-for-production-1234567890
       SAAS_PUBLISH_ENABLED: 'false'
       SAAS_BILLING_ENABLED: 'false'
+      AI_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
+      QUEUE_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
+      DRAFT_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
+      CREDENTIAL_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
+      DRAFT_WORKER_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
+      BILLING_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
+      SUPPORT_TEST_PGLITE_MODULE: ${{ github.workspace }}/saas/node_modules/@electric-sql/pglite/dist/index.js
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

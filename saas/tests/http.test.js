@@ -25,3 +25,25 @@ test('admin enrollment requires exact HTTPS origin and only forwards body to enr
   assert.equal(ok.status,200);assert.deepEqual(await ok.json(),{ok:true});assert.equal(seen.length,1);assert.equal(seen[0].username,'fixture');assert.ok(seen[0].clientKey);assert.equal(ok.headers.get('set-cookie'),null);
  }finally{await new Promise(r=>server.close(r))}
 });
+test('support and disabled draft routes require session, CSRF, trusted tenant and explicit request',async()=>{
+ const {readSession}=await import('../core/auth.js');const seen=[];
+ const supportService={messages:async x=>{seen.push(x);return {ok:true,items:[]}},tickets:async x=>{seen.push(x);return {ok:true,items:[]}}};
+ const draftSubsystem={customer:{prepare:async(u,input)=>{seen.push({tenantId:u.tenantId,id:u.id,input});return {ok:false,code:'ai_disabled'}},status:async(u,x)=>{seen.push({tenantId:u.tenantId,id:u.id,...x});return {ok:false,code:'not_found'}}}};
+ const store={getCustomer:async()=>user};const redis={incr:async()=>1,expire:async()=>true};
+ const server=createServer(createHandler({store,redis,ready:async()=>{},sessionKey:secret,origin:'https://example.test',supportService,draftSubsystem}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port+'/subscription/api/';
+ const token=createSession('42',secret),cookie='sp_session='+token,csrf=readSession(token,secret).csrf;
+ try{
+  assert.equal((await fetch(base+'support-messages?ticketId=t1&tenantId=foreign')).status,401);
+  assert.equal((await fetch(base+'support-messages?ticketId=t1&tenantId=foreign',{headers:{cookie}})).status,200);
+  assert.deepEqual(seen[0],{tenantId:'tenant-a',actorId:'42',ticketId:'t1'});
+  assert.equal((await fetch(base+'support-messages?ticketId=bad/path',{headers:{cookie}})).status,400);
+  const post={method:'POST',headers:{cookie,origin:'https://example.test','content-type':'application/json'},body:JSON.stringify({channelId:'-1001',requestId:'fixture'})};
+  assert.equal((await fetch(base+'draft-generate',post)).status,400);
+  assert.equal(seen.length,1);
+  const disabled=await fetch(base+'draft-generate',{...post,headers:{...post.headers,'x-csrf-token':csrf}});
+  assert.equal(disabled.status,409);assert.equal((await disabled.json()).code,'ai_disabled');
+  assert.equal(seen[1].tenantId,'tenant-a');
+  const capabilities=await (await fetch(base+'draft-generation',{headers:{cookie}})).json();assert.deepEqual(capabilities,{enabled:false,items:[],code:'ai_disabled'});
+ }finally{await new Promise(r=>server.close(r))}
+});

@@ -37,8 +37,34 @@ export function validatePlan(p){
  const ai=l.ai===undefined?undefined:validateAI(l.ai);if(l.ai!==undefined&&(!ai||!l.postTypes.includes('text')))return null;
  return {planId:p.planId,name:p.name.trim(),amount:p.amount,durationDays:p.durationDays,active:p.active,limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes],...(ai?{ai}:{})}}
 }
-export function createAdminApi(store,repo,botConfiguration,promptService,sourceService,credentialService,promotionService){
+export function createAdminApi(store,repo,botConfiguration,promptService,sourceService,credentialService,promotionService,botLifecycle,supportService){
  return async function({principal,section,method,body}){
+  if(section==='bot-health'){
+   if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
+   if(!botLifecycle)return {status:503,body:{error:'bot_lifecycle_unavailable'}};
+   try{
+    if(method==='POST'){
+     if(!exact(body,['action','confirm'])||!['verify','suspend'].includes(body.action)||body.confirm!==true)return {status:400,body:{error:'explicit_confirmation_required'}};
+     const r=await botLifecycle[body.action]({principal,confirm:true});return {status:200,body:{ok:true,...r}};
+    }
+    const r=await botLifecycle.status({principal});return {status:200,body:{items:[r],columns:cols(Object.keys(r))}};
+   }catch(e){const safe=['permission_denied','explicit_confirmation_required','dedicated_secret_required','bot_not_configured','legacy_bot_forbidden','bot_configuration_unavailable','verification_in_progress','bot_lifecycle_suspended','verification_stale','bot_lifecycle_unavailable','invalid_bot_lifecycle_configuration'];const code=safe.includes(e?.message)?e.message:'bot_lifecycle_unavailable';return {status:code==='permission_denied'?403:409,body:{error:code}}}
+  }
+  if(section==='support'){
+   if(!canAdmin(principal,method==='POST'&&body?.action==='reply'?'support.write':'support.read'))return {status:403,body:{error:'permission_denied'}};
+   if(!supportService)return {status:503,body:{error:'support_unavailable'}};
+   try{
+    if(method==='POST'){
+     const fields=body?.action==='messages'?['action','tenantId','ticketId']:['action','tenantId','ticketId','text','close'];
+     if(!exact(body,fields)||!['messages','reply'].includes(body.action))return {status:400,body:{error:'invalid_ticket'}};
+     const result=await supportService[body.action==='messages'?'adminMessages':'adminReply']({...body,principal});
+     return {status:result.ok?200:result.code==='permission_denied'?403:409,body:result};
+    }
+    const tenants=(await store.query('SELECT id FROM saas_tenants ORDER BY created_at DESC LIMIT 100')).rows,items=[];
+    for(const t of tenants){const result=await supportService.adminTickets({principal,tenantId:t.id});if(!result.ok)return {status:403,body:{error:'permission_denied'}};items.push(...result.items.map(x=>({...x,tenant_id:t.id})));if(items.length>=200)break}
+    return {status:200,body:{items:items.slice(0,200),columns:cols(['tenant_id','id','subject','state','created_at','updated_at','closed_at'])}};
+   }catch{return {status:400,body:{error:'support_operation_failed'}}}
+  }
   if(section==='provider-credential'){
    if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
    if(!credentialService)return {status:503,body:{error:'credential_configuration_unavailable'}};

@@ -13,6 +13,10 @@ import {createSourceService} from '../sources/service.js';
 import {createSourceRepository} from '../sources/postgres.js';
 import {createCommercialCredentialAdmin} from '../ai/commercial-credentials.js';
 import {createPromotionService,createPromotionRepository} from '../billing/promotions.js';
+import {createBotLifecycle,createBotLifecycleRepository} from '../bot/lifecycle.js';
+import {createSupportService} from '../support/service.js';
+import {createSupportRepository} from '../support/postgres.js';
+import {createCommercialDraftSubsystem} from '../ai/draft-worker.js';
 import {createAdminApi} from '../core/admin-api.js';
 import {createStore} from '../core/store.js';
 import {tenantTransaction} from '../core/store.js';
@@ -25,7 +29,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');
   await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../ai/credential-migrations/0001-commercial-provider.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../support/migrations/0001-support.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
   await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA '+schema+' TO '+role);
@@ -103,7 +107,9 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   assert.equal((await restricted.query('SELECT * FROM saas_source_permissions')).rowCount,0);
   // Admin-model metadata requires active authenticated principal and creates audit atomically.
   now+=31000;const logged=await auth.login({username,password:attempt.password,otp:generateTotp(raw,now),clientKey:'fixture'});assert.ok(logged.principal);
-  const api=createAdminApi(createStore(restricted),createBillingRepository(restricted),null,null,null,createCommercialCredentialAdmin(restricted,{masterKey:key}),createPromotionService(createPromotionRepository(restricted)));
+  const lifecycle=createBotLifecycle(createBotLifecycleRepository(restricted),{configuration,masterKey:key,legacyBotId:'9088653821',publicOrigin:'https://obs.bluepanel.sbs',webhookSecret:'',fetcher:async()=>{throw Error('network prohibited')}});
+  const support=createSupportService(createSupportRepository(restricted));
+  const api=createAdminApi(createStore(restricted),createBillingRepository(restricted),null,null,null,createCommercialCredentialAdmin(restricted,{masterKey:key}),createPromotionService(createPromotionRepository(restricted)),lifecycle,support);
   const m={id:'fixture-model',providerId:'freemodel',roles:['writer','editor'],priority:3,inputMicrousdPerMillionTokens:100,outputMicrousdPerMillionTokens:120,timeoutMs:1000,enabled:false};
   assert.equal((await api({principal:logged.principal,section:'providers',method:'POST',body:m})).status,200);
   assert.equal((await api({principal:logged.principal,section:'providers',method:'GET'})).body.items[0].roles,'writer,editor');
@@ -115,6 +121,22 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   assert.equal(cred.status,200);assert.ok(!JSON.stringify(cred).includes('fixture-only-123'));
   assert.equal((await api({principal:logged.principal,section:'provider-credential',method:'POST',body:{action:'revoke',providerId:'freemodel',expectedRevision:1}})).status,200);
   assert.equal((await api({principal:logged.principal,section:'promotions',method:'GET'})).status,200);
+  const health=(await api({principal:logged.principal,section:'bot-health',method:'GET'})).body.items[0];
+  assert.equal(health.state,'secret_missing');assert.equal(health.admissionEnabled,false);
+  assert.equal((await api({principal:logged.principal,section:'bot-health',method:'POST',body:{action:'verify',confirm:true}})).status,409);
+  const drafted=createCommercialDraftSubsystem(restricted,{enabled:false});
+  assert.equal((await drafted.customer.prepare({id:'42',tenantId:'a',role:'customer'},{channelId:'-1001',requestId:'fixture'})).code,'ai_disabled');
+  const supportScope={tenantId:'a',actorId:'42'};
+  const ticket=await support.open({...supportScope,subject:'Synthetic help',text:'Question'});assert.equal(ticket.ok,true);
+  await restricted.query("INSERT INTO saas_users(id,display_name) VALUES('43','Second fixture')");
+  await restricted.query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES('b','43','customer')");
+  assert.equal((await support.messages({tenantId:'b',actorId:'43',ticketId:ticket.ticketId})).ok,false);
+  const reply=await api({principal:logged.principal,section:'support',method:'POST',body:{action:'reply',tenantId:'a',ticketId:ticket.ticketId,text:'Resolved',close:true}});assert.equal(reply.status,200);assert.equal(reply.body.state,'closed');
+  const notifications=(await support.notifications(supportScope)).items;assert.equal(notifications.length,1);assert.equal(notifications[0].kind,'support_closed');
+  assert.equal((await support.notifications({tenantId:'b',actorId:'43'})).items.length,0);
+  assert.equal((await support.acknowledge({...supportScope,notificationId:notifications[0].id})).ok,true);
+  assert.equal((await restricted.query('SELECT * FROM saas_support_messages')).rowCount,0);
+
 
 
 
