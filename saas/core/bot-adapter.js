@@ -1,3 +1,4 @@
+import {createStarsAdapter} from '../billing/stars.js';
 import {createCustomerBot} from '../bot/index.js';
 import {randomUUID} from 'node:crypto';
 import {normalizeLegacyProfile} from '../profiles/policy.js';
@@ -36,12 +37,6 @@ export function createStagingBot({store,pool,repo,billing,token,content,profileS
    })
   }
  };
- const adapter={
-  // Paid checkout is deliberately disabled in this release. No live purchase,
-  // even when a plan exists, pending full production financial certification.
-  startCheckout:async()=>null,preCheckout:async()=>false,
-  async successfulPayment(receipt){if(!receiptRecovery)throw Error('receipt_recovery_unavailable');return receiptRecovery.acceptSuccessful(receipt)},
-  async isEntitled({userId,planId}){const u=await store.getCustomer(userId);if(!u)return false;const active=await billing.entitlement(u.tenantId);return !!active&&active.plan_version_id===planId}
- };
+ const adapter=createStarsAdapter({store,billing,receiptRecovery,enabled:false});
  return createCustomerBot({store:customerStore,telegram:createTelegramAdapter(token),billing:adapter,content:content??{preview:async()=>null}})
 }

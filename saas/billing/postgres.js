@@ -11,6 +11,13 @@ export function createBillingRepository(pool) {
       const tx={
         getPlan:id=>one(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits
           FROM billing_plans p JOIN billing_plan_versions v ON v.id=p.current_version_id AND v.plan_id=p.id WHERE p.id=$1 AND p.active`,[id]),
+        currentVersion:v=>one(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits
+          FROM billing_plans p JOIN billing_plan_versions v ON p.current_version_id=v.id AND p.id=v.plan_id
+          WHERE p.active AND v.id=$1 FOR SHARE OF p`,[v]),
+        lookupIntent:(t,p,r)=>one(`SELECT o.*,i.channel_id FROM billing_invoice_intents i JOIN billing_orders o
+          ON (i.order_id,i.tenant_id,i.payer_id)=(o.id,o.tenant_id,o.payer_id)
+          WHERE i.tenant_id=$1 AND i.payer_id=$2 AND i.request_id=$3 FOR UPDATE OF o`,[t,p,r]),
+        saveIntent:(t,p,r,c,id)=>q('INSERT INTO billing_invoice_intents(tenant_id,payer_id,request_id,channel_id,order_id) VALUES($1,$2,$3,$4,$5)',[t,p,r,c,id]),
         insertOrder:o=>one(`INSERT INTO billing_orders(id,tenant_id,payer_id,plan_id,plan_version_id,name,limits,amount,currency,duration_days,state,created_at,expires_at,promo_quote_id) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,[o.id,o.tenant_id,o.payer_id,o.plan_id,o.plan_version_id,o.name,JSON.stringify(o.limits),o.amount,o.currency,o.duration_days,o.state,o.created_at,o.expires_at,o.promo_quote_id??null]),
         findOrder:id=>one('SELECT id,tenant_id,payer_id FROM billing_orders WHERE id=$1',[id]),
         lockOrder:id=>one('SELECT * FROM billing_orders WHERE id=$1 FOR UPDATE',[id]),
@@ -18,7 +25,7 @@ export function createBillingRepository(pool) {
         getPayment:charge=>one('SELECT * FROM billing_payments WHERE charge_id=$1',[charge]),
         lockTenant:id=>one('SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[id]),
         lockPayer:id=>one('SELECT id FROM saas_users WHERE id=$1 FOR UPDATE',[id]),
-        getMember:async(t,p)=>!!await one("SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id JOIN saas_tenants t ON t.id=m.tenant_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role IN ('customer','channel_manager') AND NOT u.disabled AND NOT t.disabled FOR SHARE OF m",[t,p]),
+        getMember:async(t,p)=>!!await one("SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id JOIN saas_tenants t ON t.id=m.tenant_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role='customer' AND NOT u.disabled AND NOT t.disabled FOR SHARE OF m",[t,p]),
         lockQuote:id=>one('SELECT * FROM billing_promo_quotes WHERE id=$1 FOR UPDATE',[id]),
         lockQuoteByOrder:id=>one('SELECT * FROM billing_promo_quotes WHERE order_id=$1 FOR UPDATE',[id]),
         bindPromoQuote:(id,order,when)=>one("UPDATE billing_promo_quotes SET state='bound',order_id=$2,bound_at=$3 WHERE id=$1 AND state='reserved' RETURNING *",[id,order,when]),

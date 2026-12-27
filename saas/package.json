@@ -1,7 +1,7 @@
 {
   "name": "sendpost-subscription",
   "private": true,
-  "version": "0.1.0-alpha.13",
+  "version": "0.1.0-alpha.14",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -10,13 +10,18 @@
     "test": "node --test tests/*.test.js",
     "start": "node server.js",
     "worker": "node worker.js",
-    "migrate": "node migrate.js"
+    "migrate": "node migrate.js",
+    "lint": "node deploy/quality.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "pretest": "npm run lint && npm run typecheck"
   },
   "dependencies": {
     "pg": "8.16.3",
     "redis": "5.10.0"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.6.4"
+    "@electric-sql/pglite": "0.6.4",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
   }
 }

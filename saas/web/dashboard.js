@@ -1,4 +1,4 @@
-import {webTabs,webText,renderInvites,renderBrief} from './private-web.js';
+import {webTabs,webText,renderInvites,renderBrief,renderSafety,planTemplates} from './private-web.js';
 let authMode='admin';
 const PATH='/subscription/api/';
 const customerRoles=['customer','channel manager'];
@@ -1078,6 +1078,10 @@ async function openMutation(){
   for(const scope of capScopes){const sectionBox=el('fieldset','cap-grid');sectionBox.append(el('legend','',M(scope)));for(const k of capFields){const input=inputField(sectionBox,k,'number',{required:true,min:'1',max:String(Number.MAX_SAFE_INTEGER),step:'1',inputMode:'numeric'});aiFields[scope+'.'+k]=input;}aiCard.append(sectionBox);}
   for(const [name,min,max] of [['maxOutputTokens',16,4096],['maxAttempts',2,4],['maxChars',10,3000]])aiFields[name]=inputField(aiCard,name,'number',{required:true,min:String(min),max:String(max),step:'1',inputMode:'numeric'});
   aiFields.requiresSources=inputField(aiCard,'requiresSources','select',{required:true},[['',M('select')],['true',M('requiredSources')],['false',M('optionalSources')]]);
+  void planTemplates({view,values,typeInputs,lang,load:()=>api(PATH+'admin/plan-templates'),save:body=>{
+   if(session!==identity||!view.dialog.open)throw Error('session_changed');
+   return api(PATH+'admin/plan-templates',{method:'POST',csrfToken:identity.csrfToken,body})
+  }});
   let catalogLoaded=false,loadingCatalog=false;
   const toggleFields=()=>{aiCard.hidden=!include.checked;for(const control of aiCard.querySelectorAll('input,select'))control.disabled=!include.checked;};
   toggleFields();
@@ -1527,6 +1531,14 @@ function renderData(data){$('panel').replaceChildren();$('panel').setAttribute('
   const make=view.id==='web-brief'?renderBrief:renderInvites;
   $('search').disabled=true;$('mutation').hidden=true;
   $('panel').append(make(data,{identity,lang,send,reload:()=>{if(fresh())loadView()}}));return;
+ }
+ if(current?.id==='admin-system'&&roleKey(session?.user?.role)==='super admin'){
+  const identity=session,generation=requestCounter;
+  const send=body=>{
+   if(identity!==session||generation!==requestCounter)throw Error();
+   return api(PATH+'admin/operations',{method:'POST',body,csrfToken:identity.csrfToken});
+  };
+  $('panel').append(renderSafety(data,{lang,send,read:()=>api(PATH+'admin/operations'),reload:()=>{if(identity===session&&generation===requestCounter)loadView()}}));
  }
  if(current?.id==='admin-monitoring'){$('panel').append(renderMonitoring(data));return;}if(current?.id==='admin-readiness'){$('panel').append(renderReadiness(data));return;}if(current?.id==='notification-preferences'){$('panel').append(renderNotificationPreferences(data));return;}if(current?.id==='admin-provider-catalog'){$('panel').append(el('p','form-note',M('providerInspectNote')));if(!data.items.some(r=>r.configured===true&&boundedInt(r.revision,1,2147483646)))$('panel').append(el('p','form-note',M('providerInspectMissing')));}if(current?.id==='notifications'&&data.unreadCount!==null)$('panel').append(el('p','form-note',M('noticeUnread')+': '+financeNumber(data.unreadCount,lang)+(data.truncated===true?' · '+M('noticeTruncated'):'')));if(current?.id==='analytics'){$('panel').append(renderDeliveryAnalytics(data));return;}if(['finance-report','admin-finance-report'].includes(current?.id)){$('panel').append(renderFinanceReport(data));return;}if(['schedule-config','admin-schedule-config'].includes(current?.id)){$('panel').append(renderSchedulePlanner(data));if(data.columns.length)$('panel').append(renderTable(data));return;}if(current?.id==='media'){$('panel').append(renderMediaAvailability(data));return;}if(['admin-subscriptions','admin-plan-versions','admin-subscription-proposals'].includes(current?.id))$('panel').append(el('p','form-note',M(current.id==='admin-subscription-proposals'?'proposalNote':'proposalHistory')));const dashboard=current?.id==='dashboard'||current?.id==='admin-dashboard';if(dashboard){$('panel').append(renderOverview(data));if(data.columns.length||data.items.length)$('panel').append(renderTable(data));$('panel').append(renderShortcuts());return;}if(current?.id==='draft-generation')$('panel').append(el('p','form-note',M(data.enabled===true?'generationEnabled':'generationDisabled')));
  if(current?.id==='source-quality')$('panel').append(el('p','form-note',M('sourceQualityNote')));

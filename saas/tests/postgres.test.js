@@ -37,7 +37,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');
   await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../admin/migrations/0003-private-web.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../support/migrations/0001-support.sql','../media/migrations/0001-media.sql','../media/migrations/0002-media-validation.sql','../sources/refresh-migrations/0001-refresh.sql','../billing/lifecycle-migrations/0001-subscription-proposals.sql','../scheduling/migrations/0001-scheduling.sql','../queue/media-migrations/0001-media-publication.sql','../notifications/migrations/0001-notification-lifecycle.sql','../media/admission-migrations/0001-admission.sql','../billing/receipt-migrations/0001-receipt-inbox.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../admin/migrations/0003-private-web.sql','../admin/migrations/0004-operations.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../support/migrations/0001-support.sql','../media/migrations/0001-media.sql','../media/migrations/0002-media-validation.sql','../sources/refresh-migrations/0001-refresh.sql','../billing/lifecycle-migrations/0001-subscription-proposals.sql','../scheduling/migrations/0001-scheduling.sql','../queue/media-migrations/0001-media-publication.sql','../notifications/migrations/0001-notification-lifecycle.sql','../media/admission-migrations/0001-admission.sql','../billing/receipt-migrations/0001-receipt-inbox.sql','../billing/receipt-migrations/0002-invoice-intents.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
   await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA '+schema+' TO '+role);
@@ -53,6 +53,9 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   scoped=new Pool({connectionString:url,options:'-c search_path='+schema,max:4});
   const repo=createBillingRepository(scoped),billing=createBillingService(repo,{enabled:true});
   await repo.transaction(tx=>tx.publishPlanVersion({planId:'basic',name:'Test fixture',amount:10,durationDays:30,limits:{channels:1,posts:3,postTypes:['text']},active:true}));
+  await scoped.query("INSERT INTO saas_users(id,display_name) VALUES('42','test customer')");
+  await scoped.query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES('a','42','customer')");
+  await assert.rejects(billing.createOrder({tenantId:'b',payerId:'42',planId:'basic'}),{code:'ACCESS_DENIED'});
   const order=await billing.createOrder({tenantId:'a',payerId:'42',planId:'basic'});
   const invoice=order.invoice;
   assert.equal((await billing.preCheckout({id:'checkout',from:{id:42},invoice_payload:invoice.payload,currency:'XTR',total_amount:10})).ok,true);
@@ -77,8 +80,6 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   const persisted=await configuration.resolve();assert.equal(persisted.token,fixtureToken);assert.ok(!JSON.stringify(await configuration.status({principalId:login.principal.id})).includes(fixtureToken));
   await auth.logout(login.token);assert.equal(await auth.authenticate(login.token),null);
   // Exercise concurrent claims with actual PostgreSQL row/advisory locks and RLS.
-  await restricted.query("INSERT INTO saas_users(id,display_name) VALUES('42','test customer')");
-  await restricted.query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES('a','42','customer')");
   await tenantTransaction(restricted,'a',async c=>{
    await c.query("UPDATE saas_channels SET verified=true,paused=false,publication_mode='approval',quiet_start='00:00',quiet_end='00:00' WHERE tenant_id='a'");
    for(let i=0;i<4;i++)await c.query("INSERT INTO saas_posts(tenant_id,channel_id,id,body,fingerprint) VALUES('a','-1001',$1,$2,$3)",['p'+i,'test text '+i,'fp'+i]);
@@ -170,6 +171,15 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
 
 
 
+  {
+   const version=(await restricted.query("SELECT current_version_id FROM billing_plans WHERE id='basic'")).rows[0].current_version_id;
+   const bill=createBillingService(createBillingRepository(restricted),{enabled:true});
+   const intent={tenantId:'a',payerId:'42',planVersionId:version,channelId:'-1001',requestId:'741'};
+   const retry=await Promise.all([bill.createTelegramInvoice(intent),bill.createTelegramInvoice(intent)]);
+   assert.deepEqual(retry[0],retry[1]);
+   assert.equal((await restricted.query('SELECT count(*)::int AS n FROM billing_invoice_intents')).rows[0].n,1);
+   await assert.rejects(bill.createTelegramInvoice({...intent,channelId:'-1002'}),{code:'REQUEST_CONFLICT'});
+  }
   { const web=createPrivateWeb(restricted,Buffer.alloc(32,5));
   const invite=await web.admin(logged.principal,'POST',{action:'issue',label:'Postgres',days:1,confirm:true});
   assert.equal(invite.status,200);

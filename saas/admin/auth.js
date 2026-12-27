@@ -1,6 +1,8 @@
 import {randomBytes,scrypt as scryptCallback,timingSafeEqual,createHmac,createHash,createCipheriv,createDecipheriv} from 'node:crypto';
-import {promisify} from 'node:util';
-const scrypt=promisify(scryptCallback), KDF={N:32768,r:8,p:1,maxmem:64*1024*1024};
+const scrypt=(password,salt,length,options)=>new Promise((resolve,reject)=>{
+ scryptCallback(password,salt,length,options,(err,bytes)=>err?reject(err):resolve(bytes));
+});
+const KDF={N:32768,r:8,p:1,maxmem:64*1024*1024};
 const b64=x=>Buffer.from(x).toString('base64url');
 function strictB64(v,len){if(typeof v!=='string'||!/^[A-Za-z0-9_-]+$/.test(v))throw Error('INVALID_ENCODING');const b=Buffer.from(v,'base64url');if(b64(b)!==v||(len!==undefined&&b.length!==len))throw Error('INVALID_ENCODING');return b;}
 const validPassword=p=>typeof p==='string'&&Buffer.byteLength(p)>=12&&Buffer.byteLength(p)<=1024;
@@ -22,12 +24,15 @@ const validToken=t=>typeof t==='string'&&/^[A-Za-z0-9_-]{43}$/.test(t);
 const keyed=(key,value)=>createHmac('sha256',key).update(value).digest('hex');
 const norm=name=>typeof name==='string'&&/^[A-Za-z0-9_.-]{1,64}$/.test(name)?name.toLowerCase():null;
 /** Call clientKey only with a server-trusted peer identity, not user-supplied headers. No customer auth input is accepted. */
+/** @param {object & {transaction:Function}} repo
+ * @param {{masterKey?:Buffer,clock?:()=>Date,sessionTtlMs?:number,maxAttempts?:number,rateWindowMs?:number}} options */
 export function createAdminAuth(repo,{masterKey,clock=()=>new Date(),sessionTtlMs=1800000,maxAttempts=5,rateWindowMs=900000}={}){
  const key=master(masterKey);if(!repo||typeof repo.transaction!=='function'||!Number.isSafeInteger(sessionTtlMs)||sessionTtlMs<1000||sessionTtlMs>28800000||!Number.isSafeInteger(maxAttempts)||maxAttempts<1||maxAttempts>20||!Number.isSafeInteger(rateWindowMs)||rateWindowMs<60000)throw Error('INVALID_ADMIN_CONFIG');
  // Unknown names get equivalent expensive verification; random inaccessible password, no static creds.
  const dummyHash=hashPassword(b64(randomBytes(32)));
  const audit=(tx,action,when,adminId=null)=>tx.audit({action,at:when,admin_id:adminId});
  return {
+  /** @param {{username?:string,password?:string,otp?:string,clientKey?:string}} input */
   async login({username,password,otp,clientKey}={}){
    const name=norm(username),when=clock();if(typeof clientKey!=='string'||!clientKey||clientKey.length>256)return null;
    const bucket=Math.floor(when.getTime()/rateWindowMs),until=new Date((bucket+1)*rateWindowMs);

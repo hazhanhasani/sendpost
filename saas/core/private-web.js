@@ -1,9 +1,10 @@
 import {randomBytes,randomUUID,createHmac,createCipheriv,createDecipheriv,scrypt,timingSafeEqual} from 'node:crypto';
-import {promisify} from 'node:util';
 import {transaction,tenantTransaction} from './store.js';
 import {canAdmin} from '../admin/auth.js';
 
-const derive = promisify(scrypt);
+const derive=(password,salt,length,options)=>new Promise((resolve,reject)=>{
+ scrypt(password,salt,length,options,(err,bytes)=>err?reject(err):resolve(bytes));
+});
 const exact = (x,fields) => x && typeof x==='object' && !Array.isArray(x) &&
  Object.keys(x).length===fields.length && fields.every(f=>Object.hasOwn(x,f));
 const uuid = x=>typeof x==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);

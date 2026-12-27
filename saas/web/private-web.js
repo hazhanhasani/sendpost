@@ -131,3 +131,83 @@ export function renderBrief(data,{lang,send,identity}){
  };
  return form;
 }
+
+export function renderSafety(data,{lang,send,read,reload}){
+ const pick=(fa,ckb,en)=>lang==='fa'?fa:lang==='ckb'?ckb:en;
+ const card=box('section','web-box web-stack'),row=box('div','web-row'),note=message();
+ const maintenance=data.items.find(x=>x.name==='customer_maintenance');
+ const stop=button(pick('توقف اضطراری انتشار','وەستاندنی بەپەلە','Stop publishing'),false,'secondary web-danger');
+ const pause=button(maintenance?.enabled?pick('پایان تعمیرات وب','کۆتایی چاکسازی','End web maintenance'):pick('شروع تعمیرات وب','دەستپێکی چاکسازی','Start web maintenance'),false,'secondary');
+ pause.disabled=!maintenance;
+ const controls=pick('توقف انتشار، برنامه‌ریزی و ارسال‌های جدید مشتریان را می‌بندد. درخواست در حال ارسال ممکن است به مقصد برسد. تعمیرات، ورود و ویرایش در پنل مشتریان را می‌بندد. مدیران و پشتیبانی نشست‌های فعال در دسترس می‌مانند.','وەستاندن ڕێگری لە ناردنی نوێ دەکات. لە چاکسازیدا تەنها بەڕێوەبەر و پشتگیریی دانیشتنی چالاک بەردەستن.','Stopping blocks new customer scheduling and publishing. In-flight deliveries can still complete. Web maintenance blocks customer sign-in and editing. Admins and existing support sessions retain access.');
+ for(const [b,action] of [[stop,'stop_publication'],[pause,maintenance?.enabled?'maintenance_off':'maintenance_on']]){
+  b.onclick=async()=>{
+   if(!globalThis.confirm(b.textContent+'؟'))return;
+   stop.disabled=pause.disabled=true;
+   try{if(!(await send({action,confirm:true}))?.ok)throw Error();reload()}
+   catch{note.textContent=webText(lang,'error');stop.disabled=false;pause.disabled=!maintenance}
+  };
+  row.append(b);
+ }
+ card.append(box('p','',controls),row,note);
+ const backup=box('div','web-row'),request=button(pick('درخواست پشتیبان و آزمون بازیابی','داوای پاشەکەوت و تاقیکردنەوە','Request backup and restore check'),false,'secondary');
+ const label=box('div','web-grow'),last=box('strong'),state=box('div','web-hint');
+ label.append(last,state);backup.append(label,request);request.disabled=true;card.append(backup);
+ read().then(({backup:b})=>{
+  const result=b.last_success?new Date(b.last_success).toLocaleString(lang):'—';
+  last.textContent=pick('آخرین بازیابی تأییدشده','دوا گەڕاندنەوەی پشتڕاستکراو','Last verified restore')+' · '+result;
+  const labels={checking:pick('در حال آزمایش','لە تاقیکردنەوەدایە','Checking'),failed:pick('آخرین تلاش ناموفق بود','دوا هەوڵ سەرکەوتوو نەبوو','Last check failed'),pending:pick('آزمایش نشده','تاقی نەکراوەتەوە','No verified run'),verified:pick('تأیید شده','پشتڕاست کرا','Verified')};
+  state.textContent=b.requested_at?pick('در صف','لە ڕیزدایە','Queued'):labels[b.state];
+  request.disabled=!!b.requested_at||b.state==='checking';
+ }).catch(()=>{state.textContent=webText(lang,'error')});
+ request.onclick=async()=>{
+  if(!globalThis.confirm(request.textContent+'?'))return;
+  request.disabled=true;
+  try{if(!(await send({action:'backup',confirm:true}))?.ok)throw Error();reload()}
+  catch(e){note.textContent=e.status===409?pick('درخواست تکراری است یا از آخرین اجرا یک ساعت نگذشته است.','داواکە دووبارەیە یان یەک کاتژمێر تێنەپەڕیوە.','Already queued or less than an hour since the last run.'):webText(lang,'error');request.disabled=false}
+ };
+ return card;
+}
+
+export async function planTemplates({view,values,typeInputs,lang,load,save}){
+ const pick=(fa,ckb,en)=>lang==='fa'?fa:lang==='ckb'?ckb:en;
+ const label=box('label','field'),menu=box('select'),help=message();
+ label.append(box('span','',pick('شروع از الگو','دەستپێکردن بە قاڵب','Start from a template')),menu);
+ const first=box('option','',pick('پلن سفارشی','پلانی تایبەت','Custom plan'));first.value='';menu.append(first);
+ const update=button(pick('ذخیرهٔ تغییرات الگو','پاشەکەوتکردنی قاڵب','Save template changes'),false,'secondary');
+ update.hidden=true;menu.disabled=true;
+ view.form.insertBefore(label,values.planId.parentElement);
+ view.form.insertBefore(update,view.response);view.form.insertBefore(help,view.response);
+ let options;
+ try{
+  options=(await load()).items;
+  for(const item of options){
+   const option=box('option','',item.name);option.value=item.id;menu.append(option);
+  }
+  menu.disabled=false;
+ }catch{help.textContent=webText(lang,'error');return}
+ menu.onchange=()=>{
+  const item=options.find(x=>x.id===menu.value);
+  update.hidden=!item;
+  for(const [key,value] of Object.entries({planId:item?.id,name:item?.name,channelsLimit:item?.channels,postsLimit:item?.posts}))values[key].value=value??'';
+  values.active.checked=false;values.amount.value='';values.durationDays.value='';
+  for(const input of typeInputs)input.checked=item?.postTypes.includes(input.value)??false;
+  help.textContent=pick('الگو فقط نام، تعداد کانال، پست و نوع محتوا را ذخیره می‌کند. قیمت، مدت و بودجه را برای هر پلن بررسی کنید.','قاڵب تەنها ناو، ژمارەی کەناڵ و پۆست و جۆری ناوەڕۆک پاشەکەوت دەکات. نرخ و ماوە و بودجە بپشکنە.','Templates store the name, channel and post limits and formats only. Check price, duration and budgets for each plan.');
+ };
+ update.onclick=async()=>{
+  const item=options.find(x=>x.id===menu.value);if(!item||update.disabled)return;
+  if(values.planId.value!==item.id||!values.name.value.trim()||!typeInputs.some(x=>x.checked)){
+   help.textContent=webText(lang,'error');return;
+  }
+  const limits=input=>input.value===''?null:input.valueAsNumber;
+  const template={...item,name:values.name.value.trim(),channels:limits(values.channelsLimit),posts:limits(values.postsLimit),postTypes:typeInputs.filter(x=>x.checked).map(x=>x.value)};
+  if(!globalThis.confirm(update.textContent+' · '+item.name+'?'))return;
+  update.disabled=menu.disabled=true;view.setBusy(true);
+  try{
+   if(!(await save({template,confirm:true}))?.ok)throw Error();
+   Object.assign(item,template,{revision:item.revision+1});menu.selectedOptions[0].textContent=item.name;
+   help.textContent=webText(lang,'saved');
+  }catch(e){help.textContent=webText(lang,e.status===409?'conflict':'error')}
+  finally{update.disabled=menu.disabled=false;view.setBusy(false)}
+ };
+}

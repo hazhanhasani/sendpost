@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for a due or owner-requested SendPost Subscription backup
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+Unit=sendpost-subscription-snapshot.service
+
+[Install]
+WantedBy=timers.target

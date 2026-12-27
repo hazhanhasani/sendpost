@@ -26,7 +26,7 @@ const sectionQueries={
 const webCookie=req=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_web='))?.slice('__Host-sp_web='.length);
 const webHeader=(value,ttl)=>({'Set-Cookie':'__Host-sp_web='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+ttl});
 const files={'/subscription/private-web.js':['private-web.js','text/javascript; charset=utf-8'],'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge}){
+export function createHandler({operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -46,6 +46,7 @@ export function createHandler({privateWeb,store,ready,redis,bot,sessionKey,botTo
    if(!path.startsWith('/subscription/api/'))return send(res,404,{error:'not_found'});
    if(method==='POST'&&(!origin||req.headers.origin!==origin))return send(res,403,{error:'invalid_origin'});
    if(method==='POST'&&['/subscription/api/auth/web-login','/subscription/api/auth/web-claim'].includes(path)){
+    if(await operations?.maintenance())return send(res,503,{error:'maintenance'});
     if(!privateWeb)return send(res,503,{error:'web_unavailable'});
     if(url.search)return send(res,400,{error:'invalid_request'});
     if(adminCookie(req)&&await adminAuth?.authenticate(adminCookie(req)))return send(res,409,{error:'sign_out_first'});
@@ -60,6 +61,7 @@ export function createHandler({privateWeb,store,ready,redis,bot,sessionKey,botTo
     return token?send(res,200,{ok:true},webHeader(token,43200)):send(res,401,{error:'invalid_credentials'});
    }
    if(method==='POST'&&path==='/subscription/api/auth/telegram'){
+    if(await operations?.maintenance())return send(res,503,{error:'maintenance'});
     if(!botToken)return send(res,503,{error:'bot_disabled'});
     const b=await body(req);let identity;
     try{identity=validateInitData(b.initData,botToken)}catch{return send(res,401,{error:'invalid_telegram_proof'})}
@@ -92,6 +94,11 @@ export function createHandler({privateWeb,store,ready,redis,bot,sessionKey,botTo
     if(method==='POST'&&['/subscription/api/admin/bot-health','/subscription/api/admin/provider-catalog'].includes(path)){
      const catalog=path.endsWith('/provider-catalog');const k='saas:'+(catalog?'provider-catalog':'bot-health')+':'+principal.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);if(n>(catalog?2:3))return send(res,429,{error:'rate_limit'});
     }
+    if(operations&&['/subscription/api/admin/operations','/subscription/api/admin/plan-templates'].includes(path)){
+     if(url.search)return send(res,400,{error:'invalid_request'});
+     const r=await operations.handle(principal,path.split('/').at(-1),method,method==='POST'?await body(req):null);
+     return send(res,r.status,r.body);
+    }
     if(path==='/subscription/api/admin/web-invites'&&privateWeb){
      if(url.search)return send(res,400,{error:'invalid_request'});
      if(method==='POST'){
@@ -111,6 +118,7 @@ export function createHandler({privateWeb,store,ready,redis,bot,sessionKey,botTo
    if(path.startsWith('/subscription/api/admin/')||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'privileged_mfa_required'});
    const key='saas:api:'+u.id;const count=await redis.incr(key);if(count===1)await redis.expire(key,60);if(count>120)return send(res,429,{error:'rate_limit'});
    const bridgeSection=path.slice('/subscription/api/'.length);
+   if(!['session','auth/logout','support','support-messages','support-reply','notifications','notification-read'].includes(bridgeSection)&&await operations?.maintenance())return send(res,503,{error:'maintenance'});
    if(webToken){
     if(session.tenantId!==u.tenantId||u.role!=='customer')return send(res,403,{error:'permission_denied'});
     if(method==='POST'){
