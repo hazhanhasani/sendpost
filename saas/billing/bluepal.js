@@ -35,7 +35,9 @@ export function createBluePalClient({fetchImpl=fetch}={}){
    const data=await call(api+'/invoices/create',config,{amount:amountRial});
    const invoiceId=numericId(data?.invoice_id),token=extractToken(data?.payment_link,config.mode);
    if(data?.success!==true||!invoiceId||!token||data.status!=='PENDING'||data.mode!==config.mode||data.amount!==amountRial||!validFinal(data.amount,data.final_amount))throw err('BLUEPAL_REQUEST_UNCERTAIN');
-   return {invoiceId,paymentUrl:data.payment_link,finalAmountRial:data.final_amount};
+   const expiresAt=data.expires_at==null?null:typeof data.expires_at==='string'&&Number.isFinite(Date.parse(data.expires_at))?new Date(data.expires_at).toISOString():undefined;
+   if(expiresAt===undefined)throw err('BLUEPAL_REQUEST_UNCERTAIN');
+   return {invoiceId,paymentUrl:data.payment_link,finalAmountRial:data.final_amount,expiresAt};
   },
   async verify(config,invoiceId,amountRial,finalAmountRial){
    if(!validInvoice(invoiceId)||!validFinal(amountRial,finalAmountRial)||!validKey(config?.apiKey,config?.mode))return retry('review');
@@ -63,7 +65,8 @@ const many=async(c,sql,p=[])=> (await c.query(sql,p)).rows;
 const audit=(c,p,action,target)=>c.query('INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES(NULL,$1,$2,$3)',[p.id,action,target]);
 const lock=async(c,scope)=>c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[scope]);
 const cleanCred=r=>r?{revision:r.revision,provider:r.provider,mode:r.mode,configured:r.provider===providerId}:null;
-const cleanOrder=(r,canPay=false,when=new Date())=>({orderId:r.order_id,planVersionId:r.plan_version_id,name:r.name,amountToman:r.amount/10,provider:r.provider,state:r.state,createdAt:r.created_at,nextCheckAt:r.next_check_at,finalAmountRial:r.provider===providerId?r.final_amount_rial:null,paymentUrl:canPay&&r.provider===providerId&&r.state==='pending'&&+new Date(r.expires_at)>+when&&validToken(r.payment_token)?payUrl(r.payment_token):null});
+const awaiting=r=>r.state==='pending'||r.state==='review'&&r.last_error_code==='OPEN_INVOICE_AGE';
+const cleanOrder=(r,canPay=false,when=new Date())=>({orderId:r.order_id,planVersionId:r.plan_version_id,name:r.name,amountToman:r.amount/10,provider:r.provider,state:r.state,createdAt:r.created_at,nextCheckAt:r.next_check_at,finalAmountRial:r.provider===providerId?r.final_amount_rial:null,canVerify:r.provider===providerId&&awaiting(r)&&validInvoice(r.invoice_id),paymentUrl:canPay&&r.provider===providerId&&awaiting(r)&&(!r.provider_expires_at||+new Date(r.provider_expires_at)>+when)&&validToken(r.payment_token)?payUrl(r.payment_token):null});
 const ordersSQL='SELECT a.*,o.plan_version_id,o.name,o.amount,o.expires_at FROM billing_bluepal_attempts a JOIN billing_orders o ON o.id=a.order_id';
 const catalogSQL='SELECT p.id AS plan_id,v.id AS plan_version_id,v.name,v.duration_days,v.limits,b.id AS price_id,b.amount_toman,p.active FROM billing_plans p JOIN billing_plan_versions v ON p.current_version_id=v.id AND p.id=v.plan_id LEFT JOIN billing_bluepal_current_prices cp ON v.id=cp.plan_version_id LEFT JOIN billing_bluepal_prices b ON cp.price_id=b.id';
 const catalogItem=r=>({planId:r.plan_id,planVersionId:r.plan_version_id,name:r.name,durationDays:r.duration_days,limits:r.limits,priceId:r.price_id,amountToman:r.amount_toman,active:r.active});
@@ -92,7 +95,7 @@ export function createBluePalService(pool,{enabled=false,masterKey,publicOrigin,
  const admission=c=>one(c,'SELECT * FROM billing_blupal_admission WHERE singleton');
  const sandboxReady=a=>!!a?.sandbox_verified_at&&+new Date(a.sandbox_verified_at)<=+now()&&+now()-+new Date(a.sandbox_verified_at)<=30*86400000;
  const activeCheckout=(credential,a)=>enabled&&credential?.provider===providerId&&credential?.mode==='live'&&a?.active_revision===credential.revision&&sandboxReady(a);
- const status=async(c)=>{const credential=await currentCredential(c),a=await admission(c);return {enabled:activeCheckout(credential,a),reconcileEnabled:enabled,sandboxReady:sandboxReady(a),webhookUrl:origin.origin+'/subscription/bluepal/webhook',credential:cleanCred(credential),plans:(await many(c,catalogSQL+' ORDER BY p.id')).map(catalogItem),orders:await many(c,"SELECT state,count(*)::text AS count FROM billing_bluepal_attempts GROUP BY state"),reviewOrders:(await many(c,ordersSQL+" WHERE a.state IN ('review','requesting','checking','pending') ORDER BY a.created_at DESC LIMIT 100")).map(r=>({orderId:r.order_id,tenantId:r.tenant_id,amountToman:r.amount/10,state:r.state,provider:r.provider,invoiceId:r.invoice_id,lastErrorCode:r.last_error_code,createdAt:r.created_at,canReconcile:enabled&&r.provider===providerId&&(['pending','review'].includes(r.state)||r.state==='checking'&&+new Date(r.lease_until)<=+now())&&validInvoice(r.invoice_id)&&(!r.next_check_at||+new Date(r.next_check_at)<=+now())})),revenue:await one(c,`SELECT coalesce(sum(CASE WHEN a.provider='blupal.top' THEN a.final_amount_rial ELSE p.amount END),0)::text AS "grossRial" FROM billing_payments p LEFT JOIN billing_bluepal_attempts a ON a.order_id=p.order_id WHERE p.currency='IRR' AND p.refunded_at IS NULL`)};};
+ const status=async(c)=>{const credential=await currentCredential(c),a=await admission(c);return {enabled:activeCheckout(credential,a),reconcileEnabled:enabled,sandboxReady:sandboxReady(a),webhookUrl:origin.origin+'/subscription/bluepal/webhook',credential:cleanCred(credential),plans:(await many(c,catalogSQL+' ORDER BY p.id')).map(catalogItem),orders:await many(c,"SELECT state,count(*)::text AS count FROM billing_bluepal_attempts GROUP BY state"),reviewOrders:(await many(c,ordersSQL+" WHERE a.state IN ('review','requesting','checking','pending') ORDER BY a.created_at DESC LIMIT 100")).map(r=>({orderId:r.order_id,tenantId:r.tenant_id,amountToman:r.amount/10,state:r.state,provider:r.provider,invoiceId:r.invoice_id,lastErrorCode:r.last_error_code,createdAt:r.created_at,canResolveNoInvoice:r.provider===providerId&&r.state==='review'&&!r.invoice_id&&r.last_error_code==='REQUEST_UNCERTAIN',canReconcile:enabled&&r.provider===providerId&&(['pending','review'].includes(r.state)||r.state==='checking'&&+new Date(r.lease_until)<=+now())&&validInvoice(r.invoice_id)&&(!r.next_check_at||+new Date(r.next_check_at)<=+now())})),revenue:await one(c,`SELECT coalesce(sum(CASE WHEN a.provider='blupal.top' THEN a.final_amount_rial ELSE p.amount END),0)::text AS "grossRial" FROM billing_payments p LEFT JOIN billing_bluepal_attempts a ON a.order_id=p.order_id WHERE p.currency='IRR' AND p.refunded_at IS NULL`)};};
  async function updateState(c,id,state,code,next=null){await c.query('UPDATE billing_bluepal_attempts SET state=$2,last_error_code=$3,next_check_at=$4,lease_until=NULL WHERE order_id=$1',[id,state,code,next]);}
  async function verifyOrder(session,orderId,principal=null,internal=false){
    if(!enabled)throw err('bluepal_disabled');if(!validId(orderId))throw err('invalid_order');
@@ -103,7 +106,7 @@ export function createBluePalService(pool,{enabled=false,masterKey,publicOrigin,
     const r=await orderFor(c,session,orderId);if(!r)throw err('order_not_found');
     const when=now();if(r.provider!==providerId)return {existing:r};if(r.state==='requesting'&&+when-Date.parse(r.created_at)>30000){await updateState(c,r.order_id,'review','REQUEST_UNCERTAIN');return {existing:await orderFor(c,session,r.order_id)}}
     if(r.state==='checking'&&+new Date(r.lease_until)<=+when){await updateState(c,r.order_id,'pending','VERIFY_INTERRUPTED');r.state='pending';r.next_check_at=null;}
-    if(principal&&r.state==='review'&&validInvoice(r.invoice_id)){await updateState(c,r.order_id,'pending',null);await c.query('UPDATE billing_bluepal_attempts SET attempts=0 WHERE order_id=$1',[r.order_id]);r.state='pending';r.attempts=0;r.next_check_at=null;}
+    if((principal||!internal&&r.last_error_code==='OPEN_INVOICE_AGE'&&(!r.next_check_at||+new Date(r.next_check_at)<=+when))&&r.state==='review'&&validInvoice(r.invoice_id)){await updateState(c,r.order_id,'pending',null);await c.query('UPDATE billing_bluepal_attempts SET attempts=0 WHERE order_id=$1',[r.order_id]);r.state='pending';r.attempts=0;r.next_check_at=null;}
     if(r.state!=='pending'||(r.next_check_at&&+new Date(r.next_check_at)>+when))return {existing:r};
     if(r.attempts>=8||!validInvoice(r.invoice_id)||!validFinal(r.amount,r.final_amount_rial)){await updateState(c,r.order_id,'review','VERIFY_RETRY_EXHAUSTED');return {existing:await orderFor(c,session,r.order_id)}}
     const cred=await one(c,'SELECT * FROM billing_bluepal_credentials WHERE revision=$1',[r.credential_revision]);if(!cred||cred.provider!==providerId||cred.mode!=='live')throw err('credential_unavailable');
@@ -120,7 +123,10 @@ export function createBluePalService(pool,{enabled=false,masterKey,publicOrigin,
      const latest=await one(c,'SELECT s.ends_at FROM billing_subscriptions s LEFT JOIN billing_payments p ON p.order_id=s.order_id WHERE s.tenant_id=$1 AND s.revoked_at IS NULL AND (s.order_id IS NULL OR (p.order_id IS NOT NULL AND p.refunded_at IS NULL)) ORDER BY s.ends_at DESC LIMIT 1',[o.tenant_id]);const starts=new Date(Math.max(+when,latest?+new Date(latest.ends_at):0)),ends=new Date(+starts+o.duration_days*86400000);
      await c.query('INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)',[randomUUID(),o.id,o.tenant_id,o.plan_id,o.plan_version_id,JSON.stringify(o.limits),starts,ends]);
      await c.query("UPDATE billing_orders SET state='paid' WHERE id=$1",[o.id]);await c.query('UPDATE billing_bluepal_attempts SET provider_transaction_id=$2 WHERE order_id=$1',[r.order_id,result.transactionId]);await updateState(c,r.order_id,'verified',null);
-    }else if(result.state==='pending'){await c.query('UPDATE billing_bluepal_attempts SET attempts=0 WHERE order_id=$1',[r.order_id]);await updateState(c,r.order_id,'pending',null,new Date(+when+(+new Date(r.expires_at)>+when?60000:r.webhook_received_at?60000:300000)));}
+    }else if(result.state==='pending'){
+     const age=+when-+new Date(r.created_at),stale=age>=86400000;
+     await c.query('UPDATE billing_bluepal_attempts SET attempts=0 WHERE order_id=$1',[r.order_id]);await updateState(c,r.order_id,stale?'review':'pending',stale?'OPEN_INVOICE_AGE':null,new Date(+when+(age<3600000?60000:300000)));
+    }
     else if(result.state==='retry'&&r.attempts<8){await updateState(c,r.order_id,'pending','VERIFY_TEMPORARY',new Date(+when+15000*2**(r.attempts-1)));}
     else if(result.state==='failed'){await updateState(c,r.order_id,'failed','PROVIDER_FAILED');}
     else{await updateState(c,r.order_id,'review','VERIFY_REVIEW');}
@@ -132,13 +138,13 @@ export function createBluePalService(pool,{enabled=false,masterKey,publicOrigin,
   if(!enabled)return {received:true};
   const id=numericId(payload?.invoice_id);
   if(payload?.success!==true||payload.event!=='payment.completed'||payload.status!=='PAID'||payload.mode!=='live'||!id||!validFinal(payload.amount,payload.final_amount))return null;
-  await pool.query(`UPDATE billing_bluepal_attempts a SET webhook_received_at=now(),next_check_at=CASE WHEN a.last_error_code IS NULL THEN LEAST(a.next_check_at,now()) ELSE a.next_check_at END FROM billing_orders o
-    WHERE a.order_id=o.id AND a.provider='blupal.top' AND a.invoice_id=$1 AND o.amount=$2 AND a.final_amount_rial=$3 AND a.state='pending' AND a.webhook_received_at IS NULL`,[id,payload.amount,payload.final_amount]);
+  await pool.query(`UPDATE billing_bluepal_attempts a SET webhook_received_at=now(),state=CASE WHEN a.state='review' THEN 'pending' ELSE a.state END,next_check_at=CASE WHEN a.last_error_code IS NULL OR a.last_error_code='OPEN_INVOICE_AGE' THEN LEAST(a.next_check_at,now()) ELSE a.next_check_at END FROM billing_orders o
+    WHERE a.order_id=o.id AND a.provider='blupal.top' AND a.invoice_id=$1 AND o.amount=$2 AND a.final_amount_rial=$3 AND (a.state='pending' OR a.state='review' AND a.last_error_code='OPEN_INVOICE_AGE') AND (a.webhook_received_at IS NULL OR a.webhook_received_at<now()-interval '10 minutes')`,[id,payload.amount,payload.final_amount]);
   return {received:true};
  },
  async reconcileDue(){
   if(!enabled)return {checked:0};
-  const rows=await many(pool,`SELECT order_id FROM billing_bluepal_attempts WHERE provider='blupal.top' AND ((state='pending' AND (next_check_at IS NULL OR next_check_at<=$1)) OR (state='checking' AND lease_until<=$1) OR (state='requesting' AND created_at<$1::timestamptz-interval '30 seconds')) ORDER BY webhook_received_at DESC NULLS LAST,next_check_at NULLS FIRST,created_at LIMIT 4`,[now()]);
+  const rows=await many(pool,`SELECT order_id FROM billing_bluepal_attempts WHERE provider='blupal.top' AND ((state='pending' AND (next_check_at IS NULL OR next_check_at<=$1)) OR (state='checking' AND lease_until<=$1) OR (state='requesting' AND created_at<$1::timestamptz-interval '30 seconds')) ORDER BY next_check_at NULLS FIRST,webhook_received_at DESC NULLS LAST,created_at LIMIT 4`,[now()]);
   let checked=0,failed=0;for(const row of rows){try{await verifyOrder(null,row.order_id,null,true);checked++;}catch{failed++;/* durable pending or interrupted lease is retried */}}
   return {checked,failed};
  },
@@ -152,6 +158,19 @@ export function createBluePalService(pool,{enabled=false,masterKey,publicOrigin,
     await c.query('UPDATE billing_blupal_admission SET sandbox_revision=$1,sandbox_verified_at=$2,active_revision=NULL,updated_at=$2 WHERE singleton',[cred.revision,now()]);await audit(c,principal,'admin.bluepal.sandbox_verified',cred.revision);
    });
    return {sandboxVerified:true};
+  }
+  if(body?.action==='resolve-no-invoice'){
+   // No provider cancellation or payment is invented. This is only an explicit
+   // operator attestation that the merchant dashboard has no matching invoice.
+   if(body.confirm!==true||body.providerDashboardChecked!==true)throw err('confirmation_required');
+   if(!validId(body.orderId))throw err('invalid_order');
+   return transaction(pool,async c=>{await owner(c,principal);const initial=await one(c,'SELECT tenant_id,payer_id FROM billing_bluepal_attempts WHERE order_id=$1',[body.orderId]);if(!initial)throw err('order_not_found');
+    await one(c,'SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[initial.tenant_id]);
+    const session={tenantId:initial.tenant_id,userId:initial.payer_id};const r=await orderFor(c,session,body.orderId);
+    if(!r||r.provider!==providerId||r.state!=='review'||r.last_error_code!=='REQUEST_UNCERTAIN'||r.invoice_id)throw err('order_conflict');
+    await updateState(c,r.order_id,'failed','OWNER_CONFIRMED_NO_INVOICE');await audit(c,principal,'admin.blupal.confirm_no_invoice',r.order_id);
+    return cleanOrder(await orderFor(c,session,r.order_id));
+   });
   }
   if(body?.action==='reconcile'){if(body.confirm!==true)throw err('confirmation_required');return verifyOrder(null,body.orderId,principal);}
   return transaction(pool,async c=>{await owner(c,principal);if(!body)return status(c);
@@ -208,7 +227,7 @@ export function createBluePalService(pool,{enabled=false,masterKey,publicOrigin,
    let outcome;try{outcome=await provider.request(unseal(key,claim.cred),{amountRial:claim.p.amount_toman*10})}catch{}
    return transaction(pool,async c=>{const r=await orderFor(c,session,claim.id);if(!r||r.state!=='requesting')throw err('order_conflict');
     if(!outcome){await updateState(c,claim.id,'review','REQUEST_UNCERTAIN');}
-    else{await c.query("UPDATE billing_orders SET state='checkout',checkout_id=$2,checkout_at=$3 WHERE id=$1 AND state='pending'",[claim.id,'blupal:invoice:'+outcome.invoiceId,now()]);await c.query("UPDATE billing_bluepal_attempts SET state='pending',invoice_id=$2,next_check_at=$3,payment_token=$4,final_amount_rial=$5 WHERE order_id=$1",[claim.id,outcome.invoiceId,now(),extractToken(outcome.paymentUrl,'live'),outcome.finalAmountRial]);}return cleanOrder(await orderFor(c,session,claim.id),activeCheckout(await currentCredential(c),await admission(c)),now());
+    else{await c.query("UPDATE billing_orders SET state='checkout',checkout_id=$2,checkout_at=$3 WHERE id=$1 AND state='pending'",[claim.id,'blupal:invoice:'+outcome.invoiceId,now()]);await c.query("UPDATE billing_bluepal_attempts SET state='pending',invoice_id=$2,next_check_at=$3,payment_token=$4,final_amount_rial=$5,provider_expires_at=$6 WHERE order_id=$1",[claim.id,outcome.invoiceId,now(),extractToken(outcome.paymentUrl,'live'),outcome.finalAmountRial,outcome.expiresAt]);}return cleanOrder(await orderFor(c,session,claim.id),activeCheckout(await currentCredential(c),await admission(c)),now());
    });
   }
   if(body.action==='verify')return verifyOrder(session,body.orderId);

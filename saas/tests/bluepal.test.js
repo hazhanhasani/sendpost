@@ -7,7 +7,7 @@ const config={mode:'live',apiKey:'blu_live_fixture'};
 const invoice={success:true,invoice_id:123,amount:1990000,final_amount:1990123,status:'PENDING',mode:'live',payment_link:goodUrl,expires_at:null};
 test('provider uses exact blupal.top invoice contract in integer rial and never follows redirects',async()=>{
  const calls=[];const client=createBluePalClient({fetchImpl:async(url,options)=>{calls.push({url,options});return Response.json(calls.length===1?invoice:{...invoice,status:'PAID',transaction_id:456});}});
- assert.deepEqual(await client.request(config,{amountRial:1990000}),{invoiceId,paymentUrl:goodUrl,finalAmountRial:1990123});
+ assert.deepEqual(await client.request(config,{amountRial:1990000}),{invoiceId,paymentUrl:goodUrl,finalAmountRial:1990123,expiresAt:null});
  assert.equal(calls[0].url,'https://blupal.top/api/v1/invoices/create');assert.equal(calls[0].options.redirect,'error');assert.equal(calls[0].options.headers['X-API-Key'],'blu_live_fixture');assert.equal(calls[0].options.headers.Authorization,undefined);assert.deepEqual(JSON.parse(calls[0].options.body),{amount:1990000});
  assert.deepEqual(await client.verify(config,invoiceId,1990000,1990123),{state:'verified',transactionId:'456'});assert.equal(calls[1].url,'https://blupal.top/api/v1/invoices/123');
 });
@@ -35,20 +35,20 @@ import {randomUUID} from 'node:crypto';
 test('real PostgreSQL ledger, tenant checks, immutable price, credentials, duplicate and mismatch protection',async()=>{
  const db=new PGlite();let at=Date.now();const clock=()=>new Date(at),ownerId=randomUUID(),inviteId=randomUUID(),userId='8000000000000001',tenantId='t1',session={userId,tenantId,authMode:'web'},masterKey=Buffer.alloc(32,23);
  try{
-  for(const path of ['../migrations/0001-core.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0003-private-web.sql','../billing/001_billing.sql','../billing/refund-migrations/0001-refunds.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../billing/bluepal-migrations/0001-bluepal.sql','../billing/bluepal-migrations/0003-cost-assumptions.sql','../billing/bluepal-migrations/0004-blupal-provider.sql'])await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0003-private-web.sql','../billing/001_billing.sql','../billing/refund-migrations/0001-refunds.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../billing/bluepal-migrations/0001-bluepal.sql','../billing/bluepal-migrations/0003-cost-assumptions.sql','../billing/bluepal-migrations/0004-blupal-provider.sql','../billing/bluepal-migrations/0005-blupal-recovery.sql'])await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
   const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.affectedRows??r.rows.length};};const pool={query,connect:async()=>({query,release(){}})};
   await query("INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES($1,'owner','super_admin','unused','unused',true)",[ownerId]);
   await query("INSERT INTO saas_users(id,display_name) VALUES($1,'test')",[userId]);await query("INSERT INTO saas_tenants(id,name) VALUES($1,'test')",[tenantId]);await query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES($1,$2,'customer')",[tenantId,userId]);
   await query("INSERT INTO saas_web_invites(id,owner_id,label,issued_at,claim_until,valid_until,claimed_at,user_id,tenant_id,login_name) VALUES($1,$2,'test',now()-interval '1 hour',now()+interval '1 hour',now()+interval '2 hours',now(),$3,$4,'tester')",[inviteId,ownerId,userId,tenantId]);
   await db.exec("INSERT INTO billing_plans(id,name,active) VALUES('p','Basic',true); INSERT INTO billing_plan_versions(id,plan_id,name,amount,currency,duration_days,limits) VALUES('v','p','Basic',100,'XTR',30,'{}'); UPDATE billing_plans SET current_version_id='v' WHERE id='p';");
   const auth=createAdminAuth({transaction:fn=>fn({getSession:async()=>({id:ownerId,role:'super_admin',username:'owner'})})},{masterKey});const principal=await auth.authenticate('a'.repeat(43));
-  let requests=0,verifies=0,amount=1990000,mismatch=false,paid=true,transactionOverride=null;const invoices=new Map();const fetchImpl=async(url,options)=>{
+  let requests=0,verifies=0,amount=1990000,mismatch=false,paid=true,transactionOverride=null,uncertainCreate=false;const invoices=new Map();const fetchImpl=async(url,options)=>{
    if(options.headers['X-API-Key'].startsWith('blu_test_')){
     if(url.endsWith('/create'))return Response.json({...invoice,invoice_id:900,amount:100000,final_amount:100123,mode:'sandbox',payment_link:'https://blupal.top/sandbox/payment/TEST900'});
     if(url.endsWith('/simulate'))return Response.json({success:true,status:'PAID',invoice_id:900,transaction_id:901});
     return Response.json({...invoice,invoice_id:900,amount:100000,final_amount:100123,mode:'sandbox',status:'PAID',transaction_id:901});
    }
-   if(url.endsWith('/create')){requests++;amount=JSON.parse(options.body).amount;invoices.set(requests,amount);return Response.json({...invoice,invoice_id:requests,amount,final_amount:amount+123,payment_link:'https://blupal.top/payment/TEST'+requests})}
+   if(url.endsWith('/create')){requests++;if(uncertainCreate)throw Error('network timeout fixture');amount=JSON.parse(options.body).amount;invoices.set(requests,amount);return Response.json({...invoice,invoice_id:requests,amount,final_amount:amount+123,payment_link:'https://blupal.top/payment/TEST'+requests})}
    verifies++;const id=Number(url.split('/').at(-1)),a=invoices.get(id);return Response.json({...invoice,invoice_id:id,status:paid?'PAID':'PENDING',transaction_id:transactionOverride??id+100,amount:mismatch?a+1:a,final_amount:a+123});
   };
   const make=enabled=>createBluePalService(pool,{enabled,masterKey,publicOrigin:'https://obs.bluepanel.sbs',fetchImpl,clock});const service=make(true);
@@ -90,7 +90,7 @@ test('real PostgreSQL ledger, tenant checks, immutable price, credentials, dupli
   const requestId=randomUUID(),start={action:'start',planVersionId:'v',expectedPriceId:p1.priceId,requestId,confirm:true};await assert.rejects(make(false).customer(session,start),{code:'bluepal_disabled'});
   const o=await service.customer(session,start);assert.equal(o.amountToman,199000);assert.equal(o.finalAmountRial,1990123);assert.equal(o.state,'pending');assert.equal(requests,1);
   assert.equal((await make(false).customer(session)).orders[0].paymentUrl,null);
-  at+=1800001;assert.equal((await service.customer(session)).orders[0].paymentUrl,null);
+  at+=1800001;assert.equal((await service.customer(session)).orders[0].paymentUrl,'https://blupal.top/payment/TEST1');
   const p2=await service.admin(principal,{action:'set-price',planVersionId:'v',amountToman:299000,expectedPriceId:p1.priceId,confirm:true});assert.equal((await service.customer(session,start)).orderId,o.orderId);assert.equal(requests,1);
   paid=false;
   await service.webhook({success:true,event:'payment.completed',invoice_id:1,status:'PAID',mode:'live',amount:1990000,final_amount:1990123,payer_card:'do-not-store'});
@@ -123,7 +123,24 @@ assert.deepEqual(payment,{amount:1990000,currency:'IRR'});assert.equal((await qu
   assert.equal((await query('SELECT count(*)::int AS n FROM billing_subscriptions')).rows[0].n,2);
   assert.equal((await service.admin(principal,{action:'deactivate',expectedRevision:newLive.revision,confirm:true})).enabled,false);
   assert.equal((await service.customer(session)).enabled,false);
-  const status=await service.admin(principal);assert.equal(status.revenue.grossrial??status.revenue.grossRial,'4980246');assert.ok(!JSON.stringify(status).includes('blu_live_fixture123'));
+await service.admin(principal,{action:'activate',expectedRevision:newLive.revision,confirm:true});
+  transactionOverride=null;uncertainCreate=true;
+  const uncertain=await service.customer(standalone,{...start,expectedPriceId:p2.priceId,requestId:randomUUID()});
+  assert.equal(uncertain.state,'review');
+  await assert.rejects(service.customer(standalone,{...start,expectedPriceId:p2.priceId,requestId:randomUUID()}),{code:'checkout_outstanding'});
+  await assert.rejects(service.admin(principal,{action:'resolve-no-invoice',orderId:uncertain.orderId,confirm:true}),{code:'confirmation_required'});
+  assert.equal((await service.admin(principal,{action:'resolve-no-invoice',orderId:uncertain.orderId,providerDashboardChecked:true,confirm:true})).state,'failed');
+  uncertainCreate=false;paid=false;
+  const aged=await service.customer(standalone,{...start,expectedPriceId:p2.priceId,requestId:randomUUID()});
+  at+=86400001;
+  assert.equal((await service.customer(standalone,{action:'verify',orderId:aged.orderId})).state,'review');
+  assert.equal((await service.customer(standalone)).orders.find(x=>x.orderId===aged.orderId).paymentUrl,aged.paymentUrl);
+  await assert.rejects(service.customer(standalone,{...start,expectedPriceId:p2.priceId,requestId:randomUUID()}),{code:'checkout_outstanding'});
+  await assert.rejects(service.admin(principal,{action:'resolve-no-invoice',orderId:aged.orderId,providerDashboardChecked:true,confirm:true}),{code:'order_conflict'});
+  paid=true;at+=300001;
+  assert.equal((await service.customer(standalone,{action:'verify',orderId:aged.orderId})).state,'verified');
+  assert.equal((await query('SELECT count(*)::int AS n FROM billing_subscriptions')).rows[0].n,3);
+  const status=await service.admin(principal);assert.equal(status.revenue.grossrial??status.revenue.grossRial,'7970369');assert.ok(!JSON.stringify(status).includes('blu_live_fixture123'));
   const sealed=(await query("SELECT sealed_key FROM billing_bluepal_credentials WHERE provider='blupal.top'")).rows[0].sealed_key;assert.ok(!sealed.includes('blu_live_fixture123'));
  }finally{await db.close()}
 });
