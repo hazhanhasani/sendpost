@@ -12,7 +12,7 @@ export function telegramLaunch(env=globalThis){
  const inside=location?.pathname===MINIAPP||Boolean(proof)||hash.has('tgWebAppVersion')||hash.has('tgWebAppPlatform');
  return {inside,proof,redirect:inside&&location?.pathname!==MINIAPP?MINIAPP+(location?.hash??''):null};
 }
-let inMiniApp=false;
+let inMiniApp=false,activeWrites=0;
 const customerRoles=['customer','channel manager'];
 const adminRoles=['super admin','administrator','finance manager','support agent','content moderator'];
 const roleKey=role=>{const key=typeof role==='string'?role.trim().toLowerCase().replace(/[_-]+/g,' '):'';return key==='admin'?'administrator':key;};
@@ -141,13 +141,14 @@ export async function api(endpoint, options={}, fetcher=globalThis.fetch) {
  if(typeof endpoint!=='string'||!sampleListQuery&&!/^\/subscription\/api\/(?:[a-z-]+\/)*[a-z-]+$/.test(endpoint))throw new Error('Rejected endpoint');
  const method=options.method??'GET';
  if(!['GET','POST'].includes(method)||sampleListQuery&&method!=='GET')throw new Error('Rejected method');
- const res=await fetcher(endpoint,{method,credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json',...(inMiniApp||options.workspace==='telegram'?{'X-Sendpost-Workspace':'telegram'}:{}),...(method==='POST'?{'Content-Type':'application/json',...(options.csrfToken?{'X-CSRF-Token':options.csrfToken}:{})}:{})},...(method==='POST'?{body:JSON.stringify(options.body)}:{}),signal:options.signal});
+ if(method==='POST')activeWrites++;
+ try{const res=await fetcher(endpoint,{method,credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json',...(inMiniApp||options.workspace==='telegram'?{'X-Sendpost-Workspace':'telegram'}:{}),...(method==='POST'?{'Content-Type':'application/json',...(options.csrfToken?{'X-CSRF-Token':options.csrfToken}:{})}:{})},...(method==='POST'?{body:JSON.stringify(options.body)}:{}),signal:options.signal});
  if(!res.ok){const e=new Error('Request failed');e.status=res.status;throw e;}
- return res.json();
+ return await res.json();}finally{if(method==='POST')activeWrites--;}
 }
-export async function telegramLogin(initData,fetcher=globalThis.fetch) {
+export async function telegramLogin(initData,fetcher=globalThis.fetch,signal) {
  if(typeof initData!=='string'||!initData.trim()||initData.length>16_384)throw new Error('Missing or invalid init data');
- return api(PATH+'auth/telegram',{method:'POST',workspace:'telegram',body:{initData}},fetcher);
+ return api(PATH+'auth/telegram',{method:'POST',workspace:'telegram',body:{initData},signal},fetcher);
 }
 export async function adminLogin(input,fetcher=globalThis.fetch){
  if(!input||typeof input!=='object'||Object.keys(input).some(k=>!['username','password','otp'].includes(k))||typeof input.username!=='string'||!input.username.trim()||input.username.length>128||typeof input.password!=='string'||!input.password||input.password.length>1024||typeof input.otp!=='string'||!/^\d{6}$/.test(input.otp))throw Error('invalid_credentials');
@@ -830,10 +831,11 @@ const miniAppCopy={
 };
 export function publicStateForStatus(status){return status===undefined?'checking':status===401?'signin':status===403?'forbidden':'unavailable';}
 function showPublic(mode){
- publicMode=mode;$('shell').hidden=true;$('public-login').hidden=false;$('skip-link').href='#public-title';
- $('public-form').replaceChildren();$('customer-note').hidden=mode==='checking';$('public-retry').hidden=mode==='checking';$('public-private').textContent=P('private');
+ publicMode=mode;$('shell').hidden=true;$('public-login').hidden=mode==='checking';$('session-progress').hidden=mode!=='checking';$('skip-link').hidden=mode==='checking';$('skip-link').href='#public-title';
+ if(mode==='checking')return;
+ $('public-form').replaceChildren();$('customer-note').hidden=false;$('public-retry').hidden=false;$('public-private').textContent=P('private');
  setText('public-art-title',P('art'));setText('public-art-subtitle',P('artSub'));setText('customer-title',P('customer'));setText('customer-detail',P('customerDetail'));setText('public-retry',P('retry'));
- if(inMiniApp&&mode!=='checking'){
+ if(inMiniApp){
   setText('public-title',miniAppCopy[lang].title);setText('public-intro',miniAppCopy[lang].detail);setText('customer-detail','');$('public-private').textContent='Telegram Mini App';return;
  }
  if(mode==='signin'){
@@ -850,15 +852,15 @@ function showPublic(mode){
    submit:async(route,body)=>{const r=await api(PATH+'auth/'+route,{method:'POST',body});if(!r?.ok)throw Error();await connect(false)}});
 
  }else{
-  setText('public-title',mode==='checking'?T('session'):mode==='forbidden'?T('forbidden'):T('network'));setText('public-intro','');
-  if(mode==='checking'){$('public-form').append(el('p','public-loading',T('loading')));}
+  setText('public-title',mode==='forbidden'?T('forbidden'):T('network'));setText('public-intro','');
  }
 }
 function showAuthenticated(){
- $('public-form').replaceChildren();$('public-login').hidden=true;$('shell').hidden=false;$('skip-link').href='#heading';
+ $('public-form').replaceChildren();$('public-login').hidden=true;$('session-progress').hidden=true;$('shell').hidden=false;$('skip-link').hidden=false;$('skip-link').href='#heading';
 }
 
 function updateActionButton(){
+ $('manual-shortcut').hidden=!canMutate('admin-subscriptions',session)||current?.id==='admin-subscriptions';$('manual-shortcut').textContent=M('admin-subscriptions');
  const button=$('mutation');const available=rendered&&canMutate(current?.id,session);button.hidden=!available;button.disabled=!available;
  if(available)button.textContent=M(current.id);
 }
@@ -1491,7 +1493,7 @@ function buildNav(){
 function select(id,focusHeading=false){
  const view=workspaceViews(session).find(v=>v.id===id);if(!view)return;
  $('search').hidden=['web-brief','admin-web-invites','bluepal','admin-bluepal'].includes(view.id);current=view;analyticsFilter=null;financeFilter=null;$('mutation-result').textContent='';sortKey=null;sortDirection=1;tableFilter='';tablePage=0;$('search').value='';setDrawer(false);
- buildNav();setText('heading',label(view));setText('path',T(view.group));if(focusHeading)$('heading').focus?.();loadView();
+ buildNav();setText('heading',label(view));setText('path',T(view.group));if(focusHeading)$('heading').focus?.();return loadView();
 }
 function renderMetrics(metrics){const wrapper=el('div','metric-groups');for(const group of metricGroups(metrics,lang)){const section=el('section','metric-section');section.append(el('h2','group-heading',group.label));const grid=el('div','metrics');for(const m of group.items){const tile=el('article','metric');const title=el('div','metric-label',m.label);const marker=el('span','metric-marker');marker.append(lineGraphic(m.icon,'metric-svg'));title.append(marker);tile.append(title,el('div','metric-value',numberText(m.value)),el('p','metric-description',m.detail));if(m.value===null)tile.classList.add('metric-unavailable');grid.append(tile);}section.append(grid);wrapper.append(section);}return wrapper;}
 function renderOverview(data){const wrapper=el('section','overview-card'),head=el('div','overview-header'),heading=el('div');heading.append(el('h2','',O('overview')),el('p','',O('intro')));head.append(heading);if(lastLoadedAt)head.append(el('span','overview-timestamp',O('loadedAt')+' '+new Intl.DateTimeFormat(lang,{hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(lastLoadedAt)));wrapper.append(head);if(data.metrics.length)wrapper.append(renderMetrics(data.metrics));else{const no=el('div','overview-empty');no.append(lineGraphic('chart','overview-empty-icon'),el('strong','',O('noMetrics')),el('p','',O('noMetricsDetail')));wrapper.append(no);}return wrapper;}
@@ -1732,10 +1734,10 @@ async function connect(allowTelegram=true){
   let data;
   const {proof,inside}=telegramLaunch();inMiniApp=inside;
   if(proof&&allowTelegram){
-   await telegramLogin(proof);
+   await telegramLogin(proof,globalThis.fetch,AbortSignal.timeout(15000));
    if(globalThis.history?.replaceState)globalThis.history.replaceState(null,'',MINIAPP);
   }
-  data=await api(PATH+'session');
+  data=await api(PATH+'session',{signal:AbortSignal.timeout(15000)});
   if(inMiniApp&&data?.authMode!=='telegram')throw Object.assign(Error('forbidden'),{status:403});
   if(data.user?.locale==='ar'&&!isValidLanguage(readSetting('lang'))){lang='en';applyPreferences()}
   if((data?.authMode==='telegram'||data?.linkedAccount===true)&&isValidLanguage(data.user?.locale)&&!isValidLanguage(readSetting('lang'))){lang=data.user.locale;applyPreferences()}
@@ -1744,6 +1746,53 @@ async function connect(allowTelegram=true){
   $('refresh').disabled=false;
   select(workspaceViews(data)[0].id);
  }catch(e){if(e.status===401||e.status===403)setUnauthorized(e.status);else{session=null;showPublic('unavailable');}}
+}
+export function releaseWatcher({current,read,busy,notice,reload,now=Date.now}){
+ const valid=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+ let pending=false,since=null,state=null,checking=false,reloaded=false;
+ function emit(next){if(state!==next){state=next;notice(next);}}
+ function tick(){
+  if(!pending||reloaded)return;
+  if(busy()){since=null;emit('waiting');return;}
+  if(since===null){since=now();emit('ready');}
+  if(now()-since>=3000){reloaded=true;reload();}
+ }
+ async function check(){
+  if(checking||reloaded||!valid(current))return;
+  checking=true;
+  try{
+   const next=await read();if(!valid(next))return;
+   if(next===current){pending=false;since=null;emit(null);return;}
+   pending=true;tick();
+  }catch{/* A network failure is not a release. */}finally{checking=false;}
+ }
+ return {check,tick};
+}
+function monitorReleases(){
+ // Telegram can replay a consumed signed launch proof on reload. This watcher
+ // is for standalone web; Mini App still shares the quiet startup flow.
+ if(inMiniApp)return;
+ const revision=document.querySelector('meta[name="sendpost-release"]')?.content;
+ if(!revision||!globalThis.location?.reload)return;
+ const touched=new Set(),field='input:not([type=hidden]):not([type=search]),textarea,select:not(#language):not(#public-language):not(#table-filter-value),[contenteditable=true]';
+ const mark=e=>{if(e.target?.matches?.(field)&&e.target.closest('form, #panel, dialog'))touched.add(e.target)};
+ document.addEventListener('input',mark,true);document.addEventListener('change',mark,true);
+ const copy={
+  fa:{ready:'نسخهٔ جدیدی در دسترس است. صفحه خودکار به‌روزرسانی می‌شود…',waiting:'نسخهٔ جدیدی در دسترس است. پس از پایان ویرایش، صفحه خودکار به‌روزرسانی می‌شود.'},
+  ckb:{ready:'وەشانێکی نوێ بەردەستە؛ پەڕەکە خۆکار نوێ دەکرێتەوە…',waiting:'وەشانێکی نوێ بەردەستە؛ دوای تەواوبوونی دەستکاری پەڕەکە نوێ دەکرێتەوە.'},
+  en:{ready:'A new version is available. Reloading automatically…',waiting:'A new version is available. The page will reload when you finish editing.'}
+ };
+ const w=releaseWatcher({current:revision,read:async()=>{
+  const r=await fetch('/subscription/version.json',{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});
+  if(!r.ok)return null;return (await r.json()).revision;
+ },busy:()=>{
+  for(const node of touched)if(!node.isConnected||node.closest('[hidden]'))touched.delete(node);
+  return document.hidden||activeWrites>0||!$('session-progress').hidden||!!document.querySelector('dialog[open]')||
+   !!document.activeElement?.matches(field)||touched.size>0;
+ },notice:state=>{$('release-notice').hidden=!state;if(state)setText('release-message',copy[lang][state]);},reload:()=>location.reload()});
+ void w.check();setInterval(()=>{if(!document.hidden)void w.check()},20000);
+ setInterval(w.tick,250);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)void w.check()});
 }
 function boot(){
  const launch=telegramLaunch();inMiniApp=launch.inside;
@@ -1757,7 +1806,8 @@ function boot(){
  $('theme').addEventListener('click',changeTheme);$('public-theme').addEventListener('click',changeTheme);$('public-retry').addEventListener('click',()=>connect());
  const toggle=e=>setDrawer(!$('shell').classList.contains('drawer'),e.target);$('menu').addEventListener('click',toggle);$('mobile-more').addEventListener('click',toggle);$('overlay').addEventListener('click',()=>setDrawer(false,'restore'));document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('shell').classList.contains('drawer'))setDrawer(false,'restore');});
  $('logout').addEventListener('click',async()=>{if(!session||$('logout').disabled)return;$('logout').disabled=true;try{await logout(session);setUnauthorized();}catch(e){if(e.status===401)setUnauthorized();else {$('mutation-result').textContent=M('logoutError');$('logout').disabled=false;}}});
+ $('manual-shortcut').addEventListener('click',async()=>{const identity=session;if(!canMutate('admin-subscriptions',identity))return;await select('admin-subscriptions',true);if(session===identity&&current?.id==='admin-subscriptions'&&rendered)await openMutation();});
  $('mutation').addEventListener('click',openMutation);$('refresh').addEventListener('click',()=>{$('mutation-result').textContent='';loadView();});$('search').addEventListener('input',()=>{tablePage=0;if(rendered)renderData(rendered);});
- connect();
+ connect();monitorReleases();
 }
 if(typeof document!=='undefined') document.addEventListener('DOMContentLoaded',boot);

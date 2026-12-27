@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 const web=name=>readFile(new URL('../web/'+name,import.meta.url),'utf8');
 test('unverified startup never displays dashboard shell, login has separate centered layout',async()=>{
  const html=await web('index.html');
- assert.match(html,/<section id="public-login"[^>]+aria-labelledby="public-title"/);
+ assert.match(html,/<section id="public-login"[^>]+hidden[^>]*aria-labelledby="public-title"/);
  assert.match(html,/<div class="shell" id="shell" hidden>/);
  assert.match(html,/id="public-form"/);
  assert.match(html,/id="public-language"/);
