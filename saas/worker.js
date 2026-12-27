@@ -9,7 +9,7 @@ import {createQueueRepository} from './queue/postgres.js';
 import {createQueueRunner} from './queue/runner.js';
 import {createPublisher} from './core/publisher.js';
 const env=process.env;
-if(env.SAAS_PUBLISH_ENABLED==='true'||env.SAAS_AI_ENABLED==='true'||env.SAAS_SOURCE_REFRESH_ENABLED==='true')throw Error('live_processing_not_certified');
+if(env.SAAS_PUBLISH_ENABLED==='true'||env.SAAS_AI_ENABLED==='true'||env.SAAS_SOURCE_REFRESH_ENABLED==='true'||env.SAAS_MEDIA_ENABLED==='true'||env.SAAS_MEDIA_UPLOAD_ENABLED==='true'||env.SAAS_MEDIA_DOWNLOAD_ENABLED==='true')throw Error('live_processing_not_certified');
 const pool=new Pool({connectionString:env.DATABASE_URL,max:2,connectionTimeoutMillis:4000});
 const redis=createClient({url:env.REDIS_URL,socket:{connectTimeout:4000}});redis.on('error',()=>console.error('worker_redis_error'));pool.on('error',()=>console.error('worker_database_error'));
 await redis.connect();

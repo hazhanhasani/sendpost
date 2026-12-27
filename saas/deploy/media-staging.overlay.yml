@@ -1,0 +1,22 @@
+# NEVER include in current staging deployment or the normal upgrade script.
+# Separate reviewed opt-in after the media pipeline is certified.
+services:
+  api:
+    volumes:
+      - type: bind
+        source: /opt/sendpost-subscription-media/protected
+        target: /var/lib/sendpost/media
+        read_only: false
+        bind:
+          create_host_path: false
+          propagation: rprivate
+    secrets:
+      - source: commercial_media_key
+        target: /run/secrets/commercial_media_key
+      - source: commercial_media_config
+        target: /run/secrets/commercial_media_config
+secrets:
+  commercial_media_key:
+    file: /opt/sendpost-subscription-media/media_master_key
+  commercial_media_config:
+    file: /opt/sendpost-subscription-media/config.json

@@ -1,5 +1,6 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
+import {isMediaBridgeRoute} from './media-http.js';
 import {exactQuery,financeQuery} from './query.js';
 import {validateInitData,createSession,readSession,requireCsrf} from './auth.js';
 const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
@@ -23,7 +24,7 @@ const sectionQueries={
  profiles:['SELECT id,title,profile FROM saas_channels WHERE tenant_id=$1 LIMIT 100',['id','title','profile']]
 };
 const files={'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService}){
+export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -83,6 +84,17 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
    // Admin requires separate enrolled MFA; Telegram login alone is not sufficient.
    if(path.startsWith('/subscription/api/admin/')||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'privileged_mfa_required'});
    const key='saas:api:'+u.id;const count=await redis.incr(key);if(count===1)await redis.expire(key,60);if(count>120)return send(res,429,{error:'rate_limit'});
+   const bridgeSection=path.slice('/subscription/api/'.length);
+   if(isMediaBridgeRoute(bridgeSection)){
+    if(method==='POST')requireCsrf(session.csrf,req.headers['x-csrf-token']);
+    if(!mediaBridge)return send(res,503,{error:'media_unavailable'});
+    if(['media-upload','media-download'].includes(bridgeSection)){
+     const mk='saas:'+bridgeSection+':'+u.id;const n=await redis.incr(mk);if(n===1)await redis.expire(mk,60);if(n>(bridgeSection==='media-upload'?2:12))return send(res,429,{error:'rate_limit'});
+    }
+    const r=await mediaBridge({section:bridgeSection,method,req,url,user:u});
+    if(r.bytes){res.writeHead(r.status,{...headers,...r.headers});return res.end(r.bytes)}
+    return send(res,r.status,r.body);
+   }
    if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(['notification-preferences','notification-read'].includes(section)){
     if(!notificationService)return send(res,503,{error:'notification_unavailable'});
     const b=await body(req),field=section==='notification-preferences'?'preferences':'notificationId';
