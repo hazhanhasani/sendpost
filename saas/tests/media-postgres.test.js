@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {createMediaRepository} from '../media/postgres.js';
 import {createMediaService,createPrivateMediaStorage} from '../media/index.js';
+import {fixtureQuarantine} from './fixtures/media-validation.js';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -14,7 +15,7 @@ test('real PostgreSQL media migration, tenant RLS, quota race and consent lifecy
  const schema='media_test_'+randomUUID().replaceAll('-',''),role=schema+'_app',admin=await pool.connect();let restricted;const root=await mkdtemp(join(tmpdir(),'sendpost-media-pg-'));
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../media/migrations/0001-media.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../media/migrations/0001-media.sql','../media/migrations/0002-media-validation.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query("INSERT INTO saas_users(id,display_name) VALUES ('42','A'),('84','B')");
   await admin.query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES ('a','42','customer'),('b','84','channel_manager')");
@@ -31,11 +32,12 @@ test('real PostgreSQL media migration, tenant RLS, quota race and consent lifecy
   }
   restricted=new Pool({connectionString:url,options:'-c search_path='+schema+' -c role='+role,max:4});
   const storage=await createPrivateMediaStorage({root,masterKey:Buffer.alloc(32,7),maxDiskBytes:4096,minFreeBytes:0});
-  const media=createMediaService(createMediaRepository(restricted),{storage,limits:{maxFileBytes:100,maxTenantBytes:200,maxTenantAssets:2}});
+  const media=createMediaService(createMediaRepository(restricted),{storage,quarantine:fixtureQuarantine(),limits:{maxFileBytes:100,maxTenantBytes:200,maxTenantAssets:2}});
   const scope={tenantId:'a',actorId:'42',channelId:'-10012345'},input={...scope,bytes:Buffer.from('allowed note'),mime:'text/plain',filename:'a.txt',consent:true,rights:'owner_provided',evidence:'I created this'};
   const race=await Promise.all([media.upload(input),media.upload({...input,bytes:Buffer.from('another allowed note')})]);
   assert.equal(race.filter(x=>x.ok).length,1);assert.equal(race.find(x=>!x.ok).code,'media_limit');
   const a=race.find(x=>x.ok).asset;assert.equal((await media.list(scope)).length,1);
+  await admin.query('BEGIN');await admin.query("SELECT set_config('app.tenant_id','a',true)");const proof=(await admin.query('SELECT validation FROM saas_media_assets WHERE id=$1',[a.id])).rows[0].validation;await admin.query('COMMIT');assert.equal(proof.scanner,'fixture-scanner');assert.equal(proof.decoder,'fixture-decoder');assert.equal(proof.digest,undefined);
   assert.equal(await media.read({...scope,tenantId:'b',actorId:'84',channelId:'-10067890',assetId:a.id}),null);
   assert.equal((await restricted.query('SELECT * FROM saas_media_assets')).rowCount,0);
   await admin.query("UPDATE billing_subscriptions SET revoked_at=now() WHERE tenant_id='a'");

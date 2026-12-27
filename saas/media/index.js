@@ -1,3 +1,4 @@
+import {inspectQuarantined} from './quarantine.js';
 import {createCipheriv,createDecipheriv,createHmac,hkdfSync,randomBytes,randomUUID} from 'node:crypto';
 import {constants} from 'node:fs';
 import {lstat,realpath,readdir,open,link,unlink,statfs} from 'node:fs/promises';
@@ -87,7 +88,7 @@ export async function createPrivateMediaStorage({root,masterKey,maxDiskBytes,min
  };
 }
 const metadata=r=>({id:r.id,filename:r.filename,mime:r.mime,kind:r.kind,size:r.size,rights:r.rights,createdAt:r.createdAt});
-export function createMediaService(repository,{storage,limits,clock=()=>Date.now()}={}){
+export function createMediaService(repository,{storage,limits,quarantine,clock=()=>Date.now()}={}){
  if(!repository?.scoped||!storage?.put||!validLimits(limits))throw Error('invalid_media_service');
  const scoped=(i,mode,fn)=>scopeOK(i)?repository.scoped(i,mode,fn):Promise.resolve(null);
  return {
@@ -98,9 +99,13 @@ export function createMediaService(repository,{storage,limits,clock=()=>Date.now
     const caps={maxFileBytes:Math.min(limits.maxFileBytes,planLimits.maxFileBytes),maxTenantBytes:Math.min(limits.maxTenantBytes,planLimits.maxTenantBytes),maxTenantAssets:Math.min(limits.maxTenantAssets,planLimits.maxTenantAssets)};
     if(file.size>caps.maxFileBytes)return fail('media_limit');
     const digest=storage.digest(i,file.bytes);const prior=await tx.find(digest);
-    if(prior){await storage.get(prior);return {ok:true,duplicate:true,asset:metadata(prior)}}
-    const usage=await tx.usage();if(usage.count>=caps.maxTenantAssets||usage.bytes+file.size>caps.maxTenantBytes)return fail('media_limit');
-    const r={tenantId:i.tenantId,channelId:i.channelId,id:randomUUID(),filename:file.filename,mime:file.mime,kind:file.kind,size:file.size,digest,rights:file.rights,evidence:file.evidence,actorId:i.actorId,createdAt:new Date(clock()).toISOString()};
+    if(!prior){const usage=await tx.usage();if(usage.count>=caps.maxTenantAssets||usage.bytes+file.size>caps.maxTenantBytes)return fail('media_limit');}
+    // Permission and quotas precede inspection. Dedup is not a scanner bypass.
+    const verdict=await inspectQuarantined(quarantine,file);
+    if(!verdict.ok)return fail(verdict.code);
+    if(!await tx.recheckEntitlement())return fail('media_not_available');
+    if(prior){await storage.get(prior);const verified=await tx.revalidate({...prior,validation:verdict.attestation});return {ok:true,duplicate:true,asset:metadata(verified)}}
+    const r={tenantId:i.tenantId,channelId:i.channelId,id:randomUUID(),filename:file.filename,mime:file.mime,kind:file.kind,size:file.size,digest,rights:file.rights,evidence:file.evidence,actorId:i.actorId,createdAt:new Date(clock()).toISOString(),validation:verdict.attestation};
     if(!await storage.put(r,file.bytes))return fail('media_storage_limit');
     const saved=await tx.insert(r);return {ok:true,duplicate:false,asset:metadata(saved)};
    });

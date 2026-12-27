@@ -4,18 +4,19 @@ import {mkdtemp,chmod,rm,readdir,readFile,writeFile,symlink} from 'node:fs/promi
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createPrivateMediaStorage,createMediaService,validateMedia} from '../media/index.js';
+import {fixtureQuarantine} from './fixtures/media-validation.js';
 
 const key=Buffer.alloc(32,42), scope={tenantId:'tenant-a',actorId:'123',channelId:'-10012345'};
 const data=Buffer.from('A customer document.\n');
 const input={...scope,bytes:data,mime:'text/plain',filename:'note.txt',consent:true,rights:'owner_provided',evidence:'I created this'};
 const limits={maxFileBytes:1024,maxTenantBytes:2048,maxTenantAssets:2};
-async function setup(t,opts={}){
+async function setup(t,opts={},quarantine=fixtureQuarantine()){
  const root=await mkdtemp(join(tmpdir(),'sendpost-media-'));await chmod(root,0o700);t.after(()=>rm(root,{recursive:true,force:true}));
  const storage=await createPrivateMediaStorage({root,masterKey:key,maxDiskBytes:4096,minFreeBytes:0,...opts});
  const rows=[];let enabled=true;let active=true;
  const repository={async scoped(i,mode,fn){if(i.tenantId!=='tenant-a'||i.actorId!=='123'||i.channelId!=='-10012345'||!enabled||(mode==='upload'&&!active))return null;
- return fn({async find(digest){return rows.find(r=>r.digest===digest)||null},async usage(){return {count:rows.length,bytes:rows.reduce((n,r)=>n+r.size,0)}},async insert(r){rows.push(r);return r},async get(id){return rows.find(r=>r.id===id)||null},async list(){return rows},async remove(id){const idx=rows.findIndex(r=>r.id===id);if(idx<0)return false;rows.splice(idx,1);return true}},limits)}};
- return {root,storage,rows,service:createMediaService(repository,{storage,limits}),disable(){enabled=false},expire(){active=false}};
+ return fn({async recheckEntitlement(){return active},async find(digest){return rows.find(r=>r.digest===digest)||null},async usage(){return {count:rows.length,bytes:rows.reduce((n,r)=>n+r.size,0)}},async insert(r){rows.push(r);return r},async revalidate(r){return rows.find(x=>x.id===r.id)},async get(id){return rows.find(r=>r.id===id)||null},async list(){return rows},async remove(id){const idx=rows.findIndex(r=>r.id===id);if(idx<0)return false;rows.splice(idx,1);return true}},limits)}};
+ return {root,storage,rows,service:createMediaService(repository,{storage,limits,quarantine}),disable(){enabled=false},expire(){active=false}};
 }
 test('validate only narrow media formats and reject path input, spoofed bytes and HTML',()=>{
  assert.equal(validateMedia(input,limits).mime,'text/plain');
@@ -63,4 +64,17 @@ test('valid synthetic signature examples across all four kinds',()=>{
 });
 test('missing subscription media entitlement fails closed even when server caps allow',async t=>{
  const x=await setup(t);const service=createMediaService({scoped:async(i,m,fn)=>fn({},null)},{storage:x.storage,limits});assert.equal((await service.upload(input)).code,'media_limit');
+});
+
+test('unconfigured or malicious quarantine never writes, and no duck-typed bypass',async t=>{
+ const x=await setup(t,{},null);assert.equal((await x.service.upload(input)).code,'media_validation_unavailable');assert.deepEqual(await readdir(x.root),[]);
+ const y=await setup(t,{},fixtureQuarantine({verdict:'infected'}));assert.equal((await y.service.upload(input)).code,'media_malware_detected');assert.deepEqual(await readdir(y.root),[]);
+ const z=await setup(t,{}, {inspect:async()=>({ok:true})});assert.equal((await z.service.upload(input)).code,'media_validation_unavailable');assert.deepEqual(await readdir(z.root),[]);
+});
+test('dedup retry is revalidated and does not bypass malware verdict; unauthorized input never reaches scanner',async t=>{
+ let verdict='clean',calls=0;
+ const x=await setup(t,{},fixtureQuarantine({scan:()=>{calls++;return verdict}}));
+ assert.equal((await x.service.upload({...input,actorId:'999'})).ok,false);assert.equal(calls,0);
+ assert.equal((await x.service.upload(input)).ok,true);assert.equal(calls,1);
+ verdict='infected';assert.equal((await x.service.upload(input)).code,'media_malware_detected');assert.equal(calls,2);assert.equal((await readdir(x.root)).length,1);
 });

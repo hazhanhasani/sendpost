@@ -1,3 +1,4 @@
+import {exactQuery,financeQuery} from './query.js';
 import {canAdmin} from '../admin/auth.js';
 const cols=(keys)=>keys.map(key=>({key}));
 const spec={
@@ -39,8 +40,35 @@ export function validatePlan(p){
  const ai=l.ai===undefined?undefined:validateAI(l.ai);if(l.ai!==undefined&&(!ai||!l.postTypes.includes('text')))return null;
  return {planId:p.planId,name:p.name.trim(),amount:p.amount,durationDays:p.durationDays,active:p.active,limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes],...(ai?{ai}:{}),...(media?{media:structuredClone(media)}:{})}}
 }
-export function createAdminApi(store,repo,botConfiguration,promptService,sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin){
- return async function({principal,section,method,body}){
+export function createAdminApi(store,repo,botConfiguration,promptService,sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem){
+ return async function({principal,section,method,body,query}){
+  if(section==='readiness'){
+   if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
+   if(method!=='GET')return {status:405,body:{error:'method_not_allowed'}};
+   if(!launchReadiness)return {status:503,body:{error:'readiness_unavailable'}};
+   try{exactQuery(query,[]);return {status:200,body:await launchReadiness.status(principal)}}catch{return {status:503,body:{error:'readiness_unavailable'}}}
+  }
+  if(['finance-report','finance-report-csv'].includes(section)){
+   if(!canAdmin(principal,'billing.read'))return {status:403,body:{error:'permission_denied'}};
+   if(method!=='GET')return {status:405,body:{error:'method_not_allowed'}};
+   if(!financeReporting)return {status:503,body:{error:'finance_unavailable'}};
+   try{const x=financeQuery(query,true);const r=await financeReporting[section==='finance-report'?'adminReport':'adminCsv']({principal,...x});return section==='finance-report'?{status:200,body:r}:{status:200,attachment:r}}catch(e){const code=['ACCESS_DENIED','EXPORT_ROW_LIMIT','TENANT_SCOPE_TOO_LARGE'].includes(e?.code)?e.code:'invalid_finance_request';return {status:code==='ACCESS_DENIED'?403:400,body:{error:code}}}
+  }
+  if(['schedule-config','schedule-preview'].includes(section)){
+   const perm=method==='POST'?'channels.write':'channels.read';
+   if(!canAdmin(principal,perm)||!['super_admin','administrator'].includes(principal.role))return {status:403,body:{error:'permission_denied'}};
+   if(!scheduleSubsystem)return {status:503,body:{error:'schedule_unavailable'}};
+   try{
+    if(method==='POST'){
+     if(section!=='schedule-config'||!exact(body,['tenantId','channelId','cadence','jitterMinutes','enabled','expectedRevision','quotaTimezone']))return {status:400,body:{error:'invalid_request'}};
+     const {tenantId,...input}=body;const r=await scheduleSubsystem.admin.configure(principal,tenantId,input);return {status:r.ok?200:409,body:{...r,planningEnabled:false}};
+    }
+    if(section==='schedule-preview'){const x=exactQuery(query,['tenantId','day']);if(!x.tenantId||!x.day)return {status:400,body:{error:'invalid_request'}};const r=await scheduleSubsystem.admin.preview(principal,x.tenantId,{day:x.day});return {status:r.ok?200:409,body:{...r,planningEnabled:false}}}
+    const x=exactQuery(query,['tenantId']);const tenants=x.tenantId?[{id:x.tenantId}]:(await store.query('SELECT id FROM saas_tenants ORDER BY created_at DESC LIMIT 100')).rows,items=[];
+    for(const t of tenants){const r=await scheduleSubsystem.admin.listConfig(principal,t.id);if(!r.ok)return {status:403,body:{error:'permission_denied'}};items.push(...r.items.map(y=>({...y,tenantId:t.id})));if(items.length>=200)break}
+    return {status:200,body:{items:items.slice(0,200),planningEnabled:false}};
+   }catch{return {status:400,body:{error:'invalid_schedule_request'}}}
+  }
   if(['users','channels'].includes(section)&&method==='POST'){
    const perm=section==='users'?'users.write':'channels.write';
    if(!canAdmin(principal,perm)||!['super_admin','administrator'].includes(principal.role))return {status:403,body:{error:'permission_denied'}};
