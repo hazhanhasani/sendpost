@@ -7,6 +7,7 @@ import {createBillingService} from '../billing/service.js';
 import {createAdminEnrollment,createEnrollmentRepository} from '../admin/enrollment.js';
 import {generateTotp,createAdminAuth} from '../admin/auth.js';
 import {createAdminRepository} from '../admin/postgres.js';
+import {createBotConfiguration,createBotConfigurationRepository} from '../bot/configuration.js';
 const url=process.env.SAAS_TEST_DATABASE_URL;
 test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url}, async()=>{
  const {Pool}=await import('pg');
@@ -16,7 +17,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');
   await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
   await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA '+schema+' TO '+role);
@@ -50,7 +51,11 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   const auth=createAdminAuth(createAdminRepository(restricted),{masterKey:key,clock:()=>new Date(now)});
   const username=setup[0]?'testowner':'testother';
   assert.equal(await auth.login({username,password:attempt.password,otp:attempt.otp,clientKey:'fixture'}),null);
-  now+=31000;const login=await auth.login({username,password:attempt.password,otp:generateTotp(raw,now),clientKey:'fixture'});assert.ok(login?.principal);await auth.logout(login.token);assert.equal(await auth.authenticate(login.token),null);
+  now+=31000;const login=await auth.login({username,password:attempt.password,otp:generateTotp(raw,now),clientKey:'fixture'});assert.ok(login?.principal);const configuration=createBotConfiguration(createBotConfigurationRepository(restricted),{masterKey:key,legacyBotId:'9088653821',fetcher:async()=>Response.json({ok:true,result:{is_bot:true,id:123456789,username:'SyntheticFixtureBot'}})});
+  const fixtureToken='123456789:'+('a'.repeat(35));
+  const provision=await configuration.configure({token:fixtureToken,principalId:login.principal.id});assert.equal(provision.username,'SyntheticFixtureBot');assert.ok(!JSON.stringify(provision).includes(fixtureToken));
+  const persisted=await configuration.resolve();assert.equal(persisted.token,fixtureToken);assert.ok(!JSON.stringify(await configuration.status({principalId:login.principal.id})).includes(fixtureToken));
+  await auth.logout(login.token);assert.equal(await auth.authenticate(login.token),null);
 
  }finally{if(restricted)await restricted.end();if(scoped)await scoped.end();await admin.query('ROLLBACK').catch(()=>{});await admin.query('RESET ROLE');await admin.query('RESET search_path');await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.query('DROP ROLE IF EXISTS '+role);admin.release();await pool.end()}
 })

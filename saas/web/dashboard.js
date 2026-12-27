@@ -30,6 +30,7 @@ const views=Object.freeze([
  A('prompts','intelligence','▤',['Prompt Studio','استودیوی پرامپت','ستۆدیۆی پرۆمپت'],['content moderator']),
  A('queues','system','▦',['Job queues','صف‌های پردازش','ڕیزی کارەکان'],[]),
  A('system','system','⚙',['System health','وضعیت سیستم','تەندروستی سیستەم'],[]),
+ V('admin-bot','system','◉',['Customer bot','ربات مشتریان','بۆتی کڕیاران'],['super admin'],'admin/bot'),
  A('audit','system','▱',['Audit log','گزارش ممیزی','تۆماری پشکنین'],[]),
  A('support','account','◎',['Customer support','پشتیبانی مشتریان','پشتگیری کڕیاران'],['support agent']),
 ]);
@@ -53,6 +54,18 @@ export function normalizePayload(input) {
  const columns=Array.isArray(obj.columns)?obj.columns.filter(c=>c&&keyAllowed(c.key)).slice(0,24).map(c=>({key:c.key,label:typeof c.label==='string'?c.label:undefined})):Array.isArray(obj.channels)?channelColumns:[];
  const items=(Array.isArray(obj.items)?obj.items:Array.isArray(obj.channels)?obj.channels:[]).filter(r=>r&&typeof r==='object'&&!Array.isArray(r)).slice(0,1000);
  return {metrics,columns,items};
+}
+export function normalizeBotPayload(payload){
+ const columns=['username','botId','configuredAt','status'].map(key=>({key,label:undefined}));
+ const candidates=Array.isArray(payload?.items)?payload.items:[];
+ const items=candidates.filter(r=>r&&typeof r==='object'&&!Array.isArray(r)).slice(0,20).map(r=>{
+  const username=typeof r.username==='string'&&/^@?[A-Za-z0-9_]{5,32}$/.test(r.username)?r.username:null;
+  const botId=typeof r.botId==='string'&&/^\d{1,15}$/.test(r.botId)?r.botId:Number.isSafeInteger(r.botId)&&r.botId>0?String(r.botId):null;
+  const configuredAt=typeof r.configuredAt==='string'&&r.configuredAt.length<=35&&/^\d{4}-\d{2}-\d{2}T[0-9:.+-]+Z?$/.test(r.configuredAt)?r.configuredAt:null;
+  const status=['pending','pending_activation','pending activation','configured','disabled','active','unconfigured','inactive','not_configured','pending_verification','error'].includes(r.status)?r.status:null;
+  return {username,botId,configuredAt,status};
+ });
+ return {metrics:[],columns,items};
 }
 export function toCell(value) {return scalar(value)&&value!==null?String(value):'—';}
 export async function api(endpoint, options={}, fetcher=globalThis.fetch) {
@@ -80,16 +93,28 @@ export async function logout(identity,fetcher=globalThis.fetch){
  return result;
 }
 const allowedKinds=['website','rss','telegram','api','file','custom'];
-const mutationKeys={support:['subject'],drafts:['channelId','body'],settings:['locale'],channels:['channelId','paused','timezone','quietStart','quietEnd','publicationMode'],sources:['channelId','kind','uri','permission']};
+const planPostTypes=['text','image','album','mixed','video','poll','file'];
+const mutationKeys={'admin-plans':['planId','name','amount','durationDays','limits','active'],'admin-bot':['token'],support:['subject'],drafts:['channelId','body'],settings:['locale'],channels:['channelId','paused','timezone','quietStart','quietEnd','publicationMode'],sources:['channelId','kind','uri','permission']};
 const timePattern=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const validChannelId=id=>typeof id==='string'&&/^-100\d{1,13}$/.test(id);
 function limitedText(text,max) {if(typeof text!=='string'||!text.trim()||text.length>max||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text))throw Error('invalid_text');return text.trim();}
 export function canMutate(section,identity){
- return Object.hasOwn(mutationKeys,section)&&customerRoles.includes(roleKey(identity?.user?.role))&&typeof identity?.csrfToken==='string'&&identity.csrfToken.length>0;
+ const role=roleKey(identity?.user?.role);
+ const permitted=section==='admin-plans'?['super admin','finance manager'].includes(role):section==='admin-bot'?role==='super admin':customerRoles.includes(role);
+ return Object.hasOwn(mutationKeys,section)&&permitted&&typeof identity?.csrfToken==='string'&&identity.csrfToken.length>0;
 }
 export function mutationPayload(section,input){
  const keys=mutationKeys[section];
  if(!Object.hasOwn(mutationKeys,section)||!Array.isArray(keys)||!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!keys.includes(key))||!keys.every(key=>Object.hasOwn(input,key)))throw Error('invalid_fields');
+ if(section==='admin-bot'){
+  if(typeof input.token!=='string'||!/^\d{5,15}:[A-Za-z0-9_-]{16,100}$/.test(input.token))throw Error('invalid_token');
+  return {token:input.token};
+ }
+ if(section==='admin-plans'){
+  const l=input.limits,positive=(n,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=1&&n<=max;
+  if(typeof input.planId!=='string'||! /^[a-z0-9_-]{1,64}$/.test(input.planId)||!positive(input.amount,2147483647)||!positive(input.durationDays,3660)||typeof input.active!=='boolean'||!l||typeof l!=='object'||Array.isArray(l)||Object.keys(l).some(k=>!['channels','posts','postTypes'].includes(k))||!positive(l.channels)||!positive(l.posts)||!Array.isArray(l.postTypes)||!l.postTypes.length||new Set(l.postTypes).size!==l.postTypes.length||!l.postTypes.every(t=>planPostTypes.includes(t)))throw Error('invalid_plan');
+  return {planId:input.planId,name:limitedText(input.name,128),amount:input.amount,durationDays:input.durationDays,limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes]},active:input.active};
+ }
  if(section==='support')return {subject:limitedText(input.subject,500)};
  if(section==='settings'){if(!isValidLanguage(input.locale))throw Error('invalid_locale');return {locale:input.locale};}
  if(!validChannelId(input.channelId))throw Error('invalid_channel');
@@ -110,9 +135,13 @@ export function mutationPayload(section,input){
 export async function submitMutation(section,input,identity,fetcher=globalThis.fetch){
  if(!canMutate(section,identity))throw Error('forbidden');
  const body=mutationPayload(section,input);
- const result=await api(PATH+section,{method:'POST',body,csrfToken:identity.csrfToken},fetcher);
- if(result?.ok!==true)throw Error('unconfirmed');
- return result;
+ const endpoint=section==='admin-plans'?'admin/plans':section==='admin-bot'?'admin/bot':section;
+ try{
+  const result=await api(PATH+endpoint,{method:'POST',body,csrfToken:identity.csrfToken},fetcher);
+  if(result?.ok!==true)throw Error('unconfirmed');
+  // Never return token/configuration blob or other unexpected admin response fields.
+  return section==='admin-bot'?{ok:true}:result;
+ }finally{if(section==='admin-bot')body.token='';}
 }
 const copy={
  en:{tag:'CHANNEL MANAGEMENT',subtitle:'Your Intelligent Channel Administrator',workspace:'Workspace',content:'Editorial desk',reports:'Reports & billing',account:'Account',billing:'Billing',intelligence:'Intelligence',system:'Operations',refresh:'Refresh',search:'Search this page…',menu:'Menu',overview:'Overview',session:'Checking secure session',loading:'Loading live data…',empty:'No records to display',emptyDetail:'There is no data for this section yet.',unavailable:'This feature is not available yet',unauthorized:'Sign-in required',signInDetail:'Open the official customer bot Mini App or use an authenticated dashboard session.',forbidden:'You do not have permission to access this area.',network:'Unable to load current data',tryAgain:'Try again',connected:'Authenticated session',notConnected:'Not signed in',light:'Light theme',dark:'Dark theme',table:'Records',noMatch:'No matching records',status:'Status',unknown:'Unknown',access:'Secure access',limited:'Access restricted',dataNotice:'Only server-confirmed data is shown.',noMetrics:'No metrics returned',recordCount:'Records',sort:'Sort',results:'results',activeWorkspace:'Current workspace'},
@@ -132,7 +161,12 @@ const authCopy={
  fa:{signIn:'ورود مدیران',signInNote:'ویژه مدیران ثبت‌شده. نام کاربری، رمز عبور و کد برنامه احراز هویت را وارد کنید.',username:'نام کاربری',password:'رمز عبور',otp:'کد ۶ رقمی',login:'ورود امن',invalid:'اطلاعات ورود یا کد احراز هویت معتبر نیست.',error:'ورود فعلاً در دسترس نیست. بعداً تلاش کنید.',logout:'خروج',logoutError:'خروج تأیید نشد. برای بررسی نشست صفحه را به‌روز کنید.',conflict:'تغییر ثبت نشد: تکراری، محدودیت مصرف یا عدم دسترسی به منبع.'},
  ckb:{signIn:'چوونەژوورەوەی بەڕێوەبەر',signInNote:'تەنها بۆ بەڕێوەبەرانی تۆمارکراو. ناوی بەکارهێنەر، وشەی نهێنی و کۆدی پشتڕاستکردنەوە بنووسە.',username:'ناوی بەکارهێنەر',password:'وشەی نهێنی',otp:'کۆدی ٦ ژمارەیی',login:'چوونەژوورەوەی پارێزراو',invalid:'زانیارییەکانی چوونەژوورەوە یان کۆدەکە دروست نییە.',error:'چوونەژوورەوە بەردەست نییە. دواتر هەوڵ بدە.',logout:'چوونەدەرەوە',logoutError:'چوونەدەرەوە پشتڕاست نەکرایەوە. پەڕەکە نوێ بکەرەوە.',conflict:'گۆڕانکارییەکە ڕەتکرایەوە؛ دووبارەیە، سنوور پڕە یان سەرچاوە بەردەست نییە.'}
 };
-const M=k=>mutationCopy[lang][k]??authCopy[lang][k]??k;
+const adminCopy={
+ en:{'admin-plans':'Create plan version','admin-bot':'Configure independent bot',planId:'Plan ID',name:'Plan name',amount:'Price (Telegram Stars · XTR)',durationDays:'Duration (days)',channelsLimit:'Channel limit',postsLimit:'Daily post limit',postTypes:'Permitted post types',active:'Active plan listing',planNote:'Live billing is disabled. Choose a price explicitly; new plans are inactive by default. Saving an existing plan ID creates a new version; previously purchased terms remain unchanged.',planIdNote:'Use letters a–z, digits, hyphens or underscores. Use an existing ID to version that plan.',text:'Text',image:'Image',album:'Album',mixed:'Mixed',video:'Video',poll:'Poll',file:'File',token:'Independent bot token',botNote:'Use only an already-authorized separate customer bot. Do not enter the editorial bot token. If Telegram denies creation, use the official support route; do not bypass the restriction.',botNotice:'Configuration is saved for pending activation only. This does not start the bot, publish posts or enable billing.',botSaved:'Configuration saved. Pending activation.',planSaved:'Plan version saved. Live billing remains disabled.'},
+ fa:{'admin-plans':'ایجاد نسخهٔ پلن','admin-bot':'تنظیم ربات مستقل',planId:'شناسهٔ پلن',name:'نام پلن',amount:'قیمت (Telegram Stars · XTR)',durationDays:'مدت اعتبار (روز)',channelsLimit:'سقف تعداد کانال',postsLimit:'سقف پست روزانه',postTypes:'انواع پست مجاز',active:'فعال بودن در فهرست پلن‌ها',planNote:'پرداخت زنده غیرفعال است. قیمت را صریحاً تعیین کنید؛ پلن جدید به‌صورت پیش‌فرض غیرفعال است. ذخیره با شناسهٔ موجود نسخهٔ جدید می‌سازد و شرایط اشتراک‌های خریداری‌شده تغییر نمی‌کند.',planIdNote:'حروف لاتین کوچک، عدد، خط تیره یا زیرخط؛ برای نسخهٔ جدید یک پلن، شناسهٔ قبلی را وارد کنید.',text:'متن',image:'تصویر',album:'آلبوم',mixed:'ترکیبی',video:'ویدئو',poll:'نظرسنجی',file:'فایل',token:'توکن ربات مستقل',botNote:'فقط از توکن ربات مشتریان مستقلی که مجوز مدیریت آن را دارید استفاده کنید. توکن ربات فعلی تحریریه را وارد نکنید. اگر تلگرام ساخت ربات را رد کرده، از مسیر رسمی پشتیبانی اقدام کنید و محدودیت را دور نزنید.',botNotice:'تنظیمات صرفاً برای فعال‌سازی بعدی ذخیره می‌شود. ربات راه‌اندازی نمی‌شود، پستی منتشر نمی‌شود و پرداخت فعال نمی‌شود.',botSaved:'تنظیمات ثبت شد؛ در انتظار فعال‌سازی.',planSaved:'نسخهٔ پلن ذخیره شد؛ پرداخت زنده غیرفعال است.'},
+ ckb:{'admin-plans':'دروستکردنی وەشانی پلان','admin-bot':'ڕێکخستنی بۆتی سەربەخۆ',planId:'ناسنامەی پلان',name:'ناوی پلان',amount:'نرخ (Telegram Stars · XTR)',durationDays:'ماوە (ڕۆژ)',channelsLimit:'سنووری کەناڵەکان',postsLimit:'سنووری پۆستی ڕۆژانە',postTypes:'جۆرە ڕێپێدراوەکانی پۆست',active:'چالاک لە لیستی پلانەکان',planNote:'پارەدانی ڕاستەوخۆ ناچالاکە. نرخەکە دیاری بکە؛ پلانی نوێ لە بنەڕەتدا ناچالاکە. هەڵگرتن بە ناسنامەی پێشوو وەشانێکی نوێ دروست دەکات؛ مەرجەکانی کڕینە پێشووەکان ناگۆڕێن.',planIdNote:'پیتی لاتینی بچووک، ژمارە، هێڵ یان ژێرهێڵ. بۆ وەشانی نوێ ناسنامەی پێشوو بنووسە.',text:'دەق',image:'وێنە',album:'ئەلبووم',mixed:'تێکەڵ',video:'ڤیدیۆ',poll:'ڕاپرسی',file:'فایل',token:'تۆکێنی بۆتی سەربەخۆ',botNote:'تەنها تۆکێنی بۆتی سەربەخۆی کڕیاران بەکاربهێنە کە مۆڵەتی بەڕێوەبردنت هەیە. تۆکێنی بۆتی ئێستای ناوەڕۆک بەکارمەهێنە. ئەگەر تێلێگرام ڕەتی کردەوە، پشتگیریی فەرمی بەکاربهێنە و سنوورەکە تێپەڕ مەکە.',botNotice:'ڕێکخستنەکان تەنها بۆ چالاککردنی داهاتوو تۆمار دەکرێن. بۆتەکە چالاک ناکرێت و پۆست یان پارەدان ئەنجام نادرێت.',botSaved:'ڕێکخستنەکان تۆمار کران؛ چاوەڕێی چالاککردنە.',planSaved:'وەشانی پلان تۆمار کرا؛ پارەدانی ڕاستەوخۆ ناچالاکە.'}
+};
+const M=k=>adminCopy[lang][k]??mutationCopy[lang][k]??authCopy[lang][k]??k;
 const publicCopy={
  en:{title:'Sign in to your workspace',intro:'Administrators can use their enrolled credentials and authenticator code.',art:'Your intelligent channel administrator',artSub:'One workspace for channel management.',customer:'Channel owner?',customerDetail:'Open the official customer bot Mini App in Telegram to access your account.',retry:'Check connection again',private:'Private access · two-factor authentication'},
  fa:{title:'ورود به سرویس اشتراکی',intro:'مدیران ثبت‌شده با نام کاربری، رمز عبور و کد احراز هویت وارد شوند.',art:'مدیریت هوشمند کانال',artSub:'فضای کاری اختصاصی برای مدیریت کانال‌های شما',customer:'مالک کانال هستید؟',customerDetail:'برای دسترسی به حساب مشتریان، مینی‌اپ رسمی ربات را در تلگرام باز کنید.',retry:'بررسی دوباره اتصال',private:'دسترسی خصوصی · احراز هویت دومرحله‌ای'},
@@ -172,7 +206,7 @@ function actionDialog(section){
  const dialog=el('dialog','action-drawer');dialog.setAttribute('aria-labelledby','mutation-title');const header=el('header','drawer-head');
  const caption=el('div');caption.append(el('span','eyebrow','SENDPOST'),el('h2','',M(section)));caption.lastChild.id='mutation-title';
  const close=el('button','icon-button','×');close.type='button';close.setAttribute('aria-label',M('cancel'));header.append(caption,close);
- const form=el('form','drawer-form');const response=el('div','action-response');response.setAttribute('role','status');
+ const form=el('form','drawer-form');form.method='post';form.action=PATH+(section==='admin-plans'?'admin/plans':section==='admin-bot'?'admin/bot':section);const response=el('div','action-response');response.setAttribute('role','status');
  const foot=el('div','drawer-foot'),save=el('button','primary',M('save'));save.type='submit';save.disabled=true;
  const cancel=el('button','secondary',M('cancel'));cancel.type='button';foot.append(cancel,save);form.append(response,foot);dialog.append(header,form);document.body.append(dialog);
  let busy=false;const dismiss=()=>{if(!busy)dialog.close();};close.addEventListener('click',dismiss);cancel.addEventListener('click',dismiss);
@@ -186,6 +220,21 @@ async function openMutation(){
  const view=actionDialog(section),values={};let validForm=true;
  const field=(name,type,opts,choices)=>(values[name]=view.addField(name,type,opts,choices));
  const note=txt=>view.form.insertBefore(el('p','form-note',txt),view.response);
+ const typeInputs=[];
+ if(section==='admin-plans'){
+  note(M('planNote'));
+  const id=field('planId','text',{required:true,maxLength:64,pattern:'[a-z0-9_\\-]{1,64}',spellcheck:false,autocapitalize:'off',dir:'ltr'});
+  const knownIds=[...new Set((rendered.items??[]).map(r=>r.planId??r.plan_id??r.id).filter(v=>typeof v==='string'&&/^[a-z0-9_-]{1,64}$/.test(v)))].slice(0,100);
+  if(knownIds.length){const choices=el('datalist');choices.id='available-plan-ids';for(const value of knownIds){const option=el('option');option.value=value;choices.append(option);}view.form.append(choices);id.setAttribute('list',choices.id);}
+  note(M('planIdNote'));field('name','text',{required:true,maxLength:128});field('amount','number',{required:true,min:'1',max:'2147483647',step:'1',inputMode:'numeric'});field('durationDays','number',{required:true,min:'1',max:'3660',step:'1',inputMode:'numeric'});
+  field('channelsLimit','number',{required:true,min:'1',max:String(Number.MAX_SAFE_INTEGER),step:'1',inputMode:'numeric'});field('postsLimit','number',{required:true,min:'1',max:String(Number.MAX_SAFE_INTEGER),step:'1',inputMode:'numeric'});
+  const group=el('fieldset','type-options');group.append(el('legend','',M('postTypes')));
+  for(const kind of planPostTypes){const label=el('label','type-option'),box=el('input');box.type='checkbox';box.value=kind;typeInputs.push(box);label.append(box,el('span','',M(kind)));group.append(label);}
+  view.form.insertBefore(group,view.response);field('active','checkbox',{checked:false});
+ }
+ if(section==='admin-bot'){
+  note(M('botNote'));field('token','password',{required:true,maxLength:116,autocomplete:'off',spellcheck:false,autocapitalize:'off',dir:'ltr'});note(M('botNotice'));
+ }
  if(section==='support')field('subject','text',{required:true,maxLength:500});
  if(section==='settings')field('locale','select',{required:true,value:isValidLanguage(identity.user.locale)?identity.user.locale:lang},[['fa','فارسی'],['ckb','کوردی'],['en','English']]);
  let channel;
@@ -214,9 +263,11 @@ async function openMutation(){
  if(section!=='channels')view.save.disabled=false;
  view.form.addEventListener('submit',async e=>{
   e.preventDefault();if(!validForm||view.save.disabled||session!==identity)return;
-  const raw={};for(const [name,input] of Object.entries(values))raw[name]=input.type==='checkbox'?input.checked:input.value;
+  const raw={};for(const [name,input] of Object.entries(values))raw[name]=input.type==='checkbox'?input.checked:input.type==='number'?input.valueAsNumber:input.value;
+  if(section==='admin-plans'){raw.limits={channels:raw.channelsLimit,posts:raw.postsLimit,postTypes:typeInputs.filter(box=>box.checked).map(box=>box.value)};delete raw.channelsLimit;delete raw.postsLimit;}
+  if(section==='admin-bot')values.token.value='';
   if(section==='sources')raw.permission='pending';
-  try{mutationPayload(section,raw);}catch{view.notify(M('invalid'),true);return;}
+  try{mutationPayload(section,raw);}catch{if(section==='admin-bot')raw.token='';view.notify(M('invalid'),true);return;}
   view.setBusy(true);view.notify(M('saving'));let confirmed=false,allowRetry=false;
   try{await submitMutation(section,raw,identity);confirmed=true;}
   catch(err){
@@ -225,8 +276,8 @@ async function openMutation(){
    else if(err.status===501){view.notify(M('unavailable'),true);}
    else if(err.status===409){view.notify(M('conflict'),true);}
    else view.notify(M('unknownFailure'),true);
-  }finally{view.setBusy(false);view.save.disabled=!allowRetry;}
-  if(confirmed){view.dialog.close();$('mutation-result').textContent=M('success');if(section==='settings'){identity.user.locale=raw.locale;lang=raw.locale;storeSetting('lang',lang);applyPreferences();buildNav();setText('heading',label(current));setText('path',T(current.group));}await loadView();}
+  }finally{if(section==='admin-bot')raw.token='';view.setBusy(false);view.save.disabled=!allowRetry;}
+  if(confirmed){view.dialog.close();$('mutation-result').textContent=M(section==='admin-bot'?'botSaved':section==='admin-plans'?'planSaved':'success');if(section==='settings'){identity.user.locale=raw.locale;lang=raw.locale;storeSetting('lang',lang);applyPreferences();buildNav();setText('heading',label(current));setText('path',T(current.group));}await loadView();}
  });
 }
 
@@ -285,7 +336,7 @@ const lineIcons={
  history:'M3 5v6h6m-6 0a9 9 0 1 1 2 7m7-11v5l3 2',
 };
 function navGraphic(view){
- const id=view.id.replace(/^admin-/,''),key=({dashboard:'grid',channels:'channel',subscription:'card',usage:'chart',schedule:'calendar',drafts:'text',posts:'text',sources:'link',ai:'brain',profiles:'sliders',analytics:'chart',payments:'card',wallet:'card',support:'support',settings:'sliders',users:'users',plans:'card',financial:'card',providers:'brain',prompts:'text',queues:'history',system:'database',audit:'history'})[id]??'grid';
+ const id=view.id.replace(/^admin-/,''),key=({dashboard:'grid',channels:'channel',subscription:'card',usage:'chart',schedule:'calendar',drafts:'text',posts:'text',sources:'link',ai:'brain',profiles:'sliders',analytics:'chart',payments:'card',wallet:'card',support:'support',settings:'sliders',users:'users',plans:'card',financial:'card',providers:'brain',prompts:'text',queues:'history',system:'database',bot:'channel',audit:'history'})[id]??'grid';
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','nav-icon');svg.setAttribute('aria-hidden','true');path.setAttribute('d',lineIcons[key]);svg.append(path);return svg;
 }
 function buildNav(){
@@ -334,7 +385,7 @@ async function loadView(){
  try{
   const payload=await api(current.endpoint,{signal:loadController.signal});
   if(generation!==requestCounter)return;
-  renderData(normalizePayload(payload));$('search').disabled=false;
+  renderData(current.id==='admin-bot'?normalizeBotPayload(payload):normalizePayload(payload));$('search').disabled=false;
  }catch(e){
   if(generation!==requestCounter||e.name==='AbortError')return;
   if(e.status===401){setUnauthorized();return;}

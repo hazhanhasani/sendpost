@@ -13,12 +13,32 @@ const tenantSpec={
  queues:{perm:'system.read',sql:'SELECT tenant_id,id,state,scheduled_at,attempts,last_error_code FROM saas_jobs WHERE tenant_id=$1 ORDER BY scheduled_at DESC LIMIT 100',cols:['tenant_id','id','state','scheduled_at','attempts','last_error_code']},
  support:{perm:'support.read',sql:'SELECT tenant_id,id,subject,state,created_at FROM saas_support_tickets WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100',cols:['tenant_id','id','subject','state','created_at']}
 };
-export function createAdminApi(store,repo){
+const validPositive=(x,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(x)&&x>0&&x<=max;
+export function validatePlan(p){
+ if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!['planId','name','amount','durationDays','active','limits'].includes(k)))return null;
+ const l=p.limits,types=['text','image','album','mixed','video','poll','file'];
+ if(typeof p.planId!=='string'||!/^[a-z0-9_-]{1,64}$/.test(p.planId)||typeof p.name!=='string'||!p.name.trim()||p.name.length>128||!validPositive(p.amount,2147483647)||!validPositive(p.durationDays,3660)||typeof p.active!=='boolean'||!l||Object.keys(l).some(k=>!['channels','posts','postTypes'].includes(k))||!validPositive(l.channels)||!validPositive(l.posts)||!Array.isArray(l.postTypes)||!l.postTypes.length||new Set(l.postTypes).size!==l.postTypes.length||!l.postTypes.every(x=>types.includes(x)))return null;
+ return {planId:p.planId,name:p.name.trim(),amount:p.amount,durationDays:p.durationDays,active:p.active,limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes]}}
+}
+export function createAdminApi(store,repo,botConfiguration){
  return async function({principal,section,method,body}){
+  if(section==='bot'){
+   if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
+   if(!botConfiguration)return {status:503,body:{error:'bot_configuration_unavailable'}};
+   try{
+    if(method==='POST'){
+     if(!body||Object.keys(body).some(k=>k!=='token')||typeof body.token!=='string')return {status:400,body:{error:'invalid_bot_token'}};
+     const result=await botConfiguration.configure({token:body.token,principalId:principal.id});
+     return {status:200,body:{ok:true,username:result.username,botId:result.botId,status:'pending_activation'}}
+    }
+    const result=await botConfiguration.status({principalId:principal.id});
+    return {status:200,body:{items:result.configured?[{username:result.username,botId:result.botId,configuredAt:result.updatedAt,status:'pending_activation'}]:[],columns:cols(['username','botId','configuredAt','status'])}}
+   }catch(e){const code=['permission_denied','invalid_bot_token','legacy_bot_forbidden','bot_verification_failed','bot_identity_change_requires_migration'].includes(e.code)?e.code:'bot_configuration_unavailable';return {status:code==='permission_denied'?403:400,body:{error:code}}}
+  }
   if(method==='POST'){
    if(section!=='plans'||!canAdmin(principal,'billing.write'))return {status:403,body:{error:'permission_denied'}};
-   if(!body||typeof body.active!=='boolean'||!body.limits||!Number.isSafeInteger(body.limits.channels)||body.limits.channels<1||!Number.isSafeInteger(body.limits.posts)||body.limits.posts<1)return {status:400,body:{error:'invalid_plan'}};
-   try{await repo.transaction(async tx=>{await tx.publishPlanVersion({...body,actorId:principal.id})});return {status:200,body:{ok:true}}}catch{return {status:400,body:{error:'invalid_plan'}}
+   const plan=validatePlan(body);if(!plan)return {status:400,body:{error:'invalid_plan'}};
+   try{await repo.transaction(async tx=>{await tx.publishPlanVersion({...plan,actorId:principal.id})});return {status:200,body:{ok:true}}}catch{return {status:400,body:{error:'invalid_plan'}}
    }
   }
   if(section==='dashboard'){
