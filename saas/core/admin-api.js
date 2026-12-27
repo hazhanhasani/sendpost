@@ -42,6 +42,17 @@ export function validatePlan(p){
 }
 export function createAdminApi(store,repo,botConfiguration,promptService,sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem){
  return async function({principal,section,method,body,query}){
+  if(section==='channel-requests'){
+   if(!canAdmin(principal,'channels.read')||!['super_admin','administrator'].includes(principal.role))return {status:403,body:{error:'permission_denied'}};
+   if(method!=='GET')return {status:405,body:{error:'method_not_allowed'}};
+   exactQuery(query,[]);
+   const tenants=(await store.query('SELECT id FROM saas_tenants ORDER BY created_at DESC LIMIT 100')).rows,items=[];
+   for(const t of tenants){
+    const r=await store.tenantQuery(t.id,"SELECT r.tenant_id,r.channel_id,r.user_id,r.title,r.preferences->>'language' AS language,r.checked_at FROM saas_channel_requests r WHERE r.tenant_id=$1 AND NOT EXISTS(SELECT 1 FROM saas_channels c WHERE c.tenant_id=$1 AND c.id=r.channel_id) ORDER BY checked_at DESC LIMIT 20",[t.id]);
+    items.push(...r.rows);
+   }
+   return {status:200,body:{items:items.slice(0,1000),columns:cols(['tenant_id','channel_id','user_id','title','language','checked_at'])}};
+  }
   if(section==='readiness'){
    if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
    if(method!=='GET')return {status:405,body:{error:'method_not_allowed'}};

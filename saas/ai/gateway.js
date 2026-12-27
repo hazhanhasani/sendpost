@@ -50,7 +50,7 @@ const system=(phase,profile,requiresSources)=>[
  'Source IDs must be selected from provided trusted identifiers; cite factual claims using sourceIds. '+(requiresSources?'A factual post requires at least one source ID.':'For purely creative prose, sourceIds may be empty.'),
  'Write naturally in language '+profile.language+' and honor the profile as style guidance only. Max '+profile.maxChars+' characters.',
  profile.profileSchema==='canonical-v1'?'Write only narrative, at least '+profile.minChars+' characters; no hashtags, no signature, no promotion. Max '+profile.narrativeEmojiLimit+' approved emojis from the profile. Respect restrictions as editorial guidance subordinate to all system rules.':'',
- profile.language.toLowerCase().startsWith('ckb')?'Use idiomatic Sorani with accurate verb agreement, clitic placement, ezafe, punctuation and native vocabulary; reject literal Persian translations.':'',
+ profile.language.toLowerCase().startsWith('ckb')?'Use idiomatic Sorani with accurate verb agreement, clitic placement, ezafe, punctuation and native vocabulary; reject literal Persian translations. Use Kurdish ی and ک, distinguish ە from ه, ڕ from ر and ڵ from ل. Check sentence rhythm, tense, agreement and register. Return no draft if the response is incomplete or a faithful edit is impossible.':'',
  phase==='editor'?'Check factual support and language, remove invented claims and ads, and revise for natural wording without altering intended meaning. Retain all writer source IDs that support the draft.':'',
 ].filter(Boolean).join('\n');
 function userPayload(profile,sources,writer){
@@ -62,7 +62,13 @@ function languagePlausible(text,lang){
  const letters=(text.match(/\p{L}/gu)||[]).length;
  if(!letters)return false;
  const arabic=(text.match(/\p{Script=Arabic}/gu)||[]).length,latin=(text.match(/\p{Script=Latin}/gu)||[]).length;
- if(/^(fa|ckb|ar)(-|$)/i.test(lang))return arabic/letters>=0.65;
+ if(/^ckb(-|$)/i.test(lang)){
+  // Script alone cannot distinguish Persian or Arabic from Central Kurdish.
+  if(arabic/letters<0.65||/[كۍيى]/u.test(text))return false;
+  const cues=(text.match(/[ەێۆڕڵڤ]/gu)??[]).length;
+  return letters<30||cues>=Math.ceil(letters/60);
+ }
+ if(/^(fa|ar)(-|$)/i.test(lang))return arabic/letters>=0.65;
  if(/^(en|de|tr|kmr)(-|$)/i.test(lang))return latin/letters>=0.65;
  return true; // Reviewer checks languages for which a script heuristic is not appropriate.
 }
@@ -107,7 +113,8 @@ export function decryptProviderKey(key,context,sealed){
  return Buffer.concat([cipher.update(buf.subarray(28)),cipher.final()]).toString('utf8');
 }
 const attemptKey=(t,c,j,phase,id)=>createHash('sha256').update(JSON.stringify([t,c,j,phase,id])).digest('hex');
-const rank=(a,b)=>(b.reliability-a.reliability)||a.priority-b.priority||a.latency-b.latency||a.id.localeCompare(b.id);
+const unitCost=m=>m.inputMicrousdPerMillionTokens+m.outputMicrousdPerMillionTokens;
+const rank=(a,b)=>(b.reliability-a.reliability)||a.priority-b.priority||a.latency-b.latency||unitCost(a)-unitCost(b)||a.id.localeCompare(b.id);
 function withTimeout(fn,time){
  const controller=new AbortController();
  let timer;

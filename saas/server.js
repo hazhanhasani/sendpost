@@ -3,6 +3,7 @@ import {Pool} from 'pg';
 import {createClient} from 'redis';
 import {createStore} from './core/store.js';
 import {createOperations} from './admin/operations.js';
+import {createAccountWeb} from './core/account-web.js';
 import {createPrivateWeb} from './core/private-web.js';
 import {createHandler} from './core/http.js';
 import {createConnection} from './bot/connection.js';
@@ -35,6 +36,7 @@ import {createPromotionService,createPromotionRepository} from './billing/promot
 import {createSourceService} from './sources/service.js';
 import {createSourceRepository} from './sources/postgres.js';
 import {createPromptService,createPromptRepository} from './prompts/service.js';
+import {createEconomics} from './billing/economics.js';
 import {createBluePalService} from './billing/bluepal.js';
 import {createBillingService} from './billing/service.js';
 import {createRefundService,createRefundRepository} from './billing/refunds.js';
@@ -63,7 +65,8 @@ const refundService=createRefundService(createRefundRepository(pool),{enabled:fa
 const connection=lifecycle&&env.CUSTOMER_WEBHOOK_SECRET?createConnection({pool,configuration:botConfiguration,legacyBotId:env.SAAS_LEGACY_BOT_ID,
  masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex'),webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,origin:env.SAAS_PUBLIC_ORIGIN}):null;
 const botLifecycle=connection?publicLifecycle(lifecycle,connection,pool):lifecycle;
-const bot=connection?createPublicBot({pool,redis,connection,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,repo,billing,refundService}):null;
+const accountWeb=connection?createAccountWeb({store,redis,key:sessionKey}):null;
+const bot=connection?createPublicBot({pool,redis,accountWeb,connection,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,repo,billing,refundService}):null;
 const stopBot=bot?.start();
 const adminControls=createAdminControlService(createAdminControlRepository(pool));
 const subscriptionAdmin=createSubscriptionAdminService(createSubscriptionAdminRepository(pool),{lifecycleExecutionEnabled:false});
@@ -77,7 +80,7 @@ const sourceRefresh=createSourceRefreshSubsystem(pool,{networkEnabled:false});
 const sourceService=createSourceService(createSourceRepository(pool),{transport:{get:async()=>{throw Error('source_ingestion_disabled')}}});
 const privateWeb=adminAuth?createPrivateWeb(pool,Buffer.from(env.SAAS_MASTER_KEY,'hex')):null;
 const bluepalService=adminAuth&&env.SAAS_PUBLIC_ORIGIN?createBluePalService(pool,{enabled:false,masterKey:Buffer.from(env.SAAS_MASTER_KEY,'hex'),publicOrigin:env.SAAS_PUBLIC_ORIGIN}):null;
-const handler=createHandler({bluepalService,operations:createOperations(pool),privateWeb,refundService,store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo,botConfiguration,createPromptService(createPromptRepository(pool)),sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem),customerActions:createCustomerActions(pool,createQueueRepository(pool),sourceService,profileService,supportService),profileService,supportService,notificationService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,sessionKey,botToken:bot?.token,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,receiptRecovery:bot?.receipts,origin:env.SAAS_PUBLIC_ORIGIN,billing});
+const handler=createHandler({economics:createEconomics(pool),accountWeb,bluepalService,operations:createOperations(pool),privateWeb,refundService,store,redis,ready,bot,adminAuth,adminEnrollment,adminApi:createAdminApi(store,repo,botConfiguration,createPromptService(createPromptRepository(pool)),sourceService,credentialService,promotionService,botLifecycle,supportService,adminControls,monitoring,subscriptionAdmin,launchReadiness,financeReporting,scheduleSubsystem),customerActions:createCustomerActions(pool,createQueueRepository(pool),sourceService,profileService,supportService),profileService,supportService,notificationService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,sessionKey,botToken:bot?.token,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,receiptRecovery:bot?.receipts,origin:env.SAAS_PUBLIC_ORIGIN,billing});
 const server=createServer(handler);server.requestTimeout=30000;server.headersTimeout=10000;server.listen(Number(env.PORT||8080),'0.0.0.0',()=>console.log('SendPost Subscription API ready'));
 let stopping=false;async function shutdown(){if(stopping)return;stopping=true;stopBot?.();await new Promise(r=>server.close(r));await Promise.allSettled([pool.end(),redis.quit()])}
 process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);

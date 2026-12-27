@@ -1,5 +1,11 @@
 // Only the owner sees newly generated invitation codes. No URL, storage or clipboard persistence.
 const words={
+ account:['کد ربات','کۆدی بۆت','Bot code'],
+ access:['ورود به حساب SendPost','چوونەژوورەوەی SendPost','Sign in to SendPost'],
+ instructions:['در گفتگوی خصوصی @post_airbot پس از ساخت حساب، دستور ‎/login را بفرستید. کد دریافتی را تا ۳ دقیقه اینجا وارد کنید.','دوای تۆمارکردن لە @post_airbot فەرمانی ‎/login بنێرە. کۆدەکە لە ماوەی ٣ خولەکدا لێرە بنووسە.','After registering in @post_airbot, send /login in your private chat. Enter the code here within 3 minutes.'],
+ code:['کد یک‌بارمصرف','کۆدی یەکجاری','One-time code'],
+ signin:['ورود به پنل','چوونەژوورەوە','Sign in'],
+ invalidCode:['کد نامعتبر یا منقضی است. کد جدید بگیرید.','کۆد نادروستە یان کاتی تەواو بووە. کۆدێکی نوێ وەربگرە.','The code is invalid or expired. Request a new one.'],
  admin:['مدیریت','بەڕێوەبردن','Admin'],login:['ورود مشتری','چوونەژوورەوە','Customer login'],claim:['فعال‌سازی دعوت','چالاککردنی بانگهێشت','Use invitation'],
  title:['فضای خصوصی مشتری','شوێنی تایبەتی کڕیار','Private workspace'],
  about:['با دعوت‌نامه می‌توانید قبل از اتصال تلگرام، متن آماده کنید و با پشتیبانی در تماس باشید.','بە بانگهێشتنامە دەتوانیت پێش بەستنەوەی تێلیگرام ڕەشنووس بنووسیت و پەیوەندی بە پشتگیری بکەیت.','An invitation gives you access to private drafts and support before connecting Telegram.'],
@@ -45,11 +51,24 @@ function message(){
 }
 export function webTabs({lang,parent,mode,change,submit,renderAdmin}){
  const w=k=>webText(lang,k),tabs=box('div','web-tabs');
- for(const id of ['admin','login','claim']){
+ for(const id of ['admin','account','login','claim']){
   const choice=button(w(id),false,'web-tab');choice.dataset.mode=id;choice.setAttribute('aria-pressed',String(mode===id));choice.onclick=()=>change(id);tabs.append(choice);
  }
  parent.append(tabs);
  if(mode==='admin'){renderAdmin();return}
+ if(mode==='account'){
+  const form=box('form','signin-form public-signin web-form');
+  form.method='post';form.action='/subscription/api/auth/account';
+  const code=field(form,'code',w('code'),{type:'password',required:true,dir:'ltr',minLength:22,maxLength:22,autocomplete:'one-time-code',spellcheck:false});
+  const send=button(w('signin'),true),status=message();form.append(send,status);parent.append(form);
+  form.onsubmit=async ev=>{
+   ev.preventDefault();if(send.disabled)return;send.disabled=true;
+   const body={code:code.value.trim()};code.value='';
+   try{await submit('account',body)}
+   catch(e){status.classList.add('error');status.textContent=w(e.status===429?'rate':'invalidCode')}
+   finally{body.code='';send.disabled=false}
+  };return;
+ }
  const claim=mode==='claim',form=box('form','signin-form public-signin web-form');
  form.method='post';form.action='/subscription/api/auth/'+(claim?'web-claim':'web-login');
  const token=claim?field(form,'token',w('token'),{required:true,type:'password',maxLength:43,minLength:43,dir:'ltr',autocomplete:'off'}):null;

@@ -1,3 +1,4 @@
+import {renderEconomics} from './economics.js';
 import {canWebCheckout,renderBluePal,normalizeBluePal} from './bluepal-web.js';
 import {webTabs,webText,renderInvites,renderBrief,renderSafety,planTemplates} from './private-web.js';
 let authMode='admin';
@@ -11,6 +12,8 @@ const A=(id,group,icon,labels,roles)=>V('admin-'+id,group,icon,labels,['super ad
 const views=Object.freeze([
  C('dashboard','workspace','◈',['Dashboard','داشبورد','داشبۆرد']),
  C('channels','workspace','◉',['My channels','کانال‌های من','کەناڵەکانم']),
+ C('channel-requests','workspace','◈',['Pending channels','درخواست‌های کانال','داواکارییەکانی کەناڵ']),
+ C('plans','workspace','◇',['Plan limits','سهمیهٔ پلن‌ها','سنووری پلانەکان']),
  C('subscription','workspace','◇',['Subscription','اشتراک','بەشداریکردن']),
  C('usage','workspace','⌁',['Usage','مصرف منابع','بەکارهێنان']),
  C('schedule','content','▦',['Publishing calendar','تقویم انتشار','ڕۆژژمێری بڵاوکردنەوە']),
@@ -27,7 +30,7 @@ const views=Object.freeze([
  C('analytics','reports','↗',['Analytics','تحلیل عملکرد','شیکردنەوە']),
  C('payments','reports','▰',['Payments','پرداخت‌ها','پارەدانەکان']),
  V('finance-report','reports','↗',['Finance report','گزارش مالی','ڕاپۆرتی دارایی'],['customer'],'finance-report'),
- C('wallet','reports','◫',['Credits','اعتبار','کرێدیت']),
+ C('wallet','reports','◫',['Stars history','سوابق استارز','مێژووی ئەستێرەکان']),
  C('support','account','◎',['Support','پشتیبانی','پشتگیری']),
  C('notifications','account','◈',['Notifications','اعلان‌ها','ئاگادارکردنەوەکان']),
  C('notification-preferences','account','⚙',['Notification preferences','تنظیمات اعلان‌ها','ڕێکخستنی ئاگادارکردنەوەکان']),
@@ -36,12 +39,14 @@ const views=Object.freeze([
  V('admin-readiness','workspace','◇',['Setup readiness','آمادگی راه‌اندازی','ئامادەیی دامەزراندن'],['super admin'],'admin/readiness'),
  V('admin-web-invites','workspace','◎',['Web invitations','دعوت به پنل وب','بانگهێشتی وێب'],['super admin'],'admin/web-invites'),
  A('users','workspace','◎',['Customers','مشتریان','کڕیارەکان'],['support agent']),
+ V('admin-channel-requests','workspace','◈',['Channel requests','درخواست‌های کانال','داواکارییەکانی کەناڵ'],['super admin','administrator'],'admin/channel-requests'),
  A('channels','workspace','◉',['Channels','کانال‌ها','کەناڵەکان'],['content moderator']),
  V('admin-sources','workspace','▱',['Source review','بررسی منابع','پشکنینی سەرچاوەکان'],['super admin'],'admin/sources'),
  A('subscriptions','billing','◇',['Subscriptions','اشتراک‌ها','بەشداریکردنەکان'],['finance manager']),
  A('plan-versions','billing','▤',['Plan history','تاریخچه پلن‌ها','مێژووی پلانەکان'],['finance manager']),
  A('subscription-proposals','billing','▤',['Staged proposals','پیشنهادهای آزمایشی اشتراک','پێشنیارە تاقیکردنەوەییەکان'],['finance manager']),
  V('admin-schedule-config','workspace','▦',['Schedule planner','برنامه‌ریز آزمایشی انتشار','پلاندانەری بڵاوکردنەوە'],['super admin','administrator'],'admin/schedule-config'),
+ V('admin-economics','billing','↗',['Break-even calculator','هزینه و نقطهٔ سربه‌سر','تێچوو و خاڵی یەکسانی'],['super admin'],'admin/economics'),
  V('admin-bluepal','billing','▰',['BluePal gateway','درگاه بلوپال','دەروازەی بلوپاڵ'],['super admin'],'admin/bluepal'),
  A('plans','billing','◇',['Plans','پلن‌ها','پلانەکان'],['finance manager']),
  V('admin-promotions','billing','◇',['Promotions','تخفیف و معرفی','داشکاندن و ناساندن'],['super admin','finance manager'],'admin/promotions'),
@@ -69,6 +74,7 @@ const briefView=V('web-brief','workspace','▤',['Channel brief','آماده‌�
 export function workspaceViews(identity){
  const allowed=viewsForRole(identity?.user?.role);
  if(!identity?.webUntil)return allowed;
+ if(identity.linkedAccount===true&&identity.authMode==='web'&&roleKey(identity.user?.role)==='customer')return [...allowed,...(canWebCheckout(identity)?[bluepalView]:[])];
  return roleKey(identity?.user?.role)==='customer'?[briefView,...(canWebCheckout(identity)?[bluepalView]:[]),...allowed.filter(x=>['support','notifications','notification-preferences','settings'].includes(x.id))]:[];
 }
 export const canOpenMainPanel=role=>['super admin','administrator'].includes(roleKey(role));
@@ -797,6 +803,10 @@ function showPublic(mode){
   setText('public-title',admin?P('title'):webText(lang,'title'));setText('public-intro',admin?P('intro'):webText(lang,'about'));
   setText('customer-detail',admin?P('customerDetail'):webText(lang,'note'));
   if(!admin)setText('public-private',webText(lang,'title'));
+  if(authMode==='account'){
+   setText('public-title',webText(lang,'access'));setText('public-intro',webText(lang,'instructions'));
+   setText('customer-detail',P('customerDetail'));setText('public-private',webText(lang,'code'));
+  }
   webTabs({lang,parent:$('public-form'),mode:authMode,renderAdmin:renderAdminSignIn,
    change:mode=>{authMode=mode;showPublic('signin')},
    submit:async(route,body)=>{const r=await api(PATH+'auth/'+route,{method:'POST',body});if(!r?.ok)throw Error();await connect(false)}});
@@ -1536,6 +1546,12 @@ function renderMonitoring(data){
  wrapper.append(el('p','form-note',M('monitorNote')));return wrapper;
 }
 function renderData(data){$('panel').replaceChildren();$('panel').setAttribute('aria-busy','false');rendered=data;updateActionButton();
+ if(current?.id==='admin-economics'){
+  const identity=session,generation=requestCounter;
+  const fresh=()=>identity===session&&requestCounter===generation&&current?.id==='admin-economics';
+  const send=body=>{if(!fresh())throw Error();return api(PATH+'admin/economics',{method:'POST',body,csrfToken:identity.csrfToken})};
+  $('search').hidden=true;$('panel').append(renderEconomics(data,{lang,send,reload:()=>{if(fresh())loadView()}}));return;
+ }
  if(['bluepal','admin-bluepal'].includes(current?.id)){
   const identity=session,view=current,generation=requestCounter;
   const fresh=()=>identity===session&&current===view&&generation===requestCounter;
@@ -1569,6 +1585,16 @@ function renderData(data){$('panel').replaceChildren();$('panel').setAttribute('
  if(current?.id==='admin-monitoring'){$('panel').append(renderMonitoring(data));return;}if(current?.id==='admin-readiness'){$('panel').append(renderReadiness(data));return;}if(current?.id==='notification-preferences'){$('panel').append(renderNotificationPreferences(data));return;}if(current?.id==='admin-provider-catalog'){$('panel').append(el('p','form-note',M('providerInspectNote')));if(!data.items.some(r=>r.configured===true&&boundedInt(r.revision,1,2147483646)))$('panel').append(el('p','form-note',M('providerInspectMissing')));}if(current?.id==='notifications'&&data.unreadCount!==null)$('panel').append(el('p','form-note',M('noticeUnread')+': '+financeNumber(data.unreadCount,lang)+(data.truncated===true?' · '+M('noticeTruncated'):'')));if(current?.id==='analytics'){$('panel').append(renderDeliveryAnalytics(data));return;}if(['finance-report','admin-finance-report'].includes(current?.id)){$('panel').append(renderFinanceReport(data));return;}if(['schedule-config','admin-schedule-config'].includes(current?.id)){$('panel').append(renderSchedulePlanner(data));if(data.columns.length)$('panel').append(renderTable(data));return;}if(current?.id==='media'){$('panel').append(renderMediaAvailability(data));return;}if(['admin-subscriptions','admin-plan-versions','admin-subscription-proposals'].includes(current?.id))$('panel').append(el('p','form-note',M(current.id==='admin-subscription-proposals'?'proposalNote':'proposalHistory')));const dashboard=current?.id==='dashboard'||current?.id==='admin-dashboard';if(dashboard){$('panel').append(renderOverview(data));if(data.columns.length||data.items.length)$('panel').append(renderTable(data));$('panel').append(renderShortcuts());return;}if(current?.id==='draft-generation')$('panel').append(el('p','form-note',M(data.enabled===true?'generationEnabled':'generationDisabled')));
  if(current?.id==='source-quality')$('panel').append(el('p','form-note',M('sourceQualityNote')));
  if(current?.id==='profile-samples'){$('panel').append(el('p','form-note',M('sampleChannels')));}
+ const info={
+  subscription:data.items?.length?null:['No active subscription.','اشتراک فعالی وجود ندارد.','بەشداریی چالاک نییە.'],
+  media:['Media uploads and publishing are disabled.','بارگذاری و انتشار رسانه غیرفعال است.','بارکردن و بڵاوکردنەوەی میدیا ناچالاکە.'],
+  'draft-generation':['Commercial AI is disabled.','تولید با هوش مصنوعی تجاری غیرفعال است.','زیرەکیی دەستکرد چالاک نییە.'],
+  'channel-requests':['Verified requests stay pending until subscription and fresh access checks.','درخواست‌های بررسی‌شده تا تأیید اشتراک و بررسی دوبارهٔ مجوزها در انتظار می‌مانند.','داواکارییەکان چاوەڕێی بەشداریکردن و پشکنینەوەی مۆڵەتن.'],
+  plans:['Plan limits are per account. Sales are closed.','سهمیهٔ پست، مجموع روزانهٔ همهٔ کانال‌های هر حساب است. فروش هنوز فعال نیست.','سنووری پۆست بۆ هەموو کەناڵەکانی هەژمارەکەیە. فرۆشتن ناچالاکە.'],
+  ai:['Commercial AI is disabled.','تولید با هوش مصنوعی تجاری هنوز غیرفعال است.','زیرەکیی دەستکرد چالاک نییە.'],
+  wallet:['Successful Stars receipts and refunds. Top-ups are unavailable.','سوابق پرداخت و بازپرداخت استارز. شارژ کیف پول غیرفعال است.','مێژووی پارەدان و گەڕاندنەوەی ئەستێرە. پڕکردنەوە ناچالاکە.']
+ }[current?.id];
+ if(info)$('panel').append(el('p','form-note',info[lang==='fa'?1:lang==='ckb'?2:0]));
  if(!data.metrics.length&&!data.items.length&&!data.columns.length){showState('empty',T('empty'),T('emptyDetail'));return;}if(data.metrics.length)$('panel').append(renderMetrics(data.metrics));if(data.columns.length||data.items.length)$('panel').append(renderTable(data));}
 async function loadView(){
  if(!current)return;
@@ -1577,7 +1603,7 @@ async function loadView(){
  try{
   const endpoint=current.id==='analytics'&&analyticsFilter?analyticsEndpoint(analyticsFilter):['finance-report','admin-finance-report'].includes(current.id)&&financeFilter?financeEndpoint(financeFilter,current.id==='admin-finance-report'):current.endpoint;const payload=await api(endpoint,{signal:loadController.signal});
   if(generation!==requestCounter)return;
-  lastLoadedAt=new Date();if(['bluepal','admin-bluepal'].includes(current.id)){renderData(normalizeBluePal(payload,current.id==='admin-bluepal'));return}if(['web-brief','admin-web-invites'].includes(current.id)){renderData(payload);return}renderData(current.id==='admin-bot'?normalizeBotPayload(payload):['admin-provider-credential','admin-provider-catalog'].includes(current.id)?normalizeCredentialPayload(payload):current.id==='admin-promotions'?normalizePromotionPayload(payload):current.id==='admin-bot-health'?normalizeBotHealth(payload):current.id==='admin-users'?normalizeAdminUsers(payload):current.id==='admin-channels'?normalizeAdminChannels(payload):current.id==='admin-monitoring'?normalizeMonitoring(payload):current.id==='admin-readiness'?normalizeReadiness(payload):current.id==='media'?normalizeMediaAvailability(payload):current.id==='analytics'?normalizeDeliveryAnalytics(payload):['schedule-config','admin-schedule-config'].includes(current.id)?normalizeScheduleConfigs(payload,current.id==='admin-schedule-config'):['finance-report','admin-finance-report'].includes(current.id)?normalizeFinanceReport(payload):['admin-subscriptions','admin-plan-versions','admin-subscription-proposals'].includes(current.id)?normalizeSubscriptionAdmin(payload,current.id):current.id==='draft-generation'?normalizeDraftGeneration(payload):['support','admin-support'].includes(current.id)?normalizeSupport(payload,current.id==='admin-support'):current.id==='notifications'?normalizeNotifications(payload,session.user.role):current.id==='notification-preferences'?normalizeNotificationPreferences(payload,session.user.role):['profiles','profile-samples'].includes(current.id)?profilePayloadForTable(payload):normalizePayload(payload));$('search').disabled=!rendered?.columns.length;
+  lastLoadedAt=new Date();if(current.id==='admin-economics'){renderData(payload);return}if(['bluepal','admin-bluepal'].includes(current.id)){renderData(normalizeBluePal(payload,current.id==='admin-bluepal'));return}if(['web-brief','admin-web-invites'].includes(current.id)){renderData(payload);return}renderData(current.id==='admin-bot'?normalizeBotPayload(payload):['admin-provider-credential','admin-provider-catalog'].includes(current.id)?normalizeCredentialPayload(payload):current.id==='admin-promotions'?normalizePromotionPayload(payload):current.id==='admin-bot-health'?normalizeBotHealth(payload):current.id==='admin-users'?normalizeAdminUsers(payload):current.id==='admin-channels'?normalizeAdminChannels(payload):current.id==='admin-monitoring'?normalizeMonitoring(payload):current.id==='admin-readiness'?normalizeReadiness(payload):current.id==='media'?normalizeMediaAvailability(payload):current.id==='analytics'?normalizeDeliveryAnalytics(payload):['schedule-config','admin-schedule-config'].includes(current.id)?normalizeScheduleConfigs(payload,current.id==='admin-schedule-config'):['finance-report','admin-finance-report'].includes(current.id)?normalizeFinanceReport(payload):['admin-subscriptions','admin-plan-versions','admin-subscription-proposals'].includes(current.id)?normalizeSubscriptionAdmin(payload,current.id):current.id==='draft-generation'?normalizeDraftGeneration(payload):['support','admin-support'].includes(current.id)?normalizeSupport(payload,current.id==='admin-support'):current.id==='notifications'?normalizeNotifications(payload,session.user.role):current.id==='notification-preferences'?normalizeNotificationPreferences(payload,session.user.role):['profiles','profile-samples'].includes(current.id)?profilePayloadForTable(payload):normalizePayload(payload));$('search').disabled=!rendered?.columns.length;
  }catch(e){
   if(generation!==requestCounter||e.name==='AbortError')return;
   if(e.status===401){setUnauthorized();return;}
@@ -1597,7 +1623,7 @@ async function connect(allowTelegram=true){
   }
   data=await api(PATH+'session');
   if(proof&&allowTelegram&&data?.authMode!=='telegram')throw Object.assign(Error('forbidden'),{status:403});
-  if(data?.authMode==='telegram'&&isValidLanguage(data.user?.locale)&&!isValidLanguage(readSetting('lang'))){lang=data.user.locale;applyPreferences()}
+  if((data?.authMode==='telegram'||data?.linkedAccount===true)&&isValidLanguage(data.user?.locale)&&!isValidLanguage(readSetting('lang'))){lang=data.user.locale;applyPreferences()}
   if(!workspaceViews(data).length){setUnauthorized(403);return;}
   session=data;showAuthenticated(); $('main-panel').hidden=!canOpenMainPanel(data.user.role);const canLogout=typeof data.csrfToken==='string'&&!!data.csrfToken;$('logout').hidden=!canLogout;$('logout').disabled=!canLogout;setText('person',data.user.displayName??T('unknown'));setText('role',data.user.role);setText('tenant',data.tenant?.name??'—');setText('status',T('connected'));$('status').className='status';
   $('refresh').disabled=false;globalThis.Telegram?.WebApp?.ready?.();

@@ -6,6 +6,7 @@ import {createHmac,randomUUID} from 'node:crypto';
 import {createServer} from 'node:http';
 import {createConnection,telegramClient} from '../bot/connection.js';
 import {createPublicBot} from '../bot/public.js';
+import {createAccountWeb} from '../core/account-web.js';
 import {createStore} from '../core/store.js';
 import {createHandler} from '../core/http.js';
 import {createBotConfiguration,createBotConfigurationRepository} from '../bot/configuration.js';
@@ -61,8 +62,11 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  url='https://different.test/';await assert.rejects(launch());assert.ok(!calls.includes('setWebhook'));
  url='';await launch();assert.equal(url,origin+'/subscription/telegram');
  await assert.rejects(launch());assert.equal((await connection.active()).botId,botId);
- const make=()=>createPublicBot({pool,redis,connection,webhookSecret}),bot=make();
- const server=createServer(createHandler({bot,store:createStore(pool),origin,redis,webhookSecret,sessionKey:'s'.repeat(42),botToken:bot.token,ready:async()=>{}}));
+ const codes=new Map();
+ Object.assign(redis,{set:async(k,v)=>codes.set(k,v),get:async k=>codes.get(k),getDel:async k=>{const v=codes.get(k);codes.delete(k);return v},del:async k=>codes.delete(k)});
+ const accountWeb=createAccountWeb({store:createStore(pool),redis,key:masterKey});
+ const make=()=>createPublicBot({pool,redis,connection,webhookSecret,accountWeb}),bot=make();
+ const server=createServer(createHandler({bot,accountWeb,store:createStore(pool),origin,redis,webhookSecret,sessionKey:'s'.repeat(42),botToken:bot.token,ready:async()=>{}}));
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  const root='http://127.0.0.1:'+server.address().port+'/subscription/';
  const request=(path,body,h={})=>fetch(root+path,{method:'POST',headers:{origin,'content-type':'application/json',...h},body:JSON.stringify(body)});
@@ -109,6 +113,24 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  const res=await login();assert.equal(res.status,200);assert.equal((await login()).status,409);
  const identity=await fetch(root+'api/session',{headers:{cookie:res.headers.get('set-cookie').split(';')[0]}});
  assert.equal((await identity.json()).user.locale,'ckb');
+ await send(message('/login'));
+ const access=posted.at(-1),code=access.text.match(/<code>(.+)<\/code>/)[1];
+ assert.equal(access.protect_content,true);
+ assert.ok(!JSON.stringify([...codes]).includes(code));
+ const consume=()=>request('api/auth/account',{code});
+ const exchange=await consume();assert.equal(exchange.status,200);assert.equal((await consume()).status,401);
+ const cookie=exchange.headers.get('set-cookie').split(';')[0];
+ const webSession=await (await fetch(root+'api/session',{headers:{cookie}})).json();
+ assert.equal(webSession.authMode,'web');assert.equal(webSession.linkedAccount,true);
+ for(const path of ['channel-requests','plans','payments','wallet','ai']){
+  const read=await fetch(root+'api/'+path,{headers:{cookie}});
+  assert.equal(read.status,200,path);
+  const dataset=await read.json();assert.ok(dataset.columns.length);
+  assert.deepEqual(dataset.items,[]);
+ }
+ assert.equal((await fetch(root+'api/admin/economics',{headers:{cookie}})).status,403);
+ assert.equal((await request('api/auth/logout',{}, {cookie,'x-csrf-token':webSession.csrfToken})).status,200);
+ assert.equal((await fetch(root+'api/session',{headers:{cookie}})).status,401);
  await query("UPDATE saas_users SET disabled=true WHERE id='800'");
  const before=posted.length;await send(message('/start'));assert.equal(posted.length,before);
  url='';await connection.sync();assert.equal(url,origin+'/subscription/telegram');

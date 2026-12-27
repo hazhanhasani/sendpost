@@ -52,6 +52,12 @@ function unseal(key,row){const [nonce,ct,tag]=row.sealed_key.split('.').map(x=>B
 const credentialSQL='SELECT c.* FROM billing_bluepal_current_credential x JOIN billing_bluepal_credentials c ON c.revision=x.revision WHERE x.singleton';
 async function owner(c,p){if(!canAdmin(p,'system.write')||p.role!=='super_admin'||!await one(c,"SELECT id FROM saas_admins WHERE id=$1 AND role='super_admin' AND active FOR SHARE",[p.id]))throw err('permission_denied');}
 async function member(c,s){
+ if(s?.authMode==='account'&&typeof s.userId==='string'&&/^[1-9][0-9]{0,15}$/.test(s.userId)&&Number(s.userId)<=4503599627370495&&typeof s.tenantId==='string'){
+  await one(c,'SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[s.tenantId]);
+  const account=await one(c,"SELECT u.id FROM saas_members m JOIN saas_users u ON u.id=m.user_id JOIN saas_tenants t ON m.tenant_id=t.id WHERE m.user_id=$1 AND m.tenant_id=$2 AND m.role='customer' AND NOT t.disabled AND NOT u.disabled FOR UPDATE OF u",[s.userId,s.tenantId]);
+  if(!account)throw err('permission_denied');
+  return;
+ }
  if(!s||s.authMode!=='web'||typeof s.userId!=='string'||!/^8[0-9]{15}$/.test(s.userId)||typeof s.tenantId!=='string')throw err('permission_denied');
  await one(c,'SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[s.tenantId]);await one(c,'SELECT id FROM saas_users WHERE id=$1 FOR UPDATE',[s.userId]);
  const row=await one(c,"SELECT i.id FROM saas_web_invites i JOIN saas_members m ON (m.tenant_id,m.user_id)=(i.tenant_id,i.user_id) JOIN saas_tenants t ON t.id=m.tenant_id JOIN saas_users u ON u.id=m.user_id WHERE i.tenant_id=$1 AND i.user_id=$2 AND i.revoked_at IS NULL AND i.valid_until>now() AND i.claimed_at IS NOT NULL AND m.role='customer' AND NOT t.disabled AND NOT u.disabled FOR SHARE OF i,m",[s.tenantId,s.userId]);if(!row)throw err('permission_denied');

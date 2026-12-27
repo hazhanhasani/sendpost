@@ -11,7 +11,7 @@ const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)
 const allowedUser=u=>u?.is_bot===false&&Number.isSafeInteger(u.id)&&u.id>0&&u.id<=4503599627370495;
 const throttle="local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n";
 const retry=()=>{throw Error('bot_processing_unavailable')};
-export function createPublicBot({pool,redis,connection,webhookSecret,repo,billing,refundService}){
+export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,repo,billing,refundService}){
  const canReceive=async()=>!!await connection.current();
  const rate=async(name,max)=>{
   const n=await redis.eval(throttle,{keys:['saas:tg:'+name],arguments:[]});
@@ -21,7 +21,12 @@ export function createPublicBot({pool,redis,connection,webhookSecret,repo,billin
  async function handleUpdate(update,context={}){
   if(!same(context.webhookSecret,webhookSecret))retry();
   if(!Number.isSafeInteger(update?.update_id)||update.update_id<0)return {status:'ignored'};
-  const cfg=await connection.active();if(!cfg)retry();
+  let cfg=await connection.active();
+  if(!cfg){
+   // During setWebhook Telegram may deliver before the activation transaction commits.
+   await pool.query("SELECT pg_advisory_xact_lock_shared(hashtext('sendpost.saas.customer-bot.configuration'))");
+   cfg=await connection.active();if(!cfg)retry();
+  }
   const cb=update.callback_query,m=update.message,q=update.pre_checkout_query;
   if(q){
    if(!allowedUser(q.from)||typeof q.id!=='string')return {status:'ignored'};
@@ -48,6 +53,13 @@ export function createPublicBot({pool,redis,connection,webhookSecret,repo,billin
     FROM saas_users u JOIN saas_members m ON m.user_id=u.id JOIN saas_tenants t ON t.id=m.tenant_id WHERE u.id=$1 FOR SHARE OF u,t,m`,[user])).rows[0];
    if(existing?.disabled)return {status:'disabled'};
    const store=createCustomerMenu(db);
+   if(existing&&accountWeb&&/^\/login(?:@post_airbot)?\s*$/i.test(m?.text??'')){
+    if(!await rate('login:'+user,3))return {status:'limited'};
+    if(!await store.claimUpdate(uid))return {status:'duplicate'};
+    await db.query("INSERT INTO saas_bot_replies(update_id,user_id,bot_id,method,body) VALUES($1,$2,$3,'sendMessage',$4)",
+     [uid,user,cfg.botId,JSON.stringify({chat_id:who.id,webLogin:true})]);
+    return {status:'handled'};
+   }
    if(!start&&!existing&&!cb&&!/^\/(paysupport|terms)/.test(m?.text??'')&&!await store.getSession(user))return {status:'ignored'};
    const scoped={scoped:db,query:db.query.bind(db)};
    let reply=null;
@@ -100,7 +112,15 @@ export function createPublicBot({pool,redis,connection,webhookSecret,repo,billin
       WHERE u.id=$1 AND (u.disabled OR t.disabled OR m.role NOT IN ('customer','channel_manager'))) AS stale`,[row.user_id,row.session_revision])).rows[0].stale;
   if(stale){await finish('superseded');return true}
   try{
-   await cfg.call(row.method,row.body);
+   if(row.body.webLogin){
+    const code=await accountWeb.issue(row.user_id);
+    if(!code){await finish('failed');return true}
+    const lang=(await pool.query('SELECT locale FROM saas_users WHERE id=$1',[row.user_id])).rows[0]?.locale;
+    const prompt={fa:'کد یک‌بارمصرف ورود به حساب SendPost تا ۳ دقیقه معتبر است. آن را فقط در صفحهٔ ورود رسمی وارد کنید و برای کسی نفرستید.',
+     ckb:'کۆدی یەکجاری بۆ چوونەژوورەوەی SendPost بۆ ٣ خولەک کار دەکات. تەنها لە پەڕەی فەرمی بەکاری بهێنە و بۆ کەسی مەینێرە.',
+     en:'Your single-use SendPost login code expires in 3 minutes. Enter it only on the official sign-in page. Never share this code.'};
+    await cfg.call('sendMessage',{chat_id:row.body.chat_id,protect_content:true,parse_mode:'HTML',text:(prompt[lang]??prompt.en)+'\n\n<code>'+code+'</code>'});
+   }else await cfg.call(row.method,row.body);
   }catch(e){
    const editing=row.method==='editMessageText';
    if(row.attempts<5&&(e.status===429||editing&&(!e.status||e.status>=500||e.status===400))){
