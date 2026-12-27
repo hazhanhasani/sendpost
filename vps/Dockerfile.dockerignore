@@ -1,0 +1,6 @@
+*
+!package.json
+!src/
+!src/*.js
+!vps/
+!vps/*.js

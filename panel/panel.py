@@ -6,6 +6,11 @@ ACTIONS={"pause","resume","auto_on","auto_off","image_on","image_off"}
 D=Path(os.environ.get("DATA_DIR","/data"))
 WORKER="https://sendpost.hazhanhasani4268.workers.dev/panel-api"
 COOKIE="__Host-sendpost"
+def backend_mode():
+ # A missing Unix socket in VPS mode must never trigger a write to the old Worker.
+ try:mode=(D/"backend.mode").read_text().strip()
+ except FileNotFoundError:return "cloud"
+ return mode if mode in {"cloud","vps"} else "draining"
 def parse_link(link):
  m=re.fullmatch(r"https://t\.me/([A-Za-z][A-Za-z0-9_]{4,31})/([1-9][0-9]{0,9})",link.strip())
  if not m: raise ValueError("invalid link")
@@ -284,7 +289,7 @@ def write(name,value):
  with os.fdopen(fd,"w") as f:json.dump(value,f);f.flush();os.fsync(f.fileno())
  os.replace(tmp,D/name)
 def build():
- from aiohttp import web, ClientSession, ClientTimeout
+ from aiohttp import web, ClientSession, ClientTimeout, UnixConnector
  from telethon import TelegramClient
  from telethon.errors import SessionPasswordNeededError
  import qrcode
@@ -360,7 +365,7 @@ def build():
    try:result=await asyncio.to_thread(brand_image,raw)
    except Exception:raise web.HTTPBadRequest(text="Unable to process photo")
    return web.Response(body=result,content_type="image/jpeg",headers={"Cache-Control":"no-store"})
- async def health(req):return web.json_response({"ok":True,"version":"0.3.0"})
+ async def health(req):return web.json_response({"ok":True,"version":"0.3.1"})
  async def index(req):
   return web.FileResponse(Path(__file__).parent/"index.html")
  async def asset(req):
@@ -373,15 +378,22 @@ def build():
  async def logout(req):
   s=auth(req);csrf(req,s);sessions.pop(req.cookies.get(COOKIE),None)
   res=web.json_response({"ok":True});res.del_cookie(COOKIE,path="/");return res
+ def engine():
+  mode=backend_mode()
+  if mode=="draining":raise web.HTTPServiceUnavailable(text="انتقال در حال انجام است.")
+  if mode=="vps":return "http://localhost/panel-api",UnixConnector(path=str(D/"engine"/"engine.sock"))
+  return WORKER,None
  async def worker(path,action=None,payload=None):
   try:
-   async with ClientSession(timeout=ClientTimeout(total=12),headers={"Authorization":"Bearer "+os.environ["PANEL_TOKEN"]}) as cs:
-    async with cs.request("POST" if action or payload is not None else "GET",WORKER+path,json={"action":action} if action else payload,allow_redirects=False) as r:
+   base,connector=engine()
+   async with ClientSession(connector=connector,timeout=ClientTimeout(total=12),headers={"Authorization":"Bearer "+os.environ["PANEL_TOKEN"]}) as cs:
+    async with cs.request("POST" if action or payload is not None else "GET",base+path,json={"action":action} if action else payload,allow_redirects=False) as r:
      if r.status!=200:raise ValueError
      data=await r.json()
      if data.get("ok") is not True:raise ValueError
      return data
-  except Exception:raise web.HTTPBadGateway(text="ارتباط با ورکر برقرار نیست.")
+  except web.HTTPServiceUnavailable:raise
+  except Exception:raise web.HTTPBadGateway(text="ارتباط با سرویس انتشار برقرار نیست.")
  async def status(req):
   auth(req); data=public_status(await worker("/status"));data["collector"]={key:analytics.get(key) for key in ("status","last","accepted","received")};data["replica"]=replica_status();return web.json_response(data)
  async def style_patch(req):
@@ -511,7 +523,7 @@ def build():
     rows=message_metrics(messages,ids)
     if not rows:
      analytics.update(status="no_metrics",last=int(time.time()*1000));return
-    # Only numbers/time for known IDs go back to D1; no views-increment method.
+    # Only numbers/time for known IDs go back to the editorial service; no views-increment method.
     ingest=await worker("/analytics/ingest",payload={"rows":rows})
     accepted=ingest.get("accepted")
     if type(accepted) is not int or not 0<=accepted<=len(rows):raise ValueError("invalid receipt")
@@ -531,7 +543,7 @@ def build():
                             "cached":before==analytics["attempt"] and analytics["status"] not in ("disconnected","checking")})
  def replica_status():
   m=replica["meta"] or {}
-  return {"status":replica["status"],"snapshot_at":m.get("snapshot_at"),"last_pull_at":m.get("last_pull_at"),"rows":m.get("row_count",0),
+  return {"primary":backend_mode(),"status":replica["status"],"snapshot_at":m.get("snapshot_at"),"last_pull_at":m.get("last_pull_at"),"rows":m.get("row_count",0),
           "tables":len(m.get("table_counts",{})),"interval_seconds":replica_interval(m.get("row_count",0)),"schema_rev":m.get("schema_rev"),"read_only":True}
  async def sync_replica():
   if replica_gate.locked():return
@@ -539,8 +551,9 @@ def build():
    if replica["attempt"] and time.monotonic()-replica["attempt"]<60:return
    replica.update(status="checking",attempt=time.monotonic())
    try:
-    async with ClientSession(timeout=ClientTimeout(total=45),headers={"Authorization":"Bearer "+os.environ["PANEL_TOKEN"]}) as cs:
-     async with cs.request("GET",WORKER+"/db-snapshot",allow_redirects=False) as r:
+    base,connector=engine()
+    async with ClientSession(connector=connector,timeout=ClientTimeout(total=45),headers={"Authorization":"Bearer "+os.environ["PANEL_TOKEN"]}) as cs:
+     async with cs.request("GET",base+"/db-snapshot",allow_redirects=False) as r:
       if r.status!=200:raise ValueError("snapshot unavailable")
       digest=r.headers.get("X-SendPost-Snapshot-SHA256","")
       if not re.fullmatch(r"[a-f0-9]{64}",digest):raise ValueError("missing checksum")

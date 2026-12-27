@@ -329,6 +329,7 @@ function learningView(s){
 }
 function replicaView(s){
  const r=s.replica||{},box=empty('replicaStatus');
+ $('primaryStorage').textContent=r.primary==='vps'?'پایگاه اصلی و نسخهٔ پشتیبان SQLite در دو مسیر مجزا روی سرور نگه‌داری می‌شوند.':'پایگاه اصلی روی D1 است. نسخهٔ پشتیبان روی سرور فقط خواندنی است.';
  const state={waiting:'در انتظار',checking:'در حال همگام‌سازی',ready:'نسخهٔ معتبر',unavailable:'ارتباط ناموفق، آخرین نسخهٔ معتبر حفظ شد'};
  line(box,'وضعیت',state[r.status]||'نامشخص');line(box,'جدول‌ها',fmt(r.tables));line(box,'رکوردها',fmt(r.rows));
  line(box,'آخرین نسخهٔ معتبر',r.snapshot_at?shortDate.format(r.snapshot_at):'هنوز ثبت نشده');
@@ -342,7 +343,7 @@ async function refresh(){
   const s=await api('/api/status');
   if(request!==sequence)return;
   overview(s);analyticsView(s);learningView(s);replicaView(s);$('offline').hidden=true;
-  $('workerLight').classList.add('ok');$('workerState').textContent='ربات متصل';
+  $('workerLight').classList.add('ok');$('workerState').textContent=s.replica?.primary==='vps'?'ربات روی سرور متصل است':'ربات متصل';
   $('checked').textContent='آخرین بررسی '+clock.format(Date.now());
  }catch{
   if(request!==sequence)return;

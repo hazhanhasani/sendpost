@@ -113,4 +113,46 @@ class Routes(unittest.IsolatedAsyncioTestCase):
     self.assertFalse((Path(tmp)/"telegram.json").exists())
     self.assertEqual((await c.post("/logout",headers=h,json={})).status,200)
     self.assertEqual((await c.get("/api/status",headers=h)).status,401)
+class LocalEngine(unittest.IsolatedAsyncioTestCase):
+ async def test_vps_mode_never_falls_back_to_cloud(self):
+  with tempfile.TemporaryDirectory() as tmp,patch('panel.D',Path(tmp)):
+   d=Path(tmp);(d/'engine').mkdir()
+   self.assertEqual(panel.backend_mode(),'cloud')
+   (d/'backend.mode').write_text('draining')
+   self.assertEqual(panel.backend_mode(),'draining')
+   (d/'backend.mode').write_text('vps')
+   self.assertEqual(panel.backend_mode(),'vps')
+   self.assertFalse((d/'engine'/'engine.sock').exists())
+   (d/'backend.mode').write_text('invalid')
+   self.assertEqual(panel.backend_mode(),'draining')
+
+ async def test_real_socket_and_unavailable_local_engine(self):
+  from aiohttp import web
+  with tempfile.TemporaryDirectory() as tmp,patch('panel.D',Path(tmp)),patch.dict(os.environ,{"BOOTSTRAP_SHA256":hashlib.sha256(b"test-token").hexdigest(),"PANEL_TOKEN":"dummy-token"}):
+   d=Path(tmp);(d/'engine').mkdir();(d/'backend.mode').write_text('vps')
+   seen=[]
+   async def stub(req):
+    self.assertEqual(req.headers.get('Authorization'),'Bearer dummy-token')
+    seen.append(req.path)
+    if req.path.endswith('/db-snapshot'):return web.Response(status=503)
+    return web.json_response({"ok":True,"settings":{},"counts":{"sent":1}})
+   local=web.Application()
+   local.router.add_route('*','/panel-api/{tail:.*}',stub)
+   runner=web.AppRunner(local);await runner.setup()
+   site=web.UnixSite(runner,str(d/'engine'/'engine.sock'));await site.start()
+   try:
+    async with TestClient(TestServer(panel.build())) as client:
+     r=await client.post('/login',json={'token':'test-token','password':'correct-test-only'})
+     self.assertEqual(r.status,200)
+     cookie={panel.COOKIE:r.cookies[panel.COOKIE].value}
+     response=await client.get('/api/status',cookies=cookie)
+     self.assertEqual(response.status,200)
+     self.assertEqual((await response.json())['replica']['primary'],'vps')
+     self.assertIn('/panel-api/status',seen)
+     await site.stop()
+     self.assertEqual((await client.get('/api/status',cookies=cookie)).status,502)
+     (d/'backend.mode').write_text('draining')
+     self.assertEqual((await client.get('/api/status',cookies=cookie)).status,503)
+   finally:await runner.cleanup()
+
 if __name__=="__main__":unittest.main()

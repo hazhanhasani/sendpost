@@ -7,3 +7,11 @@ node_modules/
 
 __pycache__/
 *.py[cod]
+
+# Local VPS state and private files
+*.sqlite3*
+*.sock
+**/runtime.json
+**/panel.sha256
+**/backend.mode
+**/telegram.session*
