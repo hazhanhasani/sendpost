@@ -1,0 +1,172 @@
+# Isolated customer SaaS. Always use -p sendpost-subscription-staging.
+# No production panel, legacy engine, Docker socket or Telegram session mounts.
+name: sendpost-subscription-staging
+x-app: &app
+  image: sendpost-subscription:${SAAS_IMAGE_TAG:?Set reviewed commit SHA as SAAS_IMAGE_TAG}
+  build:
+    context: ../../
+    dockerfile: saas/deploy/Dockerfile
+  init: true
+  read_only: true
+  user: "10001:10001"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:size=32m,mode=1777,noexec,nosuid,nodev
+  environment: &app-env
+    PORT: "8080"
+    NODE_ENV: production
+    SAAS_PUBLIC_ORIGIN: "${SAAS_PUBLIC_ORIGIN:-}"
+    SAAS_PUBLISH_ENABLED: "${SAAS_PUBLISH_ENABLED:-false}"
+    SAAS_BILLING_ENABLED: "${SAAS_BILLING_ENABLED:-false}"
+  secrets:
+    - db_app_password
+    - redis_password
+    - session_secret
+    - customer_bot_token
+    - customer_webhook_secret
+    - saas_master_key
+  networks: [backend, ingress]
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+  stop_grace_period: 45s
+  pids_limit: 96
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: sendpost
+      POSTGRES_USER: sendpost_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_bootstrap_password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    command:
+      - postgres
+      - -c
+      - max_connections=35
+      - -c
+      - shared_buffers=96MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - statement_timeout=60000
+      - -c
+      - idle_in_transaction_session_timeout=30000
+      - -c
+      - password_encryption=scram-sha-256
+    networks: [backend]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    secrets:
+      - db_bootstrap_password
+      - db_migrator_password
+      - db_app_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sendpost_bootstrap -d sendpost"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.65
+    shm_size: 128m
+    pids_limit: 80
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  redis:
+    image: redis:7.4-alpine
+    entrypoint: ["/bin/sh", "/redis-start.sh"]
+    networks: [backend]
+    volumes:
+      - redisdata:/data
+      - ./redis-start.sh:/redis-start.sh:ro
+    secrets: [redis_password]
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/redis_password) redis-cli ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 192m
+    cpus: 0.25
+    pids_limit: 32
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    profiles: [maintenance]
+    restart: "no"
+    mem_limit: 256m
+    cpus: 0.5
+    networks: [backend]
+    environment:
+      PORT: "8080"
+      NODE_ENV: production
+      SAAS_PUBLISH_ENABLED: "false"
+      SAAS_BILLING_ENABLED: "false"
+    secrets:
+      - db_migrator_password
+
+  api:
+    <<: *app
+    command: ["api"]
+    ports: ["127.0.0.1:18768:8080"]
+    mem_limit: 384m
+    cpus: 0.75
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz',{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    mem_limit: 384m
+    cpus: 0.75
+    # Worker liveness is separate from API readiness. No fake health check.
+
+networks:
+  backend: {internal: true}
+  ingress: {}
+volumes:
+  pgdata: {}
+  redisdata: {}
+secrets:
+  db_bootstrap_password:
+    file: "${SAAS_SECRETS_DIR:?Absolute private secrets directory required}/db_bootstrap_password"
+  db_migrator_password:
+    file: "${SAAS_SECRETS_DIR:?Absolute private secrets directory required}/db_migrator_password"
+  db_app_password:
+    file: "${SAAS_SECRETS_DIR:?Absolute private secrets directory required}/db_app_password"
+  redis_password:
+    file: "${SAAS_SECRETS_DIR:?Absolute private secrets directory required}/redis_password"
+  session_secret:
+    file: "${SAAS_SECRETS_DIR:?Absolute private secrets directory required}/session_secret"
+  customer_bot_token:
+    file: "${SAAS_SECRETS_DIR:?Absolute private secrets directory required}/customer_bot_token"
+  customer_webhook_secret:
+    file: "${SAAS_SECRETS_DIR:?Absolute private secrets directory required}/customer_webhook_secret"
+  saas_master_key:
+    file: "${SAAS_SECRETS_DIR:?Absolute private secrets directory required}/saas_master_key"

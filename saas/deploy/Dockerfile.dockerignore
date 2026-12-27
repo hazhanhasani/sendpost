@@ -1,0 +1,13 @@
+**
+!saas/
+!saas/**
+saas/node_modules/
+saas/**/.env
+saas/**/.env.*
+saas/**/secrets/
+saas/**/*.pem
+saas/**/*.key
+saas/**/*.sqlite*
+saas/**/data/
+saas/**/backup/
+saas/**/backups/
