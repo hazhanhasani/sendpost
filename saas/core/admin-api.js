@@ -65,6 +65,14 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
    if(!financeReporting)return {status:503,body:{error:'finance_unavailable'}};
    try{const x=financeQuery(query,true);const r=await financeReporting[section==='finance-report'?'adminReport':'adminCsv']({principal,...x});return section==='finance-report'?{status:200,body:r}:{status:200,attachment:r}}catch(e){const code=['ACCESS_DENIED','EXPORT_ROW_LIMIT','TENANT_SCOPE_TOO_LARGE'].includes(e?.code)?e.code:'invalid_finance_request';return {status:code==='ACCESS_DENIED'?403:400,body:{error:code}}}
   }
+  if(section==='scheduled-drafts'){
+   if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
+   if(!scheduleSubsystem?.scheduled)return {status:503,body:{error:'scheduled_draft_unavailable'}};
+   try{exactQuery(query,[]);if(!['GET','POST'].includes(method))return {status:405,body:{error:'method_not_allowed'}};
+    const r=method==='POST'?await scheduleSubsystem.scheduled.admin.mutate(principal,body):await scheduleSubsystem.scheduled.admin.status(principal);
+    return {status:r.ok?200:r.code==='permission_denied'?403:r.code==='invalid_request'?400:409,body:r};
+   }catch{return {status:400,body:{error:'invalid_scheduled_draft_request'}}}
+  }
   if(section==='schedule-runtime'){
    if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
    if(!scheduleSubsystem)return {status:503,body:{error:'schedule_unavailable'}};

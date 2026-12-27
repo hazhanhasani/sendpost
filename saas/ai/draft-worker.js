@@ -99,6 +99,7 @@ export function createCommercialDraftSubsystem(pool,{masterKey,enabled=false,fet
     try{return await service.status({...who,requestId:input.requestId})}catch{return fail('draft_operation_unavailable')}
    }
   },
+  scheduler:{prepareSlot:(tenantId,slotId)=>service.prepareScheduled(tenantId,slotId)},
   worker:createDraftRunner({service,tenantPage:page,enabled,canRun:async()=>{const c=await pool.connect();try{return (await readAIRuntime(c,now())).enabled}finally{c.release()}},tenantBatch,jobBatch,maxJobsPerTick,reconcileBatch,onError})
  };
 }
