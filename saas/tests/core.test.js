@@ -1,0 +1,13 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHmac} from 'node:crypto';
+import {validateInitData,createSession,readSession,authorize,requireCsrf} from '../core/auth.js';
+import {canPublish,localDay,slotAllowed,transitionJob} from '../core/policy.js';
+const token='123:synthetic-test-token', key='x'.repeat(48), now=1760000000;
+function init(fields){const p=new URLSearchParams(fields);const s=[...p].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`).join('\n');p.set('hash',createHmac('sha256',createHmac('sha256','WebAppData').update(token).digest()).update(s).digest('hex'));return p.toString()}
+test('Telegram auth accepts only authentic fresh identity',()=>{const data=init({auth_date:String(now),user:JSON.stringify({id:42,first_name:'Test'})});assert.equal(validateInitData(data,token,now).id,'42');assert.throws(()=>validateInitData(data.replace('42','43'),token,now));assert.throws(()=>validateInitData(data,token,now+601));assert.throws(()=>validateInitData(data+'&user=bad',token,now));});
+test('signed session expires and refuses tampering',()=>{const s=createSession('42',key,now);assert.equal(readSession(s,key,now).userId,'42');assert.equal(readSession(s.replace(/^./,'A'),key,now),null);assert.equal(readSession(s,key,now+86401),null);});
+test('authorization uses current membership, not tenant supplied by client',()=>{const user={id:'42',tenantId:'a',role:'customer'};assert.equal(authorize(user,'a',['customer']),true);assert.equal(authorize(user,'b',['customer']),false);assert.equal(authorize(user,'a',['admin']),false);assert.throws(()=>requireCsrf('a','b'));});
+test('publication fails closed when expired, paused or cap reached',()=>{const p={state:'active',startsAt:0,endsAt:100,channelVerified:true,paused:false,published:0,pending:0,postCap:3,spent:0,reserved:0,costCap:5,estimatedCost:1};assert.equal(canPublish(p,50),true);for(const patch of [{endsAt:50},{paused:true},{channelVerified:false},{pending:3},{reserved:5},{costCap:null},{postCap:null}])assert.equal(canPublish({...p,...patch},50),false)});
+test('timezone overnight silence and stable local date',()=>{assert.equal(localDay(new Date('2026-12-27T21:00:00Z'),'Asia/Tehran'),'2026-12-28');assert.equal(slotAllowed({zone:'Asia/Tehran',quietStart:'00:00',quietEnd:'09:00'},new Date('2026-12-27T21:00:00Z')),false);assert.equal(slotAllowed({zone:'Asia/Tehran',quietStart:'00:00',quietEnd:'09:00'},new Date('2026-12-27T06:00:00Z')),true)});
+test('ambiguous delivery never automatically requeues',()=>{assert.equal(transitionJob('sending','unknown'),'uncertain');assert.throws(()=>transitionJob('uncertain','retry'));assert.equal(transitionJob('sending','rate_limit'),'queued')});
