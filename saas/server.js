@@ -1,0 +1,23 @@
+import {createServer} from 'node:http';
+import {Pool} from 'pg';
+import {createClient} from 'redis';
+import {createStore} from './core/store.js';
+import {createHandler} from './core/http.js';
+import {createStagingBot} from './core/bot-adapter.js';
+import {createBillingService} from './billing/service.js';
+import {createBillingRepository} from './billing/postgres.js';
+const env=process.env, sessionKey=env.SESSION_SECRET;
+if(!env.DATABASE_URL||!env.REDIS_URL||!sessionKey||sessionKey.length<32)throw Error('missing_required_secrets');
+if(env.SAAS_PUBLISH_ENABLED==='true'||env.SAAS_BILLING_ENABLED==='true')throw Error('live_processing_not_certified');
+const pool=new Pool({connectionString:env.DATABASE_URL,max:8,connectionTimeoutMillis:4000});
+pool.on('error',()=>console.error('database_idle_connection_error'));
+const redis=createClient({url:env.REDIS_URL,socket:{connectTimeout:4000}});redis.on('error',()=>console.error('redis_connection_error'));
+await redis.connect();
+const store=createStore(pool), repo=createBillingRepository(pool),billing=createBillingService(repo,{enabled:false});
+const ready=async()=>{await pool.query('SELECT 1 FROM saas_migrations LIMIT 1');await redis.ping()};
+await ready();
+const bot=env.CUSTOMER_BOT_TOKEN&&env.CUSTOMER_WEBHOOK_SECRET?createStagingBot({store,pool,repo,billing,token:env.CUSTOMER_BOT_TOKEN}):null;
+const handler=createHandler({store,redis,ready,bot,sessionKey,botToken:env.CUSTOMER_BOT_TOKEN,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,origin:env.SAAS_PUBLIC_ORIGIN,billing});
+const server=createServer(handler);server.requestTimeout=30000;server.headersTimeout=10000;server.listen(Number(env.PORT||8080),'0.0.0.0',()=>console.log('SendPost Subscription staging API ready'));
+let stopping=false;async function shutdown(){if(stopping)return;stopping=true;server.close();await Promise.allSettled([pool.end(),redis.quit()])}
+process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);

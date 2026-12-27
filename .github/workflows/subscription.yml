@@ -1,0 +1,55 @@
+name: SendPost Subscription staging checks
+on:
+  push:
+    paths: ['saas/**', '.github/workflows/subscription.yml']
+  pull_request:
+    paths: ['saas/**', '.github/workflows/subscription.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: sendpost_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test -d sendpost_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      SAAS_TEST_DATABASE_URL: postgresql://test:test-only@localhost:5432/sendpost_test
+      DATABASE_URL: postgresql://test:test-only@localhost:5432/sendpost_test
+      REDIS_URL: redis://localhost:6379
+      SESSION_SECRET: test-only-secret-not-for-production-1234567890
+      SAAS_PUBLISH_ENABLED: 'false'
+      SAAS_BILLING_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --prefix saas --ignore-scripts
+      - run: npm --prefix saas test
+      - run: node --test saas/deploy/start.test.mjs
+      - run: npm --prefix saas run migrate && npm --prefix saas run migrate
+      - run: |
+          cd saas
+          node server.js > /tmp/saas-ci.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do curl -fsS http://localhost:8080/healthz && break; sleep 1; done
+          curl -fsS http://localhost:8080/healthz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/subscription/api/channels)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/subscription/)" = 200
+      - run: docker build -f saas/deploy/Dockerfile -t sendpost-subscription:ci .
+      - run: npm audit --prefix saas --omit=dev --audit-level=high

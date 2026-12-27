@@ -1,0 +1,7 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createPublisher} from '../core/publisher.js';
+function setup({claim=true,verify=true,sendState='sent'}={}) {let calls=[], repo={claim:async()=>claim?{tenantId:'tenant-a',id:'job',channelId:'-1001',body:'Original draft',kind:'text'}:null,finish:async(...a)=>calls.push(['finish',...a])},telegram={verify:async()=>verify,send:async()=>{calls.push(['send']);return {state:sendState,messageId:sendState==='sent'?'100':null,retryAfter:10}}};return {calls,repo,telegram}}
+test('publisher never sends if activation is disabled',async()=>{const f=setup();const p=createPublisher({...f,enabled:false});assert.equal(await p.run('tenant-a','job'),false);assert.equal(f.calls.length,0)});
+test('entitlement claim and live permission check gate outbound messages',async()=>{const f=setup({verify:false});assert.equal(await createPublisher({...f,enabled:true}).run('tenant-a','job'),false);assert.deepEqual(f.calls,[['finish','tenant-a','job',{state:'failed',errorCode:'channel_permission'}]])});
+test('successful receipt settles one message; ambiguous receipt held',async()=>{for(const state of ['sent','uncertain','rate_limit']){const f=setup({sendState:state});await createPublisher({...f,enabled:true}).run('tenant-a','job');assert.equal(f.calls.filter(x=>x[0]==='send').length,1);const result=f.calls.at(-1)[3];assert.equal(result.state,state)}});
