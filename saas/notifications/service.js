@@ -4,7 +4,13 @@ const fail=code=>{throw new NotificationError(code);};
 const roles=new Set(['customer','channel_manager']),financial=['subscription_expiring','subscription_expired','payment_confirmed','payment_refunded'],common=['support_reply','support_closed','quota_near','quota_exhausted'];
 const keys=['subscriptionExpiry','quotaUsage','paymentEvents'],DAY=86400000;
 const id=x=>typeof x==='string'&&x.length>0&&x.length<=128?x:fail('INVALID_SCOPE');
-const actor=x=>typeof x==='string'&&/^[1-9]\d{0,15}$/.test(x)&&BigInt(x)<=4503599627370495n?x:fail('INVALID_SCOPE');
+// In-app only. A verified web session supplies a separate numeric principal.
+// Keep bot, Mini App and payer validators limited to actual Telegram IDs.
+function actor(x) {
+ if(typeof x!=='string'||!/^[1-9]\d{0,15}$/.test(x))fail('INVALID_SCOPE');
+ if(BigInt(x)<=4503599627370495n||/^8\d{15}$/.test(x))return x;
+ fail('INVALID_SCOPE');
+}
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x)?x:fail('INVALID_NOTIFICATION_ID');
 const integer=(x,min,max)=>Number.isSafeInteger(x)&&x>=min&&x<=max?x:fail('INVALID_LIMIT');
 const decimal=x=>{const s=typeof x==='bigint'?String(x):typeof x==='number'&&Number.isSafeInteger(x)?String(x):x;if(typeof s!=='string'||!/^\d+$/.test(s))fail('INVALID_NOTIFICATION_DATA');return BigInt(s).toString();};

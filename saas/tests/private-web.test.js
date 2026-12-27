@@ -5,6 +5,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {createHandler} from '../core/http.js';
+import {createNotificationService,createNotificationRepository} from '../notifications/service.js';
 import {createPrivateWeb} from '../core/private-web.js';
 import {createAdminAuth} from '../admin/auth.js';
 import {createSession} from '../core/auth.js';
@@ -16,7 +17,8 @@ import {createCustomerActions} from '../core/customer-actions.js';
 test('private web workspace over HTTP with isolated database, verified admin, sessions and tenant checks',async t=>{
  const db=new PGlite(),id=randomUUID(),masterKey=randomBytes(32);
  t.after(()=>db.close());
- for(const dir of ['migrations/0001-core','admin/migrations/0001-admin','admin/migrations/0003-private-web','support/migrations/0001-support'])
+ for(const dir of ['migrations/0001-core','admin/migrations/0001-admin','admin/migrations/0003-private-web','support/migrations/0001-support',
+    'billing/001_billing','notifications/migrations/0001-notification-lifecycle'])
   await db.exec(await readFile(new URL('../'+dir+'.sql',import.meta.url),'utf8'));
  const query=async(sql,p=[])=>{const r=await db.query(sql,p);return {...r,rowCount:r.affectedRows||r.rows.length}};
  const pool={query,connect:async()=>({query,release(){}})},store=createStore(pool);
@@ -32,6 +34,7 @@ test('private web workspace over HTTP with isolated database, verified admin, se
  let limit=false;
  const redis={eval:async()=>limit?61:1,incr:async()=>2};
  const server=createServer(createHandler({privateWeb:web,adminAuth,adminApi:()=>{},origin,redis,store,sessionKey:'s'.repeat(48),supportService,
+  notificationService:createNotificationService(createNotificationRepository(pool)),
   customerActions:createCustomerActions(pool,null,null,null,supportService)}));
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  t.after(()=>new Promise(resolve=>server.close(resolve)));
@@ -80,7 +83,19 @@ test('private web workspace over HTTP with isolated database, verified admin, se
   for(const payload of [list.body,rows,(await query('SELECT * FROM saas_audit')).rows,(await query('SELECT * FROM saas_channel_briefs')).rows])
    assert.ok(!JSON.stringify(payload).includes(secret));
  }
- const uid=rows.find(x=>x.id===invitation.body.id).user_id;
+ const {user_id:uid,tenant_id:tenantId}=rows.find(x=>x.id===invitation.body.id);
+ assert.equal((await supportService.adminReply({principal:owner,tenantId,ticketId:ticket.body.ticketId,text:'Response',close:false})).ok,true);
+ const inbox=await call('notifications',null,cookie);
+ assert.equal(inbox.status,200);assert.equal(inbox.body.unreadCount,'1');
+ assert.equal((await call('notifications',null,otherCookie)).body.items.length,0);
+ const notice={notificationId:inbox.body.items[0].id};
+ const otherSession=(await call('session',null,otherCookie)).body;
+ assert.equal((await call('notification-read',notice,otherCookie,otherSession.csrfToken)).status,400);
+ assert.equal((await call('notification-read',notice,cookie,csrf)).status,200);
+ assert.equal((await call('notifications',null,cookie)).body.unreadCount,'0');
+ assert.equal((await call('notification-preferences',{preferences:{quotaUsage:false}},cookie,csrf)).status,200);
+ assert.equal((await call('notification-preferences',null,cookie)).body.quotaUsage,false);
+ assert.equal((await call('notification-preferences',null,otherCookie)).body.quotaUsage,true);
  assert.throws(()=>createSession(uid,'x'.repeat(48)));
  await assert.rejects(store.upsertCustomer({userId:uid}));
  assert.equal((await call('auth/web-login',{...creds,password:'incorrect-long-password'})).status,401);

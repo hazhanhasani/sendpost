@@ -27,3 +27,18 @@ test('current membership and role enforce read/ack; demoted owner cannot read ol
 test('bounded round robin worker and default disabled',async()=>{const {service,visited}=fixture({tenantBatch:1});await service.tick();await service.tick();assert.deepEqual(visited,['t1','t2']);const disabled=fixture({sweepEnabled:false});assert.equal((await disabled.service.tick()).created,0);assert.equal(disabled.visited.length,0);});
 
 test('temporary manager role does not silently rewrite owner financial preferences',async()=>{const {service,members}=fixture();await service.updatePreferences({...owner,preferences:{subscriptionExpiry:false,paymentEvents:true}});members[0].role='channel_manager';await service.updatePreferences({...owner,preferences:{quotaUsage:false}});members[0].role='customer';const p=await service.preferences(owner);assert.equal(p.subscriptionExpiry,false);assert.equal(p.paymentEvents,true);assert.equal(p.quotaUsage,false);});
+
+test('inbox admits only allocated web ID range or Telegram IDs and requires membership',async()=>{
+ const {service,members}=fixture();
+ for(const actorId of ['8000000000000000','8999999999999999']){
+  const scope={tenantId:'t1',actorId};
+  await assert.rejects(service.list(scope),{code:'ACCESS_DENIED'});
+  members.push({tenant:'t1',id:actorId,role:'customer',active:true});
+  assert.equal((await service.list(scope)).unreadCount,'0');
+  assert.equal((await service.preferences(scope)).externalDelivery,false);
+  await assert.rejects(service.preferences({...scope,tenantId:'t2'}),{code:'ACCESS_DENIED'});
+ }
+ for(const actorId of ['4503599627370496','7999999999999999','9000000000000000','08000000000000000','8000000000000000\n',8000000000000000]){
+  await assert.rejects(service.list({tenantId:'t1',actorId}),{code:'INVALID_SCOPE'});
+ }
+});
