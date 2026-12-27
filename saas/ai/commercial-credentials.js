@@ -55,11 +55,63 @@ function assertPrincipal(p){if(!canAdmin(p,'system.write')||p.role!=='super_admi
 async function requireOwner(c,p){assertPrincipal(p);if(!await one(c,"SELECT id FROM saas_admins WHERE id=$1::uuid AND active AND role='super_admin' FOR SHARE",[p.id]))deny('permission_denied')}
 const lockProvider=(c,p)=>c.query("SELECT pg_advisory_xact_lock(hashtext('sendpost.saas.commercial-provider:' || $1))",[p]);
 const lockTenant=(c,t)=>c.query("SELECT pg_advisory_xact_lock(hashtext('sendpost.ai:' || $1))",[t]);
-/** Only authenticated MFA owner methods belong behind the admin API. No resolver is exposed here. */
-export function createCommercialCredentialAdmin(pool,{masterKey,now=()=>Date.now()}={}){
- if(typeof pool?.connect!=='function'||typeof now!=='function')deny('invalid_credential_config');
+const modelTypes=new Set(['chat','image','video','audio','embedding','rerank']);
+const catalogueCaps=new Set(['streaming','tools','vision','reasoning','json_mode','web_search']);
+const catalogueEndpoint='https://freemodel.in/v1/models';
+// USD per 1K tokens -> integer microUSD per 1M; ceil, no inferred zero.
+function priceMicrousd(x){
+ if(typeof x==='number'){if(!Number.isFinite(x)||x<0)return null;x=String(x)}
+ if(typeof x!=='string'||x.length>32)return null;
+ const m=x.match(/^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,2}))?$/);if(!m)return null;
+ const exponent=Number(m[3]??0),fraction=m[2]??'';if(exponent<-20||exponent>20)return null;
+ const n=BigInt(m[1]+fraction),power=9+exponent-fraction.length;
+ const v=power>=0?n*10n**BigInt(power):(n+10n**BigInt(-power)-1n)/10n**BigInt(-power);
+ return v<=1000000000000n?Number(v):null
+}
+export function validateProviderCatalog(payload){
+ if(payload?.object!=='list'||!Array.isArray(payload.data)||payload.data.length>200)deny('catalog_invalid');
+ const seen=new Set(),out=[];
+ for(const raw of payload.data){
+  if(!raw||!safeId(raw.id)||seen.has(raw.id))deny('catalog_invalid');seen.add(raw.id);
+  const capabilities=Array.isArray(raw.capabilities)?[...new Set(raw.capabilities.filter(x=>catalogueCaps.has(x)))]:[];
+  out.push({id:raw.id,type:modelTypes.has(raw.type)?raw.type:'other',contextWindow:integer(raw.context_window,1,100000000)?raw.context_window:null,
+   inputMicrousdPerMillionTokens:priceMicrousd(raw.pricing?.input_per_1k),outputMicrousdPerMillionTokens:priceMicrousd(raw.pricing?.output_per_1k),capabilities});
+ }
+ return out
+}
+async function catalogJson(res){
+ if(!res?.ok||!res.body||!String(res.headers?.get('content-type')||'').includes('application/json')||Number(res.headers.get('content-length'))>262144)deny('catalog_unavailable');
+ const reader=res.body.getReader(),chunks=[];let total=0;
+ try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>262144)deny('catalog_invalid');chunks.push(Buffer.from(value))}return JSON.parse(Buffer.concat(chunks).toString('utf8'))}
+ finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+}
+/** Only authenticated MFA owner methods belong behind the admin API. No resolver or raw key is exposed here. */
+export function createCommercialCredentialAdmin(pool,{masterKey,now=()=>Date.now(),catalogFetcher}={}){
+ if(typeof pool?.connect!=='function'||typeof now!=='function'||catalogFetcher!==undefined&&typeof catalogFetcher!=='function')deny('invalid_credential_config');
  const key=derived(masterKey);
  return {
+  // Fixed read-only provider metadata; explicit owner request, no inference or auto-enabling.
+  async inspectCatalog({principal,providerId,expectedRevision,confirm}={}){
+   try{
+    assertPrincipal(principal);if(!providerAllowed(providerId))deny('invalid_provider');
+    if(confirm!==true)deny('dedicated_confirmation_required');if(!revision(expectedRevision)||expectedRevision<1)deny('invalid_credential');
+    if(!catalogFetcher)deny('catalog_unavailable');
+    let secret=await tx(pool,async c=>{await requireOwner(c,principal);await lockProvider(c,providerId);
+     const row=await one(c,'SELECT provider_id,revision,state,encrypted_key FROM saas_commercial_ai_credentials WHERE provider_id=$1 FOR SHARE',[providerId]);
+     if(row?.revision!==expectedRevision||row.state!=='configured')deny('revision_conflict');
+     try{return open(key,row)}catch{deny('credential_configuration_unavailable')}
+    });
+    let models;
+    try{const response=await catalogFetcher(catalogueEndpoint,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+secret,Accept:'application/json'},cache:'no-store',signal:AbortSignal.timeout(6000)});models=validateProviderCatalog(await catalogJson(response))}
+    catch(e){if(e instanceof CredentialError)throw e;deny('catalog_unavailable')}
+    finally{secret=null}
+    await tx(pool,async c=>{await requireOwner(c,principal);await lockProvider(c,providerId);
+     const row=await one(c,'SELECT revision,state FROM saas_commercial_ai_credentials WHERE provider_id=$1 FOR SHARE',[providerId]);if(row?.revision!==expectedRevision||row.state!=='configured')deny('revision_conflict');
+     await c.query("INSERT INTO saas_audit(actor_id,action,target_id) VALUES($1,'admin.ai_catalog.inspect',$2)",[principal.id,providerId])
+    });
+    return {providerId,revision:expectedRevision,observedAt:iso(now()),catalogVerified:true,inferenceVerified:false,models};
+   }catch(e){throw sanitize(e)}
+  },
   async status({principal,providerId}={}){
    try{assertPrincipal(principal);if(!providerAllowed(providerId))deny('invalid_provider');
     return await tx(pool,async c=>{await requireOwner(c,principal);return metadata(providerId,await one(c,'SELECT '+metadataColumns+' FROM saas_commercial_ai_credentials WHERE provider_id=$1',[providerId]))});
