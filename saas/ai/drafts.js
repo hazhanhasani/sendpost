@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import {createGateway} from './gateway.js';
 import {createPgGatewayStores,verifiedAILimits} from './postgres.js';
+import {validateContentProfile} from '../profiles/policy.js';
+import {canonicalBudget,renderCanonicalDraft} from './content-profile.js';
 
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const safeChannel=x=>typeof x==='string'&&/^-[1-9][0-9]{0,19}$/.test(x);
@@ -27,7 +29,7 @@ async function tenantTx(pool,t,fn){
 const member=(c,t,actor)=>one(c,`SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id JOIN saas_tenants t ON t.id=m.tenant_id
  WHERE m.tenant_id=$1 AND m.user_id=$2 AND NOT u.disabled AND NOT t.disabled AND m.role IN ('customer','channel_manager')`,[t,actor]);
 async function entitlement(c,t,ch,actor,time){
- const r=await one(c,`SELECT b.id AS sub_id,b.limits,ch.profile FROM billing_subscriptions b JOIN saas_tenants t ON t.id=b.tenant_id
+ const r=await one(c,`SELECT b.id AS sub_id,b.limits,ch.profile,COALESCE((to_jsonb(ch)->>'profile_revision')::int,0) AS profile_revision FROM billing_subscriptions b JOIN saas_tenants t ON t.id=b.tenant_id
  JOIN saas_channels ch ON ch.tenant_id=t.id AND ch.id=$2
  JOIN saas_members m ON m.tenant_id=t.id AND m.user_id=$3 JOIN saas_users u ON u.id=m.user_id
  WHERE b.tenant_id=$1 AND NOT t.disabled AND NOT u.disabled AND m.role IN ('customer','channel_manager') AND ch.verified AND NOT ch.paused
@@ -36,18 +38,26 @@ async function entitlement(c,t,ch,actor,time){
  ORDER BY b.starts_at DESC,b.id DESC LIMIT 1`,[t,ch,actor,time]);return r??null;
 }
 /** Only immutable server plan snapshot controls AI limits. Profile is a whitelist of editable content settings. */
-export function draftProfilePolicy({tenantId,channelId,profile,limits}={}){
+export function draftProfilePolicy({tenantId,channelId,profile,limits,requireCanonical=false,profileRevision=0}={}){
  const a=verifiedAILimits(limits);
  if(!safeId(tenantId)||!safeChannel(channelId)||!a||!int(a.maxChars,10,3000)||!int(a.maxOutputTokens,16,4096)||!int(a.maxAttempts,2,4)||
-  typeof a.requiresSources!=='boolean'||!Array.isArray(limits.postTypes)||!limits.postTypes.includes('text')||
-  !profile||!lang.test(profile.language)||!Array.isArray(profile.types)||!profile.types.includes('text')||!nonempty(profile.topic,200)||
+  typeof a.requiresSources!=='boolean'||!Array.isArray(limits.postTypes)||!limits.postTypes.includes('text')||!profile)return null;
+ const policy={tenantId,channelId,allowedModelIds:[...new Set(a.allowedModelIds)],maxOutputTokens:a.maxOutputTokens,maxAttempts:a.maxAttempts,requiresSources:a.requiresSources};
+ if(requireCanonical||Object.hasOwn(profile,'minChars')||Object.hasOwn(profile,'emojiPolicy')){
+  let c;try{c=validateContentProfile(profile,limits)}catch{return null}
+  if(!c.types.includes('text')||!int(profileRevision,0,2147483647))return null;
+  return {profile:{tenantId,channelId,language:c.language,topic:c.topic,tone:c.tone,style:c.style,
+   maxChars:c.maxChars,minChars:c.minChars,profileSchema:'canonical-v1',profileRevision,canonicalProfile:c},policy};
+ }
+ // Explicit compatibility for old draft fixtures; commercial subsystem always requires canonical.
+ if(!lang.test(profile.language)||!Array.isArray(profile.types)||!profile.types.includes('text')||!nonempty(profile.topic,200)||
   !nonempty(profile.tone??profile.style,200)||(profile.style!==undefined&&!bounded(profile.style,1000))||
   (profile.prompt!==undefined&&!bounded(profile.prompt,1000)))return null;
  const maxChars=profile.maxChars??a.maxChars;if(!int(maxChars,10,a.maxChars))return null;
  const p={tenantId,channelId,language:profile.language,topic:profile.topic,tone:profile.tone??profile.style,maxChars};
  if(profile.style!==undefined)p.style=profile.style;
  if(profile.prompt!==undefined)p.prompt=profile.prompt;
- return {profile:p,policy:{tenantId,channelId,allowedModelIds:[...new Set(a.allowedModelIds)],maxOutputTokens:a.maxOutputTokens,maxAttempts:a.maxAttempts,requiresSources:a.requiresSources}};
+ return {profile:p,policy};
 }
 /** Exact approved Prompt Studio dimensions; all/all is the explicit global selector.
  * Topic slug is a normalized ASCII code; non-slug custom topics fall back to language/global.
@@ -138,6 +148,7 @@ export async function verifyDraftSources(c,{tenantId:t,channelId:ch,metadata,tim
   return metadata.every(x=>byId.has(x.versionId)&&stable(x)===stable({id:x.versionId,...snapSource(byId.get(x.versionId))}));
  }catch{return false}
 }
+const cite=s=>'— '+s.title+(s.attribution&&s.attribution!==s.title?' · '+s.attribution:'')+(s.url?'\n'+s.url:'');
 const postId=(t,ch,id)=>hash(['sendpost-reviewed-draft-v1',t,ch,id]);
 const response=(r,duplicate=false)=>{
  const payload={ok:['pending','running','completed'].includes(r.status),state:r.status,requestId:r.id,duplicate};
@@ -157,15 +168,15 @@ function checkedResult(result,job,versions){
  // A source requiring attribution cannot silently disappear from the reviewed result.
  if(versions.some(v=>v.attribution_required&&!result.sourceIds.includes(v.id)))return null;
  const metadata=result.sourceIds.map(id=>({id,...snapSource(sourceById.get(id))}));
- const citations=metadata.filter(s=>s.required).map(s=>'— '+s.title+(s.attribution&&s.attribution!==s.title?' · '+s.attribution:'')+(s.url?'\n'+s.url:''));
- const body=result.text.trim()+(citations.length?'\n\n'+citations.join('\n'):'');
+ const citations=metadata.filter(s=>s.required).map(cite);
+ const body=job.profile_snapshot.profileSchema==='canonical-v1'?renderCanonicalDraft(job.profile_snapshot,result.text,citations):result.text.trim()+(citations.length?'\n\n'+citations.join('\n'):'');
  return nonempty(body,4096)?{body,metadata,writer:result.writerModelId,editor:result.editorModelId}:null;
 }
 /**
  * Application must bind authenticated tenant/actor; run and due are worker-only.
  * No live transport is constructed here, and disabled is the default.
  */
-export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transport,transportFactory,masterKey,maxPending=5,staleMs=900000}={}){
+export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transport,transportFactory,masterKey,requireCanonical=false,maxPending=5,staleMs=900000}={}){
  if(!int(maxPending,1,100)||!int(staleMs,540000,86400000))throw new Error('invalid_draft_config');
  const tx=(t,fn)=>tenantTx(pool,t,fn);
  const lockTenant=(c,t)=>c.query('SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[t]);
@@ -175,10 +186,17 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
   const e=await entitlement(c,t,j.channel_id,j.actor_id,time);
   // A changed subscription or immutable purchased-plan snapshot cancels this prepared request.
   if(!e||e.sub_id!==j.subscription_id||hash(e.limits)!==j.plan_hash)return null;
+  const p=j.profile_snapshot;
+  if(requireCanonical&&p.profileSchema!=='canonical-v1')return null;
+  if(p.profileSchema==='canonical-v1'){
+   const current=draftProfilePolicy({tenantId:t,channelId:j.channel_id,profile:e.profile,limits:e.limits,requireCanonical:true,profileRevision:e.profile_revision});
+   if(!current||p.profileRevision!==current.profile.profileRevision||hash(p.canonicalProfile)!==hash(current.profile.canonicalProfile))return null;
+  }
   const versions=await selectSources(c,t,j.channel_id,j.sources_snapshot.map(x=>x.versionId).sort(),time);
   if(!versions)return null;
   const byVersion=new Map(versions.map(x=>[x.id,x]));
   for(const s of j.sources_snapshot){const v=byVersion.get(s.versionId);if(!v||hash(snapSource(v))!==hash(s))return null}
+  if(p.profileSchema==='canonical-v1'){const b=canonicalBudget(p,j.sources_snapshot.filter(s=>s.required).map(cite));if(!b||b.maxChars!==p.maxChars||b.postMaxChars!==p.postMaxChars||b.narrativeEmojiLimit!==p.narrativeEmojiLimit)return null;}
   return j.sources_snapshot.map(x=>byVersion.get(x.versionId));
  }
  async function setFailure(c,t,j,state,code){
@@ -211,7 +229,7 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
     if(old)return old.actor_id===actorId&&old.input_hash===inputHash?response(old,true):fail('request_conflict');
     const e=await entitlement(c,t,ch,actorId,iso(now()));
     if(!e)return fail('ai_or_entitlement_unavailable');
-    const config=draftProfilePolicy({tenantId:t,channelId:ch,profile:e.profile,limits:e.limits});
+    const config=draftProfilePolicy({tenantId:t,channelId:ch,profile:e.profile,limits:e.limits,requireCanonical,profileRevision:e.profile_revision});
     if(!config)return fail('invalid_plan_or_profile');
     const approvedPrompt=await resolveActivePrompt(c,config.profile);
     // The existing gateway accepts at most 1,000 characters of style guidance. Do not silently truncate an active version.
@@ -222,7 +240,9 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
       (SELECT count(*)::int FROM saas_ai_draft_requests WHERE tenant_id=$1 AND status IN ('pending','running')) AS pending`,[t]);
     if(counts.drafts>=100||counts.pending>=maxPending)return fail('draft_capacity');
     const versions=await selectSources(c,t,ch,requested,iso(now()));if(!versions||config.policy.requiresSources&&!versions.length)return fail('invalid_sources');
-    const sources=versions.map(snapSource),planHash=hash(e.limits),snapshotHash=snapshotDigest(config.profile,config.policy,sources,planHash,e.sub_id);
+    const sources=versions.map(snapSource);
+    if(config.profile.profileSchema==='canonical-v1'){const boundedProfile=canonicalBudget(config.profile,sources.filter(s=>s.required).map(cite));if(!boundedProfile)return fail('profile_format_exceeds_limit');config.profile=boundedProfile;}
+    const planHash=hash(e.limits),snapshotHash=snapshotDigest(config.profile,config.policy,sources,planHash,e.sub_id);
     const job=hash(['sendpost-ai-draft-request-v1',t,ch,requestId]),time=iso(now());
     const row=await one(c,`INSERT INTO saas_ai_draft_requests(tenant_id,channel_id,actor_id,id,job_id,subscription_id,input_hash,plan_hash,profile_snapshot,policy_snapshot,sources_snapshot,snapshot_hash,prompt_revision,created_at,updated_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14) RETURNING *`,
@@ -237,6 +257,11 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
   async due(tenantId,limit=20){
    if(!enabled||!safeId(tenantId)||!int(limit,1,100))return [];
    return tx(tenantId,async c=>(await c.query("SELECT id FROM saas_ai_draft_requests WHERE tenant_id=$1 AND status='pending' ORDER BY created_at,id LIMIT $2",[tenantId,limit])).rows.map(r=>r.id))
+  },
+  async duePage(tenantId,{after=null,limit=20}={}){
+   if(!enabled||!safeId(tenantId)||!int(limit,1,100)||after!==null&&(!safeId(after?.id)||typeof after.createdAt!=='string'||!Number.isFinite(Date.parse(after.createdAt))))return [];
+   return tx(tenantId,async c=> (await c.query(`SELECT id,created_at FROM saas_ai_draft_requests WHERE tenant_id=$1 AND status='pending'
+    AND ($2::timestamptz IS NULL OR created_at>$2 OR (created_at=$2 AND id>$3)) ORDER BY created_at,id LIMIT $4`,[tenantId,after?.createdAt??null,after?.id??null,limit])).rows.map(r=>({id:r.id,createdAt:iso(new Date(r.created_at).getTime())})));
   },
   async run(t,id){
    if(!enabled||!safeId(t)||!safeId(id))return fail('ai_disabled_or_invalid');
@@ -293,6 +318,17 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
     if(claimed){try{await tx(t,async c=>{await lockTenant(c,t);const j=await requestRow(c,t,id,true);if(j?.status==='running')await setFailure(c,t,j,'uncertain','orchestration_uncertain')})}catch{}return {ok:false,state:'uncertain',code:'orchestration_uncertain'}}
     return fail('orchestration_unavailable');
    }
+  },
+  async reconcileReservations(tenantId,limit=100){
+   if(!safeId(tenantId)||!int(limit,1,100))return 0;
+   return tx(tenantId,async c=>{
+    await c.query("SELECT pg_advisory_xact_lock(hashtext('sendpost.ai:' || $1))",[tenantId]);
+    const r=await c.query(`UPDATE saas_ai_reservations SET state='uncertain',charged_tokens=max_tokens,charged_microusd=max_microusd,settled_at=$3
+     WHERE tenant_id=$1 AND state='reserved' AND id IN(SELECT r.id FROM saas_ai_reservations r JOIN saas_ai_draft_requests j
+      ON j.tenant_id=r.tenant_id AND j.channel_id=r.channel_id AND j.job_id=r.job_id WHERE r.tenant_id=$1 AND r.state='reserved'
+      AND r.created_at<$2 AND j.status IN ('failed','uncertain','completed') ORDER BY r.created_at,r.id LIMIT $4) RETURNING id`,[tenantId,iso(now()-staleMs),iso(now()),limit]);
+    return r.rows.length;
+   })
   },
   async markStale(tenantId,limit=100){
    if(!safeId(tenantId)||!int(limit,1,100))return 0;
