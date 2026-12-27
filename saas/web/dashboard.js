@@ -120,6 +120,7 @@ const copy={
  ckb:{tag:'بەڕێوەبردنی زیرەکانەی کەناڵ',subtitle:'یاریدەدەری زیرەکی بەڕێوەبردنی کەناڵەکەت',workspace:'شوێنی کار',content:'ناوەڕۆک',reports:'ڕاپۆرت و دارایی',account:'هەژمار',billing:'دارایی',intelligence:'زیرەکی دەستکرد',system:'سیستەم',refresh:'نوێکردنەوە',search:'لەم پەڕەیەدا بگەڕێ…',menu:'مێنیو',overview:'پوختە',session:'پشکنینی دانیشتنی پارێزراو',loading:'زانیارییەکان دەهێنرێن…',empty:'هیچ تۆمارێک نییە',emptyDetail:'هێشتا زانیاری بۆ ئەم بەشە تۆمار نەکراوە.',unavailable:'ئەم تایبەتمەندییە هێشتا بەردەست نییە',unauthorized:'پێویستە بچیتە ژوورەوە',signInDetail:'مینی ئەپی فەرمی بۆتەکە بکەرەوە یان بە دانیشتنێکی پشتڕاستکراو بچۆ ژوورەوە.',forbidden:'مۆڵەتی دەستگەیشتنت بەو بەشە نییە.',network:'زانیارییەکان نەهێنران',tryAgain:'دووبارە هەوڵ بدە',connected:'دانیشتنی پشتڕاستکراو',notConnected:'نەچوویتەتە ژوورەوە',light:'ڕووخساری ڕووناک',dark:'ڕووخساری تاریک',table:'تۆمارەکان',noMatch:'هیچ ئەنجامێک نەدۆزرایەوە',status:'دۆخ',unknown:'نادیار',access:'دەستگەیشتنی پارێزراو',limited:'دەستگەیشتنی سنووردار',dataNotice:'تەنها زانیارییە پشتڕاستکراوەکانی سێرڤەر پیشان دەدرێن.',noMetrics:'هیچ پێوەرێک نەهێنرا',recordCount:'ژمارەی تۆمارەکان',sort:'ڕیزکردن',results:'ئەنجام',activeWorkspace:'شوێنی کاری ئێستا'}
 };
 const localeIndex={en:0,fa:1,ckb:2};
+let publicMode='checking';
 let lang='fa',theme='light',session=null,current=null,loadController=null,rendered=null,requestCounter=0,sortKey=null,sortDirection=1;
 const mutationCopy={
  en:{support:'New support ticket',drafts:'Create draft',settings:'Edit account language',channels:'Channel settings',sources:'Register source',subject:'Subject',body:'Draft text',locale:'Content interface language',channelId:'Channel',paused:'Pause publishing',timezone:'Time zone',quietStart:'Quiet hours start',quietEnd:'Quiet hours end',publicationMode:'Publication mode',kind:'Source type',uri:'HTTPS address or @username',cancel:'Close',save:'Save',saving:'Saving…',success:'Saved by the server.',invalid:'Check the values and try again.',unknownFailure:'The server did not confirm the change. Refresh this page before trying again.',pending:'The source will remain disabled and pending authorization. No content is fetched.',noPublish:'This creates an unpublished draft. No AI or publishing calls are made.',channelNote:'Automatic publishing is not enabled. Existing settings are shown below.',noChannels:'No verified channel is available. Add a channel in the customer bot first.',completeSettings:'Current time-zone and quiet-hour settings could not be loaded. Please refresh.',select:'Select a channel',draft:'Draft only',approval:'Approval required',website:'Website',rss:'RSS feed',telegram:'Telegram',api:'API',file:'File',custom:'Custom',confirm:'Allow this change?',request:'Loading current channels…',unavailable:'This action is not available yet.'},
@@ -132,6 +133,28 @@ const authCopy={
  ckb:{signIn:'چوونەژوورەوەی بەڕێوەبەر',signInNote:'تەنها بۆ بەڕێوەبەرانی تۆمارکراو. ناوی بەکارهێنەر، وشەی نهێنی و کۆدی پشتڕاستکردنەوە بنووسە.',username:'ناوی بەکارهێنەر',password:'وشەی نهێنی',otp:'کۆدی ٦ ژمارەیی',login:'چوونەژوورەوەی پارێزراو',invalid:'زانیارییەکانی چوونەژوورەوە یان کۆدەکە دروست نییە.',error:'چوونەژوورەوە بەردەست نییە. دواتر هەوڵ بدە.',logout:'چوونەدەرەوە',logoutError:'چوونەدەرەوە پشتڕاست نەکرایەوە. پەڕەکە نوێ بکەرەوە.',conflict:'گۆڕانکارییەکە ڕەتکرایەوە؛ دووبارەیە، سنوور پڕە یان سەرچاوە بەردەست نییە.'}
 };
 const M=k=>mutationCopy[lang][k]??authCopy[lang][k]??k;
+const publicCopy={
+ en:{title:'Sign in to your workspace',intro:'Administrators can use their enrolled credentials and authenticator code.',art:'Your intelligent channel administrator',artSub:'One workspace for channel management.',customer:'Channel owner?',customerDetail:'Open the official customer bot Mini App in Telegram to access your account.',retry:'Check connection again',private:'Private access · two-factor authentication'},
+ fa:{title:'ورود به سرویس اشتراکی',intro:'مدیران ثبت‌شده با نام کاربری، رمز عبور و کد احراز هویت وارد شوند.',art:'مدیریت هوشمند کانال',artSub:'فضای کاری اختصاصی برای مدیریت کانال‌های شما',customer:'مالک کانال هستید؟',customerDetail:'برای دسترسی به حساب مشتریان، مینی‌اپ رسمی ربات را در تلگرام باز کنید.',retry:'بررسی دوباره اتصال',private:'دسترسی خصوصی · احراز هویت دومرحله‌ای'},
+ ckb:{title:'چوونەژوورەوەی خزمەتگوزاریی بەشداریکردن',intro:'بەڕێوەبەرانی تۆمارکراو بە ناوی بەکارهێنەر، وشەی نهێنی و کۆدی پشتڕاستکردنەوە بچنە ژوورەوە.',art:'بەڕێوەبردنی زیرەکانەی کەناڵ',artSub:'شوێنی کاری تایبەت بۆ بەڕێوەبردنی کەناڵەکانت',customer:'خاوەنی کەناڵیت؟',customerDetail:'بۆ دەستگەیشتن بە هەژمارەکەت، مینی ئەپی فەرمی بۆتەکە لە تێلێگرام بکەرەوە.',retry:'دووبارە پشکنینی پەیوەندی',private:'دەستگەیشتنی تایبەت · پشتڕاستکردنەوەی دوو هەنگاوی'}
+};
+const P=k=>publicCopy[lang][k];
+export function publicStateForStatus(status){return status===undefined?'checking':status===401?'signin':status===403?'forbidden':'unavailable';}
+function showPublic(mode){
+ publicMode=mode;$('shell').hidden=true;$('public-login').hidden=false;$('skip-link').href='#public-title';
+ $('public-form').replaceChildren();$('customer-note').hidden=mode==='checking';$('public-retry').hidden=mode==='checking';$('public-private').textContent=P('private');
+ setText('public-art-title',P('art'));setText('public-art-subtitle',P('artSub'));setText('customer-title',P('customer'));setText('customer-detail',P('customerDetail'));setText('public-retry',P('retry'));
+ if(mode==='signin'){
+  setText('public-title',P('title'));setText('public-intro',P('intro'));renderAdminSignIn();
+ }else{
+  setText('public-title',mode==='checking'?T('session'):mode==='forbidden'?T('forbidden'):T('network'));setText('public-intro','');
+  if(mode==='checking'){$('public-form').append(el('p','public-loading',T('loading')));}
+ }
+}
+function showAuthenticated(){
+ $('public-form').replaceChildren();$('public-login').hidden=true;$('shell').hidden=false;$('skip-link').href='#heading';
+}
+
 function updateActionButton(){
  const button=$('mutation');const available=rendered&&canMutate(current?.id,session);button.hidden=!available;button.disabled=!available;
  if(available)button.textContent=M(current.id);
@@ -218,7 +241,7 @@ function storeSetting(key,value){try{const name=preferenceKey(key);if(name)local
 function readSetting(key){try{const name=preferenceKey(key);return name?localStorage.getItem(name):null;}catch{return null;}}
 function applyPreferences(){
  document.documentElement.lang=lang;document.documentElement.dir=languageDirection(lang);document.documentElement.dataset.theme=theme;
- $('language').value=lang;setText('theme',theme==='dark'?'☀':'☾');$('theme').ariaLabel=T(theme==='dark'?'light':'dark');
+ $('language').value=lang;$('public-language').value=lang;setText('theme',theme==='dark'?'☀':'☾');setText('public-theme',theme==='dark'?'☀':'☾');$('theme').ariaLabel=T(theme==='dark'?'light':'dark');$('public-theme').ariaLabel=T(theme==='dark'?'light':'dark');
  setText('brand-tag',T('tag'));setText('subtitle',T('subtitle'));setText('refresh',T('refresh'));$('menu').ariaLabel=T('menu');$('search').placeholder=T('search');$('search').ariaLabel=T('search');setText('footer',T('dataNotice'));setText('workspace-label',T('activeWorkspace'));setText('logout',M('logout'));$('main-panel').textContent=lang==='en'?'Main panel ↗':lang==='ckb'?'پانێڵی سەرەکی ↗':'پنل اصلی ↗';
 }
 function showState(kind,title,detail,action) {
@@ -229,23 +252,22 @@ function showState(kind,title,detail,action) {
  $('panel').append(state);
 }
 function renderAdminSignIn(){
- const card=el('section','admin-signin');card.append(el('h2','',M('signIn')),el('p','form-note',M('signInNote')));
- const form=el('form','signin-form');
+ const form=el('form','signin-form public-signin');form.method='post';form.action='/subscription/api/auth/admin';
  const username=inputField(form,'username','text',{required:true,maxLength:128,autocomplete:'username'});
  const password=inputField(form,'password','password',{required:true,maxLength:1024,autocomplete:'current-password'});
  const otp=inputField(form,'otp','text',{required:true,maxLength:6,pattern:'[0-9]{6}',inputMode:'numeric',autocomplete:'one-time-code'});
- const signIn=el('button','primary',M('login'));signIn.type='submit';const response=el('div','action-response');response.setAttribute('role','status');form.append(signIn,response);card.append(form);$('panel').append(card);
+ const signIn=el('button','primary',M('login'));signIn.type='submit';const response=el('div','action-response');response.setAttribute('role','status');form.append(signIn,response);$('public-form').append(form);
  let pending=false;
  form.addEventListener('submit',async e=>{
-  e.preventDefault();if(pending)return;pending=true;signIn.disabled=true;response.textContent=M('saving');
+  e.preventDefault();if(pending)return;pending=true;signIn.disabled=true;$('public-language').disabled=true;response.textContent=M('saving');
   const input={username:username.value,password:password.value,otp:otp.value};password.value='';otp.value='';
   try{await adminLogin(input);username.value='';if(!session)await connect(false);}
   catch(err){response.textContent=err.status===401||err.status===403||!/^\d{6}$/.test(input.otp)?M('invalid'):M('error');response.classList.add('error');}
-  finally{input.password='';input.otp='';pending=false;signIn.disabled=false;}
+  finally{input.password='';input.otp='';pending=false;signIn.disabled=false;$('public-language').disabled=false;}
  });
 }
 function setUnauthorized(status=401){
- requestCounter++;loadController?.abort();$('main-panel').hidden=true;$('logout').hidden=true;$('logout').disabled=true;$('mutation-result').textContent='';session=null;current=null;rendered=null;$('nav').replaceChildren();$('search').disabled=true;$('refresh').disabled=true;setText('status',T('notConnected'));$('status').className='status inactive';setText('person',T('access'));setText('role',T('limited'));setText('tenant',T('unknown'));setText('heading',T('access'));setText('path',T('access'));showState('error',status===403?T('forbidden'):T('unauthorized'),T('signInDetail'),connect);if(status===401)renderAdminSignIn();
+ requestCounter++;loadController?.abort();$('main-panel').hidden=true;$('logout').hidden=true;$('logout').disabled=true;$('mutation-result').textContent='';session=null;current=null;rendered=null;$('nav').replaceChildren();$('search').disabled=true;$('refresh').disabled=true;setText('status',T('notConnected'));$('status').className='status inactive';setText('person',T('access'));setText('role',T('limited'));setText('tenant',T('unknown'));setText('heading',T('access'));setText('path',T('access'));showPublic(publicStateForStatus(status));
 }
 const lineIcons={
  grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -322,21 +344,23 @@ async function loadView(){
  }finally{if(generation===requestCounter&&current)$('refresh').disabled=false;}
 }
 async function connect(allowTelegram=true){
- $('refresh').disabled=true;showState('loading',T('session'));
+ $('refresh').disabled=true;if(!session)showPublic('checking');else showState('loading',T('session'));
  try{
   let data;
   try {data=await api(PATH+'session');}
   catch(e) {if(e.status!==401||allowTelegram===false||!globalThis.Telegram?.WebApp?.initData)throw e;await telegramLogin(globalThis.Telegram.WebApp.initData);data=await api(PATH+'session');}
   if(!viewsForRole(data?.user?.role).length){setUnauthorized(403);return;}
-  session=data; $('main-panel').hidden=!canOpenMainPanel(data.user.role);const canLogout=typeof data.csrfToken==='string'&&!!data.csrfToken;$('logout').hidden=!canLogout;$('logout').disabled=!canLogout;setText('person',data.user.displayName??T('unknown'));setText('role',data.user.role);setText('tenant',data.tenant?.name??'—');setText('status',T('connected'));$('status').className='status';
+  session=data;showAuthenticated(); $('main-panel').hidden=!canOpenMainPanel(data.user.role);const canLogout=typeof data.csrfToken==='string'&&!!data.csrfToken;$('logout').hidden=!canLogout;$('logout').disabled=!canLogout;setText('person',data.user.displayName??T('unknown'));setText('role',data.user.role);setText('tenant',data.tenant?.name??'—');setText('status',T('connected'));$('status').className='status';
   $('refresh').disabled=false;globalThis.Telegram?.WebApp?.ready?.();
   select(viewsForRole(data.user.role)[0].id);
- }catch(e){if(e.status===401||e.status===403)setUnauthorized(e.status);else{showState('error',T('network'),null,connect);}}
+ }catch(e){if(e.status===401||e.status===403)setUnauthorized(e.status);else{session=null;showPublic('unavailable');}}
 }
 function boot(){
  lang=isValidLanguage(readSetting('lang'))?readSetting('lang'):'fa';theme=readSetting('theme')==='dark'?'dark':'light';applyPreferences();
- $('language').addEventListener('change',()=>{lang=isValidLanguage($('language').value)?$('language').value:'fa';storeSetting('lang',lang);applyPreferences();if(session){buildNav();setText('heading',label(current));setText('path',T(current.group));setText('status',T('connected'));if(rendered)renderData(rendered);else loadView();}else setUnauthorized();});
- $('theme').addEventListener('click',()=>{theme=theme==='dark'?'light':'dark';storeSetting('theme',theme);applyPreferences();});
+ const changeLanguage=e=>{lang=isValidLanguage(e.target.value)?e.target.value:'fa';storeSetting('lang',lang);applyPreferences();if(session){buildNav();setText('heading',label(current));setText('path',T(current.group));setText('status',T('connected'));if(rendered)renderData(rendered);else loadView();}else showPublic(publicMode);};
+ $('language').addEventListener('change',changeLanguage);$('public-language').addEventListener('change',changeLanguage);
+ const changeTheme=()=>{theme=theme==='dark'?'light':'dark';storeSetting('theme',theme);applyPreferences();};
+ $('theme').addEventListener('click',changeTheme);$('public-theme').addEventListener('click',changeTheme);$('public-retry').addEventListener('click',()=>connect());
  $('menu').addEventListener('click',()=>{$('shell').classList.toggle('drawer');$('menu').setAttribute('aria-expanded',String($('shell').classList.contains('drawer')));});
  $('overlay').addEventListener('click',()=>{$('shell').classList.remove('drawer');$('menu').setAttribute('aria-expanded','false');});
  $('logout').addEventListener('click',async()=>{if(!session||$('logout').disabled)return;$('logout').disabled=true;try{await logout(session);setUnauthorized();}catch(e){if(e.status===401)setUnauthorized();else {$('mutation-result').textContent=M('logoutError');$('logout').disabled=false;}}});
