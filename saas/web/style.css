@@ -190,3 +190,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .finance-controls{display:flex;flex-wrap:wrap;gap:.45rem;align-items:flex-start}
 .finance-exact{font-variant-numeric:tabular-nums;unicode-bidi:isolate;overflow-wrap:anywhere;font-size:clamp(1.05rem,2.4vw,1.65rem)}
 @media(max-width:620px){.finance-controls{inline-size:100%}.finance-controls button{flex:1;min-width:9rem}}
+
+.planner-preview-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));align-items:end;gap:.8rem;margin-block:1.2rem}
+.planner-preview-form .field{margin:0}.planner-preview-form .primary{min-height:44px}
+.planner-preview .metric-section{margin-block:1rem}
+@media(max-width:620px){.planner-preview-form{grid-template-columns:1fr}}
