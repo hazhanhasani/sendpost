@@ -83,14 +83,14 @@ function screen(name){
  $('pageTitle').textContent=titles[name];
  $('pageTitle').focus({preventScroll:true});
  for(const section of document.querySelectorAll('[data-screen]'))section.hidden=section.id!==current;
- for(const button of $('nav').children){
+ for(const button of $('nav').querySelectorAll('button[data-view]')){
   if(button.dataset.view===name)button.setAttribute('aria-current','page');
   else button.removeAttribute('aria-current');
  }
  if(name==='connections')telegram();
  window.scrollTo(0,0);
 }
-for(const b of $('nav').children)b.onclick=()=>screen(b.dataset.view);
+for(const b of $('nav').querySelectorAll('button[data-view]'))b.onclick=()=>screen(b.dataset.view);
 async function init(){
  const session=await api('/session');
  $('sessionWait').hidden=true;
