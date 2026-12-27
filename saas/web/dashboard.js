@@ -12,14 +12,17 @@ const views=Object.freeze([
  C('usage','workspace','⌁',['Usage','مصرف منابع','بەکارهێنان']),
  C('schedule','content','▦',['Publishing calendar','تقویم انتشار','ڕۆژژمێری بڵاوکردنەوە']),
  C('drafts','content','▤',['Drafts','پیش‌نویس‌ها','ڕەشنووسەکان']),
+ C('draft-generation','content','✧',['AI draft status','وضعیت تولید پیش‌نویس','دۆخی دروستکردنی ڕەشنووس']),
  C('posts','content','▧',['Published posts','پست‌های منتشرشده','پۆستە بڵاوکراوەکان']),
  C('sources','content','▱',['Sources','منابع','سەرچاوەکان']),
  C('ai','content','✧',['AI settings','تنظیمات هوش مصنوعی','ڕێکخستنەکانی زیرەکی دەستکرد']),
  C('profiles','content','♧',['Content profiles','سبک محتوا','شێوازی ناوەڕۆک']),
+ V('profile-samples','content','▤',['Style samples','نمونه‌های نگارشی','نموونەکانی نووسین'],customerRoles,'profiles'),
  C('analytics','reports','↗',['Analytics','تحلیل عملکرد','شیکردنەوە']),
  C('payments','reports','▰',['Payments','پرداخت‌ها','پارەدانەکان']),
  C('wallet','reports','◫',['Credits','اعتبار','کرێدیت']),
  C('support','account','◎',['Support','پشتیبانی','پشتگیری']),
+ C('notifications','account','◈',['Notifications','اعلان‌ها','ئاگادارکردنەوەکان']),
  C('settings','account','⚙',['Account settings','تنظیمات حساب','ڕێکخستنەکانی هەژمار']),
  A('dashboard','workspace','◈',['Overview','نمای کلی','پوختە'],['finance manager','support agent','content moderator']),
  A('users','workspace','◎',['Customers','مشتریان','کڕیارەکان'],['support agent']),
@@ -33,6 +36,7 @@ const views=Object.freeze([
  A('prompts','intelligence','▤',['Prompt Studio','استودیوی پرامپت','ستۆدیۆی پرۆمپت'],['content moderator']),
  A('queues','system','▦',['Job queues','صف‌های پردازش','ڕیزی کارەکان'],[]),
  A('system','system','⚙',['System health','وضعیت سیستم','تەندروستی سیستەم'],[]),
+ V('admin-bot-health','system','◈',['Bot readiness','آمادگی ربات','ئامادەیی بۆت'],['super admin'],'admin/bot-health'),
  V('admin-bot','system','◉',['Customer bot','ربات مشتریان','بۆتی کڕیاران'],['super admin'],'admin/bot'),
  A('audit','system','▱',['Audit log','گزارش ممیزی','تۆماری پشکنین'],[]),
  A('support','account','◎',['Customer support','پشتیبانی مشتریان','پشتگیری کڕیاران'],['support agent']),
@@ -85,9 +89,10 @@ export function normalizePromotionPayload(payload){
 }
 export function toCell(value) {return scalar(value)&&value!==null?String(value):'—';}
 export async function api(endpoint, options={}, fetcher=globalThis.fetch) {
- if(typeof endpoint!=='string'||!/^\/subscription\/api\/(?:[a-z-]+\/)*[a-z-]+$/.test(endpoint))throw new Error('Rejected endpoint');
+ const sampleListQuery=typeof endpoint==='string'&&(/^\/subscription\/api\/profile-samples\?channelId=-100\d{1,13}$/.test(endpoint)||/^\/subscription\/api\/support-messages\?ticketId=[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(endpoint)||/^\/subscription\/api\/draft-generation\?requestId=[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(endpoint));
+ if(typeof endpoint!=='string'||!sampleListQuery&&!/^\/subscription\/api\/(?:[a-z-]+\/)*[a-z-]+$/.test(endpoint))throw new Error('Rejected endpoint');
  const method=options.method??'GET';
- if(!['GET','POST'].includes(method))throw new Error('Rejected method');
+ if(!['GET','POST'].includes(method)||sampleListQuery&&method!=='GET')throw new Error('Rejected method');
  const res=await fetcher(endpoint,{method,credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json',...(method==='POST'?{'Content-Type':'application/json',...(options.csrfToken?{'X-CSRF-Token':options.csrfToken}:{})}:{})},...(method==='POST'?{body:JSON.stringify(options.body)}:{}),signal:options.signal});
  if(!res.ok){const e=new Error('Request failed');e.status=res.status;throw e;}
  return res.json();
@@ -113,13 +118,13 @@ const planPostTypes=['text','image','album','mixed','video','poll','file'];
 const sourceRights=['permission_granted','owner_provided','license_verified','public_reference'];
 const capFields=['dailyTokens','monthlyTokens','dailyMicrousd','monthlyMicrousd','concurrency'];
 const capScopes=['tenant','channel','model'];
-const mutationKeys={'admin-provider-credential':['action','providerId','secret','expectedRevision','confirmDedicated'],'admin-promotions':['action','code','kind','discountType','discountValue','planId','startsAt','expiresAt','maxRedemptions'],profiles:['channelId','expectedRevision','profile'],'admin-providers':['id','providerId','roles','priority','inputMicrousdPerMillionTokens','outputMicrousdPerMillionTokens','timeoutMs','enabled'],'source-consent':['channelId','sourceId','consent','rights','evidence','expiresAt','maxAgeHours'],'source-revoke':['channelId','sourceId'],'admin-prompts':['action','language','topic','scope','content'],'admin-sources':['sourceId','tenantId','decision','permissionNote'],schedule:['postId','channelId','scheduledAt','expiresAt'],'admin-plans':['planId','name','amount','durationDays','limits','active'],'admin-bot':['token'],support:['subject'],drafts:['channelId','body'],settings:['locale'],channels:['channelId','paused','timezone','quietStart','quietEnd','publicationMode'],sources:['channelId','kind','uri','permission']};
+const mutationKeys={'admin-bot-health':['action','confirm'],'draft-generation':['requestId'],'draft-generate':['channelId','requestId'],'support-reply':['ticketId','text'],'admin-support':['action','tenantId','ticketId','text','close'],'notifications':['notificationId'],'notification-read':['notificationId'],'profile-samples':['channelId','text','consent','rights','evidence','expiresAt'],'profile-sample-revoke':['channelId','sampleId'],'admin-provider-credential':['action','providerId','secret','expectedRevision','confirmDedicated'],'admin-promotions':['action','code','kind','discountType','discountValue','planId','startsAt','expiresAt','maxRedemptions'],profiles:['channelId','expectedRevision','profile'],'admin-providers':['id','providerId','roles','priority','inputMicrousdPerMillionTokens','outputMicrousdPerMillionTokens','timeoutMs','enabled'],'source-consent':['channelId','sourceId','consent','rights','evidence','expiresAt','maxAgeHours'],'source-revoke':['channelId','sourceId'],'admin-prompts':['action','language','topic','scope','content'],'admin-sources':['sourceId','tenantId','decision','permissionNote'],schedule:['postId','channelId','scheduledAt','expiresAt'],'admin-plans':['planId','name','amount','durationDays','limits','active'],'admin-bot':['token'],support:['subject','text'],drafts:['channelId','body'],settings:['locale'],channels:['channelId','paused','timezone','quietStart','quietEnd','publicationMode'],sources:['channelId','kind','uri','permission']};
 const timePattern=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const validChannelId=id=>typeof id==='string'&&/^-100\d{1,13}$/.test(id);
 function limitedText(text,max) {if(typeof text!=='string'||!text.trim()||text.length>max||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text))throw Error('invalid_text');return text.trim();}
 export function canMutate(section,identity){
  const role=roleKey(identity?.user?.role);
- const permitted=section==='admin-prompts'?['super admin','administrator','content moderator'].includes(role):section==='admin-sources'?role==='super admin':['admin-plans','admin-promotions'].includes(section)?['super admin','finance manager'].includes(role):['admin-bot','admin-providers','admin-provider-credential'].includes(section)?role==='super admin':customerRoles.includes(role);
+ const permitted=section==='admin-support'?['super admin','administrator','support agent'].includes(role):section==='admin-prompts'?['super admin','administrator','content moderator'].includes(role):section==='admin-sources'?role==='super admin':['admin-plans','admin-promotions'].includes(section)?['super admin','finance manager'].includes(role):['admin-bot','admin-providers','admin-provider-credential','admin-bot-health'].includes(section)?role==='super admin':customerRoles.includes(role);
  return Object.hasOwn(mutationKeys,section)&&permitted&&typeof identity?.csrfToken==='string'&&identity.csrfToken.length>0;
 }
 const validIdentifier=value=>typeof value==='string'&&/^[A-Za-z0-9_][A-Za-z0-9_.:\-]{0,127}$/.test(value);
@@ -157,7 +162,7 @@ export function scheduleWindow(start,end){
  return {scheduledAt,expiresAt};
 }
 function mutationEndpoint(section){
- return ({'admin-plans':'admin/plans','admin-bot':'admin/bot','admin-prompts':'admin/prompts','admin-sources':'admin/sources','admin-providers':'admin/providers','admin-provider-credential':'admin/provider-credential','admin-promotions':'admin/promotions'})[section]??section;
+ return ({'admin-plans':'admin/plans','admin-bot':'admin/bot','admin-prompts':'admin/prompts','admin-sources':'admin/sources','admin-providers':'admin/providers','admin-provider-credential':'admin/provider-credential','admin-promotions':'admin/promotions','admin-support':'admin/support','notifications':'notification-read','admin-bot-health':'admin/bot-health','draft-generation':'draft-generate'})[section]??section;
 }
 
 const profileTypes=['text','image','album','video','poll','file','mixed','audio'];
@@ -189,7 +194,94 @@ export function profileChoices(payload){
 }
 function profilePayloadForTable(payload){const data=normalizePayload(payload);const items=data.items.map(r=>{const profile=r.profile&&typeof r.profile==='object'&&!Array.isArray(r.profile)?r.profile:null;return {...r,channelId:r.channelId??r.channel_id??r.id,revision:r.revision??r.profile_revision,language:profile?.language??null,topic:profile?.topic??null,style:profile?.style??null,minChars:profile?.minChars??null,maxChars:profile?.maxChars??null,emojiPolicy:profile?.emojiPolicy??null,types:Array.isArray(profile?.types)?profile.types.join(', '):null};});return {...data,columns:['channelId','title','revision','language','topic','style','minChars','maxChars','emojiPolicy','types'].map(key=>({key})),items};}
 
+const sampleRights=['owner_provided','permission_granted','license_verified'];
+const sampleId=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
+function samplePlain(value,max){if(typeof value!=='string'||!value.trim()||[...value.trim()].length>max||/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(value))throw Error('invalid_sample_field');return value.trim();}
+function sampleBody(value){if(typeof value!=='string'||!value.trim()||[...value.trim()].length>2000||/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value))throw Error('invalid_sample_text');return value.trim();}
+export function normalizeSamples(payload){
+ const seen=new Set(),rows=[];
+ for(const r of Array.isArray(payload?.items)?payload.items:[]){
+  if(!sampleId(r?.id)||seen.has(r.id)||!sampleRights.includes(r.rights)||!isoTime(r.expiresAt)||Date.parse(r.expiresAt)<=Date.now())continue;
+  try{const item={id:r.id,text:sampleBody(r.text),rights:r.rights,attribution:r.attribution==null?null:samplePlain(r.attribution,200),expiresAt:r.expiresAt,createdAt:isoTime(r.createdAt)?r.createdAt:null};rows.push(item);seen.add(r.id);}catch{}
+  if(rows.length>=20)break;
+ }
+ return rows;
+}
+export async function fetchProfileSamples(channelId,identity,fetcher=globalThis.fetch,signal){
+ if(!canMutate('profile-samples',identity)||!validChannelId(channelId))throw Error('forbidden');
+ return normalizeSamples(await api(PATH+'profile-samples?channelId='+channelId,{signal},fetcher));
+}
+function supportText(v,max){if(typeof v!=='string'||!v.trim()||[...v.trim()].length>max||/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(v))throw Error('invalid_support_text');return v.trim();}
+function supportSubject(v){const text=supportText(v,160);if(/[\r\n\t]/.test(text))throw Error('invalid_support_subject');return text;}
+const supportId=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
+export function normalizeSupport(payload,admin=false){
+ const cols=[...(admin?['tenant_id']:[]),'id','subject','state','created_at','updated_at','closed_at'];
+ const items=(Array.isArray(payload?.items)?payload.items:[]).filter(r=>supportId(r?.id)&&(!admin||supportId(r.tenant_id))).slice(0,200).map(r=>({...(admin?{tenant_id:r.tenant_id}:{}),id:r.id,subject:typeof r.subject==='string'?r.subject.slice(0,320):null,state:typeof r.state==='string'&&/^[a-z_]{1,32}$/.test(r.state)?r.state:null,created_at:isoTime(r.created_at)?r.created_at:null,updated_at:isoTime(r.updated_at)?r.updated_at:null,closed_at:r.closed_at===null?null:isoTime(r.closed_at)?r.closed_at:'unknown'}));
+ return {metrics:[],columns:cols.map(key=>({key})),items};
+}
+export function normalizeNotifications(payload){
+ const cols=['id','kind','target_id','created_at','read_at'],items=(Array.isArray(payload?.items)?payload.items:[]).filter(r=>supportId(r?.id)&&supportId(r.target_id)&&['support_reply','support_closed'].includes(r.kind)).slice(0,200).map(r=>({id:r.id,kind:r.kind,target_id:r.target_id,created_at:isoTime(r.created_at)?r.created_at:null,read_at:r.read_at===null?null:isoTime(r.read_at)?r.read_at:'unknown'}));
+ return {metrics:[],columns:cols.map(key=>({key})),items};
+}
+export function normalizeSupportMessages(payload){
+ const items=[];for(const r of Array.isArray(payload?.items)?payload.items:[]){if(!supportId(r?.id)||!['customer','admin'].includes(r.author_kind))continue;try{items.push({id:r.id,author_kind:r.author_kind,body:supportText(r.body,2000),created_at:isoTime(r.created_at)?r.created_at:null});}catch{}if(items.length>=200)break;}return items;
+}
+export async function fetchSupportMessages(ticketId,identity,tenantId=null,fetcher=globalThis.fetch,signal){
+ if(!supportId(ticketId))throw Error('invalid_ticket');
+ if(tenantId!==null){if(!canMutate('admin-support',identity)||!supportId(tenantId))throw Error('forbidden');const result=await api(PATH+'admin/support',{method:'POST',csrfToken:identity.csrfToken,body:{action:'messages',tenantId,ticketId},signal},fetcher);if(result?.ok!==true)throw Error('unconfirmed');return normalizeSupportMessages(result);}
+ if(!canMutate('support',identity))throw Error('forbidden');
+ return normalizeSupportMessages(await api(PATH+'support-messages?ticketId='+ticketId,{signal},fetcher));
+}
+const lifecycleStates=['unconfigured','suspended','secret_missing','configured_unverified','checking','verification_stale','webhook_unregistered','webhook_conflict','webhook_backlog','webhook_error','ready_for_certification','identity_mismatch','provider_unavailable'];
+const lifeFields=['configured','botId','username','configRevision','state','expectedWebhook','secretConfigured','observedWebhook','pendingUpdates','lastErrorAt','customCertificate','attemptedAt','checkedAt','checkExpiresAt','admissionEnabled','webhookRegistrationEnabled','certified'];
+function lifeRow(r){
+ if(!r||!lifecycleStates.includes(r.state)||typeof r.configured!=='boolean'||typeof r.secretConfigured!=='boolean')return null;
+ const flags=['admissionEnabled','webhookRegistrationEnabled','certified'];
+ const row={configured:r.configured,botId:typeof r.botId==='string'&&/^\d{5,16}$/.test(r.botId)?r.botId:null,username:typeof r.username==='string'&&/^[A-Za-z0-9_]{5,32}$/.test(r.username)?r.username:null,configRevision:boundedInt(r.configRevision,1,2147483646)?r.configRevision:null,state:r.state,secretConfigured:r.secretConfigured,observedWebhook:['unknown','empty','exact','different'].includes(r.observedWebhook)?r.observedWebhook:null,pendingUpdates:boundedInt(r.pendingUpdates,0,2147483647)?r.pendingUpdates:null,customCertificate:typeof r.customCertificate==='boolean'?r.customCertificate:null};
+ try{const u=new URL(r.expectedWebhook);row.expectedWebhook=u.protocol==='https:'&&u.pathname==='/subscription/telegram'&&!u.search&&!u.hash&&!u.username&&!u.password&&!u.port?u.href:null;}catch{row.expectedWebhook=null;}
+ for(const key of ['lastErrorAt','attemptedAt','checkedAt','checkExpiresAt'])row[key]=isoTime(r[key])?r[key]:null;
+ for(const key of flags)row[key]=typeof r[key]==='boolean'?r[key]:null;
+ return row;
+}
+export function normalizeBotHealth(payload){return {metrics:[],columns:lifeFields.map(key=>({key})),items:(Array.isArray(payload?.items)?payload.items:[]).map(lifeRow).filter(Boolean).slice(0,1)};}
+export function botHealthActions(row){
+ if(!row||row.configured!==true||!row.botId||!row.username||!boundedInt(row.configRevision,1,2147483646)||row.state==='suspended'||row.admissionEnabled!==false||row.webhookRegistrationEnabled!==false||row.certified!==false)return [];
+ return [...(row.secretConfigured===true&&row.state!=='checking'?['verify']:[]),'suspend'];
+}
+const requestUuid=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
+const genStates=['pending','queued','running','processing','completed','succeeded','failed','rejected','cancelled','ready','generated','disabled','not_found','uncertain','draft','reserved','reviewing','produced'];
+export function normalizeDraftGeneration(payload){
+ const enabled=payload?.enabled===true,rows=[];
+ const candidates=Array.isArray(payload?.items)?payload.items:payload?.requestId?[payload]:[];
+ for(const r of candidates){if(!requestUuid(r?.requestId))continue;rows.push({requestId:r.requestId,state:genStates.includes(r.state)?r.state:null,postId:supportId(r.postId)?r.postId:null,code:typeof r.code==='string'&&/^[a-z_]{1,48}$/.test(r.code)?r.code:null,duplicate:typeof r.duplicate==='boolean'?r.duplicate:null});if(rows.length>=100)break;}
+ return {enabled,code:payload?.code==='ai_disabled'?'ai_disabled':null,metrics:[],columns:['requestId','state','postId','code','duplicate'].map(key=>({key})),items:rows};
+}
+export async function fetchGenerationStatus(requestId,identity,fetcher=globalThis.fetch,signal){
+ if(!canMutate('draft-generation',identity)||!requestUuid(requestId))throw Error('forbidden');
+ return normalizeDraftGeneration(await api(PATH+'draft-generation?requestId='+requestId,{signal},fetcher));
+}
+export async function generateDraft(input,identity,enabled,fetcher=globalThis.fetch){
+ if(enabled!==true||!canMutate('draft-generate',identity))throw Error('ai_disabled');
+ const body=mutationPayload('draft-generate',input);const response=await api(PATH+'draft-generate',{method:'POST',body,csrfToken:identity.csrfToken},fetcher);
+ if(response?.ok!==true||response?.requestId!==body.requestId)throw Error('unconfirmed');
+ return normalizeDraftGeneration(response);
+}
 export function mutationPayload(section,input){
+ if(section==='admin-bot-health'){if(!exactFields(input,mutationKeys[section])||!['verify','suspend'].includes(input.action)||input.confirm!==true)throw Error('invalid_bot_health');return {action:input.action,confirm:true};}
+ if(section==='draft-generate'){if(!exactFields(input,mutationKeys[section])||!validChannelId(input.channelId)||!requestUuid(input.requestId))throw Error('invalid_generation_request');return {channelId:input.channelId,requestId:input.requestId};}
+ if(section==='draft-generation')throw Error('use_explicit_generation_workflow');
+
+ if(section==='admin-support'){if(!exactFields(input,mutationKeys[section])||input.action!=='reply'||!supportId(input.tenantId)||!supportId(input.ticketId)||typeof input.close!=='boolean')throw Error('invalid_support_reply');return {action:'reply',tenantId:input.tenantId,ticketId:input.ticketId,text:supportText(input.text,2000),close:input.close};}
+ if(section==='support-reply'){if(!exactFields(input,mutationKeys[section])||!supportId(input.ticketId))throw Error('invalid_support_reply');return {ticketId:input.ticketId,text:supportText(input.text,2000)};}
+ if(['notifications','notification-read'].includes(section)){if(!exactFields(input,mutationKeys[section])||!supportId(input.notificationId))throw Error('invalid_notification');return {notificationId:input.notificationId};}
+
+ if(section==='profile-samples'){
+  const required=mutationKeys[section],allowed=[...required,'attribution'];
+  if(!input||typeof input!=='object'||Array.isArray(input)||!required.every(k=>Object.hasOwn(input,k))||Object.keys(input).some(k=>!allowed.includes(k))||!validChannelId(input.channelId)||input.consent!==true||!sampleRights.includes(input.rights)||!isoTime(input.expiresAt)||Date.parse(input.expiresAt)<=Date.now()||Date.parse(input.expiresAt)>Date.now()+90*86400000)throw Error('invalid_sample');
+  return {channelId:input.channelId,text:sampleBody(input.text),consent:true,rights:input.rights,evidence:samplePlain(input.evidence,400),expiresAt:input.expiresAt,...(Object.hasOwn(input,'attribution')?{attribution:samplePlain(input.attribution,200)}:{})};
+ }
+ if(section==='profile-sample-revoke'){if(!exactFields(input,mutationKeys[section])||!validChannelId(input.channelId)||!sampleId(input.sampleId))throw Error('invalid_revoke');return {channelId:input.channelId,sampleId:input.sampleId};}
+
  if(section==='admin-provider-credential'){
   const revoke=input?.action==='revoke',keys=revoke?['action','providerId','expectedRevision']:mutationKeys[section];
   if(!exactFields(input,keys)||input.providerId!=='freemodel'||!boundedInt(input.expectedRevision,0)||(!revoke&&(input.action!=='configure'||input.confirmDedicated!==true||typeof input.secret!=='string'||!/^[!-~]{8,512}$/.test(input.secret))))throw Error('invalid_credential');
@@ -242,7 +334,7 @@ export function mutationPayload(section,input){
   const ai=l.ai===undefined?undefined:aiPolicy(l.ai);if(ai&&!l.postTypes.includes('text'))throw Error('ai_requires_text');
   return {planId:input.planId,name:limitedText(input.name,128),amount:input.amount,durationDays:input.durationDays,limits:{channels:l.channels,posts:l.posts,postTypes:[...l.postTypes],...(ai?{ai}:{})},active:input.active};
  }
- if(section==='support')return {subject:limitedText(input.subject,500)};
+ if(section==='support')return {subject:supportSubject(input.subject),text:supportText(input.text,2000)};
  if(section==='settings'){if(!isValidLanguage(input.locale))throw Error('invalid_locale');return {locale:input.locale};}
  if(!validChannelId(input.channelId))throw Error('invalid_channel');
  if(section==='drafts')return {channelId:input.channelId,body:limitedText(input.body,4000)};
@@ -264,14 +356,14 @@ export function mutationPayload(section,input){
  return {channelId:input.channelId,kind:input.kind,uri,permission:'pending'};
 }
 export async function submitMutation(section,input,identity,fetcher=globalThis.fetch){
- if(!canMutate(section,identity))throw Error('forbidden');
+ if(!canMutate(section,identity)||['draft-generate','draft-generation'].includes(section))throw Error('forbidden');
  const body=mutationPayload(section,input);
  const endpoint=mutationEndpoint(section);
  try{
   const result=await api(PATH+endpoint,{method:'POST',body,csrfToken:identity.csrfToken},fetcher);
   if(result?.ok!==true)throw Error('unconfirmed');
   // Never return token/configuration blob or other unexpected admin response fields.
-  return ['admin-bot','admin-provider-credential','admin-promotions'].includes(section)?{ok:true}:result;
+  return ['admin-bot','admin-provider-credential','admin-promotions','profile-samples','profile-sample-revoke','support','support-reply','admin-support','notifications','notification-read'].includes(section)?{ok:true}:result;
  }finally{if(section==='admin-bot')body.token='';if(section==='admin-provider-credential'&&Object.hasOwn(body,'secret'))body.secret='';}
 }
 const copy={
@@ -317,7 +409,22 @@ const commerceCopy={
  fa:{'admin-provider-credential':'تنظیم کلید اختصاصی','admin-promotions':'مدیریت تخفیف‌ها',credentialNote:'فقط محیط آزمایشی. کلید اختصاصی سرویس اشتراکی SendPost را وارد کنید؛ نه کلید مشترک یا کلید تحریریه. ذخیره، اعتبارسنجی زنده یا تولید و هزینه را فعال نمی‌کند.',secret:'کلید API اختصاصی',confirmDedicated:'تأیید می‌کنم این کلید مختص سرویس اشتراکی است.',credentialMissing:'نسخهٔ تنظیمات در دسترس نیست؛ صفحه را به‌روز کنید.',credentialAction:'عملیات کلید',configure:'تنظیم / تعویض',revoke:'لغو کلید',confirmCredentialRevoke:'لغو این کلید را تأیید می‌کنم.',credentialSaved:'تنظیم کلید ثبت شد؛ هیچ پردازش یا فعال‌سازی انجام نشد.',promotionNote:'فقط تنظیمات آزمایشی؛ با ذخیره، پرداخت، استفاده از تخفیف یا پاداش معرفی فعال نمی‌شود.',promotionAction:'عملیات تخفیف',create:'ایجاد تخفیف',disable:'غیرفعال‌کردن تخفیف',promotionChoice:'تخفیف',code:'کد تخفیف',coupon:'کوپن',referral:'معرفی',discountType:'واحد تخفیف',basis_points:'صدم درصد (۱۰۰ = ۱٪)',fixed_xtr:'مبلغ ثابت Telegram Stars',discountValue:'مقدار تخفیف',startsAt:'شروع (زمان محلی)',expiresAt:'انقضا (زمان محلی)',maxRedemptions:'سقف تعداد استفاده',referrerTenantId:'شناسه مشتری معرف',eligibleTenantId:'شناسه مشتری مجاز (اختیاری)',eligiblePayerId:'شناسه پرداخت‌کننده مجاز (اختیاری)',firstPurchaseOnly:'فقط خرید اول',confirmDisable:'غیرفعال‌کردن این تخفیف را تأیید می‌کنم',promotionSaved:'تنظیمات تخفیف ثبت شد؛ استفادهٔ زنده فعال نیست.'},
  ckb:{'admin-provider-credential':'ڕێکخستنی کلیلی تایبەت','admin-promotions':'بەڕێوەبردنی داشکاندن',credentialNote:'تەنها تاقیکردنەوە. کلیلی تایبەتی خزمەتگوزاریی بەشداریکردن بەکاربهێنە، نە کلیلی هاوبەش یان تحریریە. هیچ پردازش و خەرجی چالاک ناکرێت.',secret:'کلیلی API تایبەت',confirmDedicated:'پشتڕاست دەکەمەوە کە ئەم کلیلە تایبەتە بە خزمەتگوزاریی بەشداریکردن.',credentialMissing:'وەشانی ڕێکخستنەکان بەردەست نییە؛ پەڕەکە نوێ بکەرەوە.',credentialAction:'کاری کلیل',configure:'ڕێکخستن / گۆڕین',revoke:'هەڵوەشاندنەوە',confirmCredentialRevoke:'هەڵوەشاندنەوەی ئەم کلیلە پشتڕاست دەکەمەوە.',credentialSaved:'ڕێکخستن تۆمار کرا؛ هیچ پردازش یان چالاککردن نەکرا.',promotionNote:'تەنها ڕێکخستنی تاقیکردنەوە؛ پارەدان و داشکاندن و خەڵاتی ناساندن چالاک ناکرێت.',promotionAction:'کاری داشکاندن',create:'دروستکردنی داشکاندن',disable:'ناچالاککردنی داشکاندن',promotionChoice:'داشکاندن',code:'کۆدی داشکاندن',coupon:'کوپۆن',referral:'ناساندن',discountType:'یەکەی داشکاندن',basis_points:'سەدیی بچووک (١٠٠ = ١٪)',fixed_xtr:'بڕی جێگیری Telegram Stars',discountValue:'بڕی داشکاندن',startsAt:'دەستپێک (کاتی ناوخۆ)',expiresAt:'بەسەرچوون (کاتی ناوخۆ)',maxRedemptions:'سنووری بەکارهێنان',referrerTenantId:'ناسنامەی کڕیاری ناسێنەر',eligibleTenantId:'ناسنامەی کڕیاری ڕێپێدراو (دڵخوازی)',eligiblePayerId:'ناسنامەی پارەدەر (دڵخوازی)',firstPurchaseOnly:'تەنها کڕینی یەکەم',confirmDisable:'ناچالاککردنی داشکاندن پشتڕاست دەکەمەوە',promotionSaved:'ڕێکخستنەکانی داشکاندن تۆمار کران؛ بەکارهێنانی ڕاستەوخۆ ناچالاکە.'}
 };
-const M=k=>commerceCopy[lang][k]??profileCopy[lang][k]??aiSourceCopy[lang][k]??reviewCopy[lang][k]??adminCopy[lang][k]??mutationCopy[lang][k]??authCopy[lang][k]??k;
+const sampleCopy={
+ en:{'profile-samples':'Manage writing samples',sampleNote:'Use only your own text or text you have permission to use. Samples remain in this channel workspace; the service derives aggregate style hints only. Raw text is not sent to an AI model and models are not trained or fine-tuned. Nothing is published.',sampleChannels:'Choose a verified channel to view its writing samples.',sampleAction:'Sample action',addSample:'Add a sample',revokeSample:'Revoke a sample',sampleText:'Writing sample (up to 2,000 characters)',sampleEvidence:'Permission evidence or reference (up to 400 characters)',sampleAttribution:'Attribution (optional, up to 200 characters)',sampleExpires:'Permission expiry (local time, up to 90 days)',sampleConfirm:'I have permission to provide this sample for aggregate style analysis.',sampleRevokeConfirm:'I confirm revoking this sample.',sampleChoice:'Stored sample',sampleEmpty:'No active samples for this channel.',sampleLoaded:'Active writing samples',sampleUnavailable:'Samples could not be loaded. Choose the channel again to retry.',sampleSaved:'Writing sample saved. No model or publication request was sent.',sampleRevoked:'Writing sample consent revoked.',sampleCount:'Active samples'},
+ fa:{'profile-samples':'مدیریت نمونه‌های نگارشی',sampleNote:'فقط متن متعلق به خودتان یا متنی را استفاده کنید که مجوز استفاده از آن را دارید. نمونه‌ها در فضای همین کانال می‌مانند و فقط ویژگی‌های آماری سبک نگارش استخراج می‌شود. متن خام به مدل هوش مصنوعی ارسال نمی‌شود و مدل آموزش یا تنظیم مجدد نمی‌بیند. هیچ پستی منتشر نمی‌شود.',sampleChannels:'یک کانال تأییدشده برای مشاهدهٔ نمونه‌های نگارشی انتخاب کنید.',sampleAction:'عملیات نمونه',addSample:'افزودن نمونه',revokeSample:'لغو مجوز نمونه',sampleText:'متن نمونه (تا ۲۰۰۰ کاراکتر)',sampleEvidence:'مدرک یا مرجع مجوز (تا ۴۰۰ کاراکتر)',sampleAttribution:'انتساب (اختیاری، تا ۲۰۰ کاراکتر)',sampleExpires:'انقضای مجوز (زمان محلی، تا ۹۰ روز)',sampleConfirm:'مجوز ارائهٔ این نمونه برای تحلیل آماری سبک را دارم.',sampleRevokeConfirm:'لغو مجوز این نمونه را تأیید می‌کنم.',sampleChoice:'نمونهٔ ذخیره‌شده',sampleEmpty:'نمونهٔ فعالی برای این کانال وجود ندارد.',sampleLoaded:'نمونه‌های فعال نگارشی',sampleUnavailable:'دریافت نمونه‌ها ناموفق بود. کانال را دوباره انتخاب کنید.',sampleSaved:'نمونهٔ نگارشی ثبت شد؛ هیچ درخواست مدل یا انتشار ارسال نشد.',sampleRevoked:'مجوز نمونهٔ نگارشی لغو شد.',sampleCount:'نمونه‌های فعال'},
+ ckb:{'profile-samples':'بەڕێوەبردنی نموونەکانی نووسین',sampleNote:'تەنها دەقی خۆت یان دەقێک بەکاربهێنە کە مۆڵەتی بەکارهێنانی هەیە. نموونەکان لە شوێنی کاری هەمان کەناڵ دەمێننەوە و تەنها ئاماری شێوازی نووسین دەردەهێنرێت. دەقی خام بۆ مۆدێلی زیرەکی دەستکرد نانێردرێت و مۆدێل ڕاهێنان ناکرێت. هیچ پۆستێک بڵاوناکرێتەوە.',sampleChannels:'کەناڵێکی پشتڕاستکراو هەڵبژێرە بۆ بینینی نموونەکانی نووسین.',sampleAction:'کاری نموونە',addSample:'زیادکردنی نموونە',revokeSample:'هەڵوەشاندنەوەی مۆڵەت',sampleText:'دەقی نموونە (تا ٢٠٠٠ کاراکتەر)',sampleEvidence:'بەڵگە یان سەرچاوەی مۆڵەت (تا ٤٠٠ کاراکتەر)',sampleAttribution:'ناوی سەرچاوە (دڵخوازی، تا ٢٠٠ کاراکتەر)',sampleExpires:'بەسەرچوونی مۆڵەت (کاتی ناوخۆ، تا ٩٠ ڕۆژ)',sampleConfirm:'مۆڵەتی پێشکەشکردنی ئەم نموونەیەم بۆ شیکردنەوەی ئاماری شێواز هەیە.',sampleRevokeConfirm:'هەڵوەشاندنەوەی مۆڵەتی ئەم نموونەیە پشتڕاست دەکەمەوە.',sampleChoice:'نموونەی هەڵگیراو',sampleEmpty:'هیچ نموونەیەکی چالاک بۆ ئەم کەناڵە نییە.',sampleLoaded:'نموونە چالاکەکانی نووسین',sampleUnavailable:'نموونەکان نەهێنران. کەناڵ دووبارە هەڵبژێرە.',sampleSaved:'نموونە تۆمار کرا؛ هیچ داواکاریی مۆدێل یان بڵاوکردنەوە نەنێردرا.',sampleRevoked:'مۆڵەتی نموونە هەڵوەشایەوە.',sampleCount:'نموونە چالاکەکان'}
+};
+const supportCopy={
+ en:{support:'Manage support tickets','admin-support':'View / reply to tickets',notifications:'Mark notification as read',supportNote:'Create a private support ticket or read and reply to existing tickets. Messages remain inside the service; no external message is sent.',supportAction:'Ticket action',createTicket:'Create ticket',viewTicket:'View / reply',ticketChoice:'Ticket',ticketMessage:'Message (up to 2,000 characters)',subject:'Subject (up to 160 characters)',ticketNoMessages:'No messages returned for this ticket.',ticketThread:'Ticket conversation',ticketClosed:'This ticket is closed. Messages are read-only.',ticketReadOnly:'This ticket is read-only until its status is confirmed.',closeTicket:'Close this ticket with my reply',ticketSaved:'Ticket created.',ticketReplied:'Reply recorded.',notificationNote:'Read status is saved inside the service only.',notificationChoice:'Unread notification',notificationEmpty:'No unread notifications.',notificationSaved:'Notification marked as read.',support_reply:'Support reply',support_closed:'Support ticket closed',customer:'Customer',admin:'Administrator',support_agent:'Support agent',read_at:'Read at',target_id:'Related ticket',author_kind:'Author'},
+ fa:{support:'مدیریت تیکت‌های پشتیبانی','admin-support':'مشاهده و پاسخ به تیکت‌ها',notifications:'خواندن اعلان',supportNote:'تیکت خصوصی پشتیبانی بسازید یا گفتگوهای قبلی را مشاهده و به آن‌ها پاسخ دهید. پیام‌ها داخل سرویس باقی می‌مانند و هیچ پیام خارجی ارسال نمی‌شود.',supportAction:'عملیات تیکت',createTicket:'ایجاد تیکت',viewTicket:'مشاهده و پاسخ',ticketChoice:'تیکت',ticketMessage:'متن پیام (تا ۲۰۰۰ کاراکتر)',subject:'موضوع (تا ۱۶۰ کاراکتر)',ticketNoMessages:'برای این تیکت پیامی دریافت نشد.',ticketThread:'گفتگوی تیکت',ticketClosed:'تیکت بسته است و فقط امکان مشاهده دارد.',ticketReadOnly:'تا تأیید وضعیت تیکت، فقط امکان مشاهده وجود دارد.',closeTicket:'تیکت را همراه پاسخ من ببند',ticketSaved:'تیکت ایجاد شد.',ticketReplied:'پاسخ ثبت شد.',notificationNote:'وضعیت خواندن فقط داخل سرویس ثبت می‌شود.',notificationChoice:'اعلان خوانده‌نشده',notificationEmpty:'اعلان خوانده‌نشده‌ای وجود ندارد.',notificationSaved:'اعلان خوانده شد.',support_reply:'پاسخ پشتیبانی',support_closed:'تیکت پشتیبانی بسته شد',customer:'مشتری',admin:'مدیر',support_agent:'کارشناس پشتیبانی',read_at:'زمان خواندن',target_id:'تیکت مرتبط',author_kind:'فرستنده'},
+ ckb:{support:'بەڕێوەبردنی تیکەتەکانی پشتگیری','admin-support':'بینین و وەڵامدانەوەی تیکەت',notifications:'خوێندنەوەی ئاگادارکردنەوە',supportNote:'تیکەتی تایبەتی پشتگیری دروست بکە یان گفتوگۆکانی پێشوو ببینە و وەڵام بدەرەوە. پەیامەکان لە خزمەتگوزارییەکە دەمێننەوە؛ هیچ پەیامی دەرەکی نانێردرێت.',supportAction:'کاری تیکەت',createTicket:'دروستکردنی تیکەت',viewTicket:'بینین و وەڵامدانەوە',ticketChoice:'تیکەت',ticketMessage:'دەقی پەیام (تا ٢٠٠٠ کاراکتەر)',subject:'بابەت (تا ١٦٠ کاراکتەر)',ticketNoMessages:'هیچ پەیامێک بۆ ئەم تیکەتە وەرنەگیرا.',ticketThread:'گفتوگۆی تیکەت',ticketClosed:'تیکەت داخراوە؛ تەنها بۆ خوێندنەوەیە.',ticketReadOnly:'تا پشتڕاستکردنەوەی دۆخ، تەنها بۆ خوێندنەوەیە.',closeTicket:'تیکەت لەگەڵ وەڵامەکەم دابخە',ticketSaved:'تیکەت دروست کرا.',ticketReplied:'وەڵام تۆمار کرا.',notificationNote:'دۆخی خوێندنەوە تەنها لە خزمەتگوزارییەکە تۆمار دەکرێت.',notificationChoice:'ئاگادارکردنەوەی نەخوێندراوە',notificationEmpty:'هیچ ئاگادارکردنەوەیەکی نەخوێندراوە نییە.',notificationSaved:'ئاگادارکردنەوە خوێندرایەوە.',support_reply:'وەڵامی پشتگیری',support_closed:'تیکەتی پشتگیری داخرا',customer:'کڕیار',admin:'بەڕێوەبەر',support_agent:'کارمەندی پشتگیری',read_at:'کاتی خوێندنەوە',target_id:'تیکەتی پەیوەندیدار',author_kind:'نێرەر'}
+};
+const readinessCopy={
+ en:{'admin-bot-health':'Readiness controls','draft-generation':'Check generation status',botHealthNote:'Observational checks only. Verify calls Telegram read-only identity and webhook-status endpoints. It never sets or deletes webhooks, sends messages, enables admission, or certifies activation. Dedicated bot credentials and separate webhook secret must already be configured.',botHealthAction:'Readiness action',verify:'Verify configuration',suspend:'Suspend readiness (sticky)',verifyConfirm:'I authorize a read-only Telegram verification check now.',suspendConfirm:'I understand suspension is sticky and does not change Telegram webhooks.',botHealthUnavailable:'No eligible readiness action. Configure the independent bot and dedicated server-side secret, or review the current status.',botHealthSaved:'Readiness action recorded. Review observed status; live admission is not enabled.',generationNote:'AI generation is disabled unless the server explicitly enables it. Existing manual drafts are still available. You can check an existing request without starting inference.',generationAction:'Generation action',lookupGeneration:'Look up request status',createGeneration:'Request AI draft',requestId:'Request ID',generationChannel:'Verified channel',generationConfirm:'I authorize creating an AI draft under this plan’s limits; publication is not requested.',generationDisabled:'AI generation is disabled. Use manual drafts, or check an existing request.',generationEnabled:'Server reports AI generation available; plan, quota and authorization are checked again by the server.',generationNotFound:'No confirmed result was returned for this request.',generationRequested:'Request accepted; review the reported state. This is not a publication.',generationUnknown:'Status could not be confirmed. Do not retry generation blindly; check the request ID.',status:'Status',preview:'Preview'},
+ fa:{'admin-bot-health':'کنترل آمادگی ربات','draft-generation':'بررسی وضعیت تولید',botHealthNote:'فقط بررسی مشاهداتی. تأیید، وضعیت هویت و وب‌هوک تلگرام را به‌صورت فقط خواندنی بررسی می‌کند. وب‌هوک ثبت یا حذف نمی‌شود؛ پیام ارسال نمی‌شود و پذیرش زنده یا گواهی فعال‌سازی فعال نمی‌شود. ابتدا کلید ربات مستقل و رمز جداگانه وب‌هوک باید روی سرور تنظیم شده باشد.',botHealthAction:'عملیات آمادگی',verify:'بررسی تنظیمات',suspend:'تعلیق آمادگی (ماندگار)',verifyConfirm:'اجازهٔ بررسی فقط خواندنی تلگرام در حال حاضر را می‌دهم.',suspendConfirm:'می‌دانم تعلیق ماندگار است و وب‌هوک تلگرام را تغییر نمی‌دهد.',botHealthUnavailable:'عملیات مجاز آمادگی وجود ندارد. تنظیمات ربات مستقل و رمز وب‌هوک را بررسی کنید یا وضعیت فعلی را ببینید.',botHealthSaved:'عملیات آمادگی ثبت شد؛ وضعیت مشاهده‌شده را بررسی کنید. پذیرش زنده فعال نشده است.',generationNote:'تولید هوش مصنوعی تا فعال‌سازی صریح توسط سرور غیرفعال است. پیش‌نویس دستی همچنان در دسترس است. بررسی وضعیت درخواست قبلی باعث تولید نمی‌شود.',generationAction:'عملیات تولید',lookupGeneration:'بررسی وضعیت درخواست',createGeneration:'درخواست پیش‌نویس هوش مصنوعی',requestId:'شناسه درخواست',generationChannel:'کانال تأییدشده',generationConfirm:'ایجاد پیش‌نویس در سقف پلن را تأیید می‌کنم؛ درخواست انتشار ندارم.',generationDisabled:'تولید هوش مصنوعی غیرفعال است. پیش‌نویس دستی بسازید یا درخواست قبلی را بررسی کنید.',generationEnabled:'سرور امکان تولید را گزارش کرده است؛ پلن، سهمیه و مجوز دوباره در سرور بررسی می‌شوند.',generationNotFound:'نتیجهٔ تأییدشده‌ای برای این درخواست دریافت نشد.',generationRequested:'درخواست پذیرفته شد؛ وضعیت گزارش‌شده را بررسی کنید. این به معنی انتشار نیست.',generationUnknown:'وضعیت تأیید نشد. درخواست تولید را کورکورانه تکرار نکنید؛ شناسه را بررسی کنید.',status:'وضعیت',preview:'پیش‌نمایش'},
+ ckb:{'admin-bot-health':'کۆنترۆڵی ئامادەیی بۆت','draft-generation':'پشکنینی دۆخی ڕەشنووس',botHealthNote:'تەنها پشکنین. ناسنامە و دۆخی وێبهووکی تێلێگرام تەنها دەخوێندرێنەوە. وێبهووک ناگۆڕدرێت، پەیام نانێردرێت و چالاککردن یان مۆڵەتی ڕاستەوخۆ ئەنجام نادرێت. کلیلی بۆتی سەربەخۆ و نهێنیی جیاوازی وێبهووک دەبێت پێشتر لە سێرڤەر دیاری کرابن.',botHealthAction:'کاری ئامادەیی',verify:'پشکنینی ڕێکخستنەکان',suspend:'ڕاگرتنی بەردەوام',verifyConfirm:'مۆڵەت دەدەم تێلێگرام تەنها بۆ خوێندنەوە بپشکنرێت.',suspendConfirm:'دەزانم ڕاگرتن بەردەوامە و وێبهووکی تێلێگرام ناگۆڕێت.',botHealthUnavailable:'هیچ کاری ڕێپێدراوی ئامادەیی نییە. ڕێکخستنەکان و نهێنیی وێبهووک بپشکنە یان دۆخی ئێستا ببینە.',botHealthSaved:'کاری ئامادەیی تۆمار کرا؛ دۆخەکە ببینە. چالاککردنی ڕاستەوخۆ نەکراوە.',generationNote:'دروستکردنی زیرەکی دەستکرد ناچالاکە تا سێرڤەر بە ڕوونی چالاکی بکات. ڕەشنووسی دەستی بەردەستە. پشکنینی داواکاریی پێشوو پردازش دەست پێ ناکات.',generationAction:'کاری ڕەشنووس',lookupGeneration:'پشکنینی دۆخی داواکاری',createGeneration:'داوای ڕەشنووسی زیرەکی دەستکرد',requestId:'ناسنامەی داواکاری',generationChannel:'کەناڵی پشتڕاستکراو',generationConfirm:'دروستکردنی ڕەشنووس لە سنووری پلان پشتڕاست دەکەمەوە؛ داوای بڵاوکردنەوە ناکەم.',generationDisabled:'دروستکردنی زیرەکی دەستکرد ناچالاکە؛ ڕەشنووسی دەستی دروست بکە یان داواکاریی پێشوو بپشکنە.',generationEnabled:'سێرڤەر دروستکردن ڕێپێدەدات؛ پلان و سنوور و مۆڵەت دووبارە دەپشکنرێن.',generationNotFound:'هیچ ئەنجامێکی پشتڕاستکراو وەرنەگیرا.',generationRequested:'داواکاری وەرگیرا؛ دۆخی ڕاپۆرتکراو ببینە. ئەمە بڵاوکردنەوە نییە.',generationUnknown:'دۆخ پشتڕاست نەکرایەوە. داواکاری بە کوێرانە دووبارە مەکە؛ ناسنامەکە بپشکنە.',status:'دۆخ',preview:'پێشبینین'}
+};
+const M=k=>readinessCopy[lang][k]??supportCopy[lang][k]??sampleCopy[lang][k]??commerceCopy[lang][k]??profileCopy[lang][k]??aiSourceCopy[lang][k]??reviewCopy[lang][k]??adminCopy[lang][k]??mutationCopy[lang][k]??authCopy[lang][k]??k;
 const publicCopy={
  en:{title:'Sign in to your workspace',intro:'Administrators can use their enrolled credentials and authenticator code.',art:'Your intelligent channel administrator',artSub:'One workspace for channel management.',customer:'Channel owner?',customerDetail:'Open the official customer bot Mini App in Telegram to access your account.',retry:'Check connection again',private:'Private access · two-factor authentication'},
  fa:{title:'ورود به سرویس اشتراکی',intro:'مدیران ثبت‌شده با نام کاربری، رمز عبور و کد احراز هویت وارد شوند.',art:'مدیریت هوشمند کانال',artSub:'فضای کاری اختصاصی برای مدیریت کانال‌های شما',customer:'مالک کانال هستید؟',customerDetail:'برای دسترسی به حساب مشتریان، مینی‌اپ رسمی ربات را در تلگرام باز کنید.',retry:'بررسی دوباره اتصال',private:'دسترسی خصوصی · احراز هویت دومرحله‌ای'},
@@ -371,9 +478,73 @@ async function openMutation(){
  const view=actionDialog(section),values={};let validForm=true;
  const field=(name,type,opts,choices)=>(values[name]=view.addField(name,type,opts,choices));
  const note=txt=>view.form.insertBefore(el('p','form-note',txt),view.response);
- const typeInputs=[],roleInputs=[],modelInputs=[],profileTypeInputs=[];let versionRows=[],sourceRows=[],draftRows=[],catalogRows=[],aiFields={},customerSources=[],profileRows=[];
+ const typeInputs=[],roleInputs=[],modelInputs=[],profileTypeInputs=[];let versionRows=[],sourceRows=[],draftRows=[],catalogRows=[],aiFields={},customerSources=[],profileRows=[],sampleRows=[],sampleChannel=null,supportRows=[],supportTicket=null;
  const preview=()=>{const box=el('pre','review-preview');box.setAttribute('aria-live','polite');view.form.insertBefore(box,view.response);return box;};
 
+ if(section==='admin-bot-health'){
+  note(M('botHealthNote'));const row=normalizeBotHealth(rendered).items[0],actions=botHealthActions(row);
+  if(!actions.length){view.notify(M('botHealthUnavailable'));return;}
+  const action=field('action','select',{required:true},actions.map(a=>[a,M(a)]));
+  const confirm=field('confirm','checkbox',{required:true});
+  const label=confirm.parentElement.children[0];const toggle=()=>{confirm.checked=false;label.textContent=M(action.value==='suspend'?'suspendConfirm':'verifyConfirm');};
+  action.addEventListener('change',toggle);toggle();
+ }
+ if(section==='draft-generation'){
+  note(M('generationNote'));const enabled=rendered.enabled===true;
+  let channels=[];if(enabled){view.notify(M('request'));try{channels=normalizePayload(await api(PATH+'channels')).items.filter(r=>r.verified===true&&validChannelId(r.id));}catch{}if(!view.dialog.open||session!==identity)return;view.notify('');}
+  const action=field('generationAction','select',{required:true},[['lookup',M('lookupGeneration')],...(enabled&&channels.length?[['create',M('createGeneration')]]:[])]);
+  const requestId=field('requestId','text',{required:true,maxLength:128,dir:'ltr',spellcheck:false});
+  const channel=field('channelId','select',{required:true},[['',M('select')],...channels.map(r=>[r.id,(r.title??r.id)+' · '+r.id])]);
+  const confirm=field('generationConfirm','checkbox',{required:true});
+  const output=el('div','review-preview');output.setAttribute('aria-live','polite');view.form.insertBefore(output,view.response);
+  let generation=0,controller=null,pendingId=null;
+  const toggle=(clear=true)=>{const creating=action.value==='create';for(const f of [channel,confirm]){f.disabled=!creating;f.parentElement.hidden=!creating;}requestId.disabled=creating;requestId.parentElement.hidden=creating;confirm.checked=false;view.save.disabled=false;if(clear)output.replaceChildren();};
+  function showResult(data){output.replaceChildren();if(!data.items.length){output.append(el('p','',M('generationNotFound')));return;}for(const row of data.items){const block=el('div','sample-entry');for(const k of ['requestId','state','postId','code','duplicate'])if(row[k]!=null)block.append(el('strong','',M(k)),el('p','sample-text',toCell(row[k])));if(row.postId){const go=el('button','secondary compact',label(getView(identity.user.role,'drafts')));go.type='button';go.addEventListener('click',()=>{view.dialog.close();select('drafts',true);});block.append(go);}output.append(block);}}
+  action.addEventListener('change',()=>{generation++;controller?.abort();toggle();});toggle();
+  view.dialog.addEventListener('close',()=>{generation++;controller?.abort();output.replaceChildren();},{once:true});
+  view.form.addEventListener('submit',async e=>{
+   e.preventDefault();if(!view.dialog.open||session!==identity||view.save.disabled)return;
+   const lookup=action.value!=='create';let id;
+   if(lookup){id=requestId.value.trim();if(!requestUuid(id)){view.notify(M('invalid'),true);return;}}
+   else{if(!enabled||!channels.some(r=>r.id===channel.value)||!confirm.checked||pendingId){view.notify(M('invalid'),true);return;}try{id=globalThis.crypto.randomUUID();}catch{view.notify(M('unknownFailure'),true);return;}pendingId=id;}
+   const rev=++generation;controller?.abort();controller=new AbortController();view.setBusy(true);action.disabled=true;channel.disabled=true;confirm.disabled=true;requestId.disabled=true;view.notify(M('saving'));output.replaceChildren();
+   try{const data=lookup?await fetchGenerationStatus(id,identity,globalThis.fetch,controller.signal):await generateDraft({channelId:channel.value,requestId:id},identity,enabled);if(rev!==generation||!view.dialog.open||session!==identity)return;showResult(data);view.notify(lookup?'':M('generationRequested'));}
+   catch(err){if(rev===generation&&view.dialog.open&&session===identity)view.notify(err.status===403?T('forbidden'):err.status===409?M('generationDisabled'):M('generationUnknown'),true);}
+   finally{if(view.dialog.open&&session===identity){view.setBusy(false);action.disabled=false;if(!lookup){action.value='lookup';toggle(false);requestId.value=id;output.append(el('p','',M('requestId')+': '+id));}else toggle(false);}}
+  });return;
+ }
+ if(section==='profile-samples'){
+  note(M('sampleNote'));const channels=profileChoices(rendered);if(!channels.length){view.notify(M('profileMissing'));return;}
+  const channel=field('sampleChannel','select',{required:true},[['',M('select')],...channels.map(r=>[r.channelId,(r.title??r.channelId)+' · '+r.channelId])]);
+  const list=el('div','review-preview');list.setAttribute('aria-live','polite');view.form.insertBefore(list,view.response);
+  const action=field('sampleAction','select',{required:true},[['add',M('addSample')],['revoke',M('revokeSample')]]);
+  const txt=field('sampleText','textarea',{required:true,maxLength:4000,rows:6});
+  const rights=field('rights','select',{required:true},sampleRights.map(r=>[r,M(r)]));
+  const evidence=field('sampleEvidence','text',{required:true,maxLength:800});
+  const attribution=field('sampleAttribution','text',{maxLength:400});
+  const expires=field('sampleExpires','datetime-local',{required:true});
+  const consent=field('sampleConfirm','checkbox',{required:true});
+  const choice=field('sampleChoice','select',{required:true},[['',M('select')]]);
+  const revoke=field('sampleRevokeConfirm','checkbox',{required:true});
+  const addFields=[txt,rights,evidence,attribution,expires,consent],revokeFields=[choice,revoke];
+  let generation=0,controller=null,loaded=false;
+  const toggle=()=>{const removing=action.value==='revoke';for(const f of addFields){f.disabled=removing||!loaded;f.parentElement.hidden=removing;}for(const f of revokeFields){f.disabled=!removing||!loaded;f.parentElement.hidden=!removing;}action.disabled=!loaded;validForm=loaded&&(!removing||sampleRows.length>0&&sampleRows.some(r=>r.id===choice.value));view.save.disabled=!validForm;};
+  const reset=()=>{txt.value='';evidence.value='';attribution.value='';expires.value='';consent.checked=false;revoke.checked=false;};
+  const get=async()=>{
+   const revision=++generation;controller?.abort();controller=new AbortController();loaded=false;sampleRows=[];sampleChannel=null;reset();toggle();list.replaceChildren();if(!channels.some(r=>r.channelId===channel.value)){list.textContent=M('sampleChannels');return;}
+   const selected=channel.value;list.textContent=T('loading');view.notify('');
+   try{
+    const rows=await fetchProfileSamples(selected,identity,globalThis.fetch,controller.signal);
+    if(revision!==generation||!view.dialog.open||session!==identity||channel.value!==selected)return;
+    sampleRows=rows;sampleChannel=selected;loaded=true;list.replaceChildren();list.append(el('strong','',M('sampleLoaded')+' · '+rows.length));
+    if(!rows.length)list.append(el('p','',M('sampleEmpty')));
+    for(const row of rows){const block=el('div','sample-entry');block.append(el('span','eyebrow',M(row.rights)+' · '+row.expiresAt.slice(0,10)),el('p','sample-text',row.text));if(row.attribution)block.append(el('small','',row.attribution));list.append(block);}
+    choice.replaceChildren();const blank=el('option','',M('select'));blank.value='';choice.append(blank);for(const row of rows){const o=el('option','',row.text.slice(0,64)+' · '+row.id);o.value=row.id;choice.append(o);}choice.value='';toggle();
+   }catch(err){if(revision===generation&&view.dialog.open&&session===identity){list.textContent=M('sampleUnavailable');view.notify(err.status===403?T('forbidden'):M('sampleUnavailable'),true);}}
+  };
+  action.addEventListener('change',()=>{reset();toggle();});choice.addEventListener('change',()=>{revoke.checked=false;toggle();});channel.addEventListener('change',get);
+  view.dialog.addEventListener('close',()=>{generation++;controller?.abort();reset();sampleRows=[];sampleChannel=null;list.replaceChildren();},{once:true});toggle();
+ }
  if(section==='profiles'){
   note(M('profileNote'));profileRows=profileChoices(rendered);
   if(!profileRows.length){view.notify(M('profileMissing'));return;}
@@ -506,7 +677,31 @@ async function openMutation(){
  if(section==='admin-bot'){
   note(M('botNote'));field('token','password',{required:true,maxLength:116,autocomplete:'off',spellcheck:false,autocapitalize:'off',dir:'ltr'});note(M('botNotice'));
  }
- if(section==='support')field('subject','text',{required:true,maxLength:500});
+ if(['support','admin-support'].includes(section)){
+  const admin=section==='admin-support';
+  note(M('supportNote'));supportRows=normalizeSupport(rendered,admin).items;
+  const action=field('supportAction','select',{required:true},[...(!admin?[['create',M('createTicket')]]:[]),['view',M('viewTicket')]]);
+  const subject=field('subject','text',{required:true,maxLength:320});
+  const ticket=field('ticketChoice','select',{required:true},[['',M('select')],...supportRows.map((r,i)=>[String(i),(r.subject??r.id)+' · '+(admin?r.tenant_id+' · ':'')+r.id])]);
+  const thread=el('div','review-preview support-thread');thread.setAttribute('aria-live','polite');view.form.insertBefore(thread,view.response);
+  const message=field('ticketMessage','textarea',{required:true,maxLength:4000,rows:6});
+  const close=admin?field('closeTicket','checkbox'):null;
+  let generation=0,controller=null,loaded=false;
+  const toggle=()=>{const creating=!admin&&action.value==='create',canReply=!creating&&loaded&&supportTicket&&supportTicket.state!=='closed'&&supportTicket.closed_at===null&&supportTicket.state==='open';subject.disabled=!creating;subject.parentElement.hidden=!creating;ticket.disabled=creating;ticket.parentElement.hidden=creating;thread.hidden=creating;message.disabled=!creating&&!canReply;message.parentElement.hidden=!creating&&!canReply;if(close){close.disabled=!canReply;close.parentElement.hidden=!canReply;}validForm=creating||!!canReply;view.save.disabled=!validForm;};
+  const get=async()=>{
+   const request=++generation;controller?.abort();controller=new AbortController();loaded=false;supportTicket=null;message.value='';if(close)close.checked=false;thread.replaceChildren();toggle();
+   const selected=ticket.value===''?null:supportRows[Number(ticket.value)];if(!selected||action.value==='create')return;
+   thread.textContent=T('loading');view.notify('');
+   try{const rows=await fetchSupportMessages(selected.id,identity,admin?selected.tenant_id:null,globalThis.fetch,controller.signal);if(request!==generation||!view.dialog.open||session!==identity)return;supportTicket=selected;loaded=true;thread.replaceChildren();thread.append(el('strong','',M('ticketThread')));if(!rows.length)thread.append(el('p','',M('ticketNoMessages')));for(const row of rows){const block=el('div','sample-entry');block.append(el('span','eyebrow',M(row.author_kind)+' · '+(row.created_at??'—')),el('p','sample-text',row.body));thread.append(block);}if(selected.state!=='open'||selected.closed_at!==null)thread.append(el('p','',selected.state==='closed'?M('ticketClosed'):M('ticketReadOnly')));toggle();}
+   catch(err){if(request===generation&&view.dialog.open&&session===identity){thread.textContent=err.status===403?T('forbidden'):T('network');view.notify(T('network'),true);}}
+  };
+  action.addEventListener('change',()=>{subject.value='';message.value='';ticket.value='';get();});ticket.addEventListener('change',get);
+  view.dialog.addEventListener('close',()=>{generation++;controller?.abort();thread.replaceChildren();message.value='';subject.value='';supportTicket=null;},{once:true});toggle();
+ }
+ if(section==='notifications'){
+  note(M('notificationNote'));const rows=normalizeNotifications(rendered).items.filter(r=>r.read_at===null);if(!rows.length){view.notify(M('notificationEmpty'));return;}
+  field('notificationId','select',{required:true},[['',M('select')],...rows.map(r=>[r.id,M(r.kind)+' · '+r.target_id])]);
+ }
  if(section==='settings')field('locale','select',{required:true,value:isValidLanguage(identity.user.locale)?identity.user.locale:lang},[['fa','فارسی'],['ckb','کوردی'],['en','English']]);
  let channel;
  if(section==='sources'){
@@ -554,10 +749,21 @@ async function openMutation(){
    choose();channel.addEventListener('change',choose);
   }
  }
- if(!['channels','admin-sources','sources','profiles'].includes(section))view.save.disabled=false;
+ if(!['channels','admin-sources','sources','profiles','profile-samples','support','admin-support'].includes(section))view.save.disabled=false;
  view.form.addEventListener('submit',async e=>{
   e.preventDefault();if(!validForm||view.save.disabled||session!==identity)return;
   let target=section,raw={};for(const [name,input] of Object.entries(values))if(!input.disabled)raw[name]=input.type==='checkbox'?input.checked:input.type==='number'?input.valueAsNumber:input.value;
+  if(section==='admin-bot-health'&&!botHealthActions(normalizeBotHealth(rendered).items[0]).includes(raw.action)){view.notify(M('invalid'),true);return;}
+  if(section==='notifications'&&!normalizeNotifications(rendered).items.some(r=>r.id===raw.notificationId&&r.read_at===null)){view.notify(M('invalid'),true);return;}
+  if(['support','admin-support'].includes(section)){
+   if(section==='support'&&raw.supportAction==='create')raw={subject:raw.subject,text:raw.ticketMessage};
+   else{const chosen=raw.ticketChoice===''?null:supportRows[Number(raw.ticketChoice)];if(!chosen||chosen!==supportTicket){view.notify(M('invalid'),true);return;}if(section==='admin-support')raw={action:'reply',tenantId:chosen.tenant_id,ticketId:chosen.id,text:raw.ticketMessage,close:raw.closeTicket===true};else{target='support-reply';raw={ticketId:chosen.id,text:raw.ticketMessage};}}
+  }
+  if(section==='profile-samples'){
+   if(!sampleChannel||raw.sampleChannel!==sampleChannel){view.notify(M('invalid'),true);return;}
+   if(raw.sampleAction==='revoke'){if(!raw.sampleRevokeConfirm||!sampleRows.some(r=>r.id===raw.sampleChoice)){view.notify(M('invalid'),true);return;}target='profile-sample-revoke';raw={channelId:sampleChannel,sampleId:raw.sampleChoice};}
+   else{try{raw={channelId:sampleChannel,text:raw.sampleText,consent:raw.sampleConfirm===true,rights:raw.rights,evidence:raw.sampleEvidence,expiresAt:localIso(raw.sampleExpires),...(raw.sampleAttribution?.trim()?{attribution:raw.sampleAttribution}:{})};}catch{view.notify(M('invalid'),true);return;}}
+  }
   if(section==='profiles'){
    const r=raw.profileChoice===''?null:profileRows[Number(raw.profileChoice)],splitLines=v=>String(v??'').split(/[\n,،]+/u).map(x=>x.trim()).filter(Boolean);
    if(!r){view.notify(M('invalid'),true);return;}
@@ -625,7 +831,7 @@ async function openMutation(){
    else if(err.status===409){view.notify(M(section==='profiles'?'profileNoChange':'conflict'),true);}
    else view.notify(M('unknownFailure'),true);
   }finally{if(section==='admin-bot')raw.token='';if(section==='admin-provider-credential'&&Object.hasOwn(raw,'secret'))raw.secret='';view.setBusy(false);view.save.disabled=!allowRetry;}
-  if(confirmed){view.dialog.close();$('mutation-result').textContent=M(target==='admin-provider-credential'?'credentialSaved':target==='admin-promotions'?'promotionSaved':target==='profiles'?'profileSaved':target==='source-consent'?'consentSaved':target==='source-revoke'?'revokeSaved':target==='admin-providers'?'modelSaved':section==='admin-bot'?'botSaved':section==='admin-plans'?'planSaved':section==='admin-prompts'?'promptSaved':section==='admin-sources'?'sourceSaved':section==='schedule'?'queueSaved':'success');if(section==='settings'){identity.user.locale=raw.locale;lang=raw.locale;storeSetting('lang',lang);applyPreferences();buildNav();setText('heading',label(current));setText('path',T(current.group));}await loadView();}
+  if(confirmed){view.dialog.close();$('mutation-result').textContent=M(target==='admin-bot-health'?'botHealthSaved':target==='support'?'ticketSaved':['support-reply','admin-support'].includes(target)?'ticketReplied':target==='notifications'?'notificationSaved':target==='profile-samples'?'sampleSaved':target==='profile-sample-revoke'?'sampleRevoked':target==='admin-provider-credential'?'credentialSaved':target==='admin-promotions'?'promotionSaved':target==='profiles'?'profileSaved':target==='source-consent'?'consentSaved':target==='source-revoke'?'revokeSaved':target==='admin-providers'?'modelSaved':section==='admin-bot'?'botSaved':section==='admin-plans'?'planSaved':section==='admin-prompts'?'promptSaved':section==='admin-sources'?'sourceSaved':section==='schedule'?'queueSaved':'success');if(section==='settings'){identity.user.locale=raw.locale;lang=raw.locale;storeSetting('lang',lang);applyPreferences();buildNav();setText('heading',label(current));setText('path',T(current.group));}await loadView();}
  });
 }
 
@@ -654,7 +860,7 @@ const label=v=>v.labels[localeIndex[lang]];
 const $=id=>document.getElementById(id);
 function el(tag,cls,value) {const node=document.createElement(tag);if(cls)node.className=cls;if(value!==undefined)node.textContent=value;return node;}
 function setText(id,value){$(id).textContent=value;}
-function titleForColumn(v){return v.label??(Object.hasOwn(uxCopy[lang],v.key)?uxCopy[lang][v.key]:v.key.replace(/_/g,' '));}
+function titleForColumn(v){return v.label??readinessCopy[lang][v.key]??supportCopy[lang][v.key]??(Object.hasOwn(uxCopy[lang],v.key)?uxCopy[lang][v.key]:v.key.replace(/_/g,' '));}
 export function preferenceKey(key){return key==='theme'?'sendpostTheme':key==='lang'?'sendpost_lang':null;}
 function storeSetting(key,value){try{const name=preferenceKey(key);if(name)localStorage.setItem(name,value);}catch{}}
 function readSetting(key){try{const name=preferenceKey(key);return name?localStorage.getItem(name):null;}catch{return null;}}
@@ -705,7 +911,7 @@ const lineIcons={
 };
 function lineGraphic(key,cls='nav-icon'){const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class',cls);svg.setAttribute('aria-hidden','true');path.setAttribute('d',lineIcons[key]??lineIcons.grid);svg.append(path);return svg;}
 function navGraphic(view){
- const id=view.id.replace(/^admin-/,''),key=({dashboard:'grid',channels:'channel',subscription:'card',usage:'chart',schedule:'calendar',drafts:'text',posts:'text',sources:'link',ai:'brain',profiles:'sliders',analytics:'chart',payments:'card',wallet:'card',support:'support',settings:'sliders',users:'users',plans:'card',financial:'card',providers:'brain',prompts:'text',queues:'history',system:'database',bot:'channel',audit:'history'})[id]??'grid';
+ const id=view.id.replace(/^admin-/,''),key=({dashboard:'grid',channels:'channel',subscription:'card',usage:'chart',schedule:'calendar',drafts:'text',posts:'text',sources:'link',ai:'brain',profiles:'sliders','profile-samples':'text','draft-generation':'brain','bot-health':'channel',analytics:'chart',payments:'card',wallet:'card',support:'support',notifications:'history',settings:'sliders',users:'users',plans:'card',financial:'card',providers:'brain',prompts:'text',queues:'history',system:'database',bot:'channel',audit:'history'})[id]??'grid';
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','nav-icon');svg.setAttribute('aria-hidden','true');path.setAttribute('d',lineIcons[key]);svg.append(path);return svg;
 }
 function setDrawer(open,trigger=null){$('shell').classList.toggle('drawer',open);$('menu').setAttribute('aria-expanded',String(open));$('mobile-more').setAttribute('aria-expanded',String(open));if(open){lastDrawerTrigger=trigger??$('menu');$('nav').querySelector?.('button')?.focus?.();}else if(trigger==='restore'){lastDrawerTrigger?.focus?.();lastDrawerTrigger=null;}}
@@ -740,7 +946,9 @@ function renderTable(data){
  for(const r of pageRows){const row=el('tr');for(const c of data.columns){const td=el('td'),value=displayCell(r[c.key],c.key);if(statusKeys.includes(c.key)&&r[c.key]!==null&&r[c.key]!==undefined){const chip=el('span','record-status',value);chip.dataset.value=String(r[c.key]).toLowerCase();td.append(chip);}else if(value.length>94){const details=el('details','cell-details'),summary=el('summary','',value.slice(0,91)+'…'),full=el('pre','cell-full',value);summary.setAttribute('aria-label',O('details'));details.append(summary,full);td.append(details);}else td.textContent=value;row.append(td);}tbody.append(row);}table.append(tbody);viewport.append(table);card.append(viewport);
  if(pages>1){const footer=el('div','table-pagination'),count=el('span','',O('showing')+' '+numberText(first+1)+'–'+numberText(Math.min(rows.length,first+pageSize))+' '+O('of')+' '+numberText(rows.length)),buttons=el('div','page-buttons'),prev=el('button','secondary compact',O('previous')),next=el('button','secondary compact',O('next'));prev.type='button';next.type='button';prev.disabled=tablePage===0;next.disabled=tablePage>=pages-1;prev.addEventListener('click',()=>{tablePage--;renderData(data);});next.addEventListener('click',()=>{tablePage++;renderData(data);});buttons.append(prev,next);footer.append(count,buttons);card.append(footer);}return card;
 }
-function renderData(data){$('panel').replaceChildren();$('panel').setAttribute('aria-busy','false');rendered=data;updateActionButton();const dashboard=current?.id==='dashboard'||current?.id==='admin-dashboard';if(dashboard){$('panel').append(renderOverview(data));if(data.columns.length||data.items.length)$('panel').append(renderTable(data));$('panel').append(renderShortcuts());return;}if(!data.metrics.length&&!data.items.length&&!data.columns.length){showState('empty',T('empty'),T('emptyDetail'));return;}if(data.metrics.length)$('panel').append(renderMetrics(data.metrics));if(data.columns.length||data.items.length)$('panel').append(renderTable(data));}
+function renderData(data){$('panel').replaceChildren();$('panel').setAttribute('aria-busy','false');rendered=data;updateActionButton();const dashboard=current?.id==='dashboard'||current?.id==='admin-dashboard';if(dashboard){$('panel').append(renderOverview(data));if(data.columns.length||data.items.length)$('panel').append(renderTable(data));$('panel').append(renderShortcuts());return;}if(current?.id==='draft-generation')$('panel').append(el('p','form-note',M(data.enabled===true?'generationEnabled':'generationDisabled')));
+ if(current?.id==='profile-samples'){$('panel').append(el('p','form-note',M('sampleChannels')));}
+ if(!data.metrics.length&&!data.items.length&&!data.columns.length){showState('empty',T('empty'),T('emptyDetail'));return;}if(data.metrics.length)$('panel').append(renderMetrics(data.metrics));if(data.columns.length||data.items.length)$('panel').append(renderTable(data));}
 async function loadView(){
  if(!current)return;
  const generation=++requestCounter;loadController?.abort();loadController=new AbortController();rendered=null;
@@ -748,7 +956,7 @@ async function loadView(){
  try{
   const payload=await api(current.endpoint,{signal:loadController.signal});
   if(generation!==requestCounter)return;
-  lastLoadedAt=new Date();renderData(current.id==='admin-bot'?normalizeBotPayload(payload):current.id==='admin-provider-credential'?normalizeCredentialPayload(payload):current.id==='admin-promotions'?normalizePromotionPayload(payload):current.id==='profiles'?profilePayloadForTable(payload):normalizePayload(payload));$('search').disabled=!rendered?.columns.length;
+  lastLoadedAt=new Date();renderData(current.id==='admin-bot'?normalizeBotPayload(payload):current.id==='admin-provider-credential'?normalizeCredentialPayload(payload):current.id==='admin-promotions'?normalizePromotionPayload(payload):current.id==='admin-bot-health'?normalizeBotHealth(payload):current.id==='draft-generation'?normalizeDraftGeneration(payload):['support','admin-support'].includes(current.id)?normalizeSupport(payload,current.id==='admin-support'):current.id==='notifications'?normalizeNotifications(payload):['profiles','profile-samples'].includes(current.id)?profilePayloadForTable(payload):normalizePayload(payload));$('search').disabled=!rendered?.columns.length;
  }catch(e){
   if(generation!==requestCounter||e.name==='AbortError')return;
   if(e.status===401){setUnauthorized();return;}

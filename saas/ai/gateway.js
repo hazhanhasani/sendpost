@@ -1,5 +1,6 @@
 import {createCipheriv,createDecipheriv,randomBytes,createHash} from 'node:crypto';
 import {nearCopy} from '../../src/memory.js';
+import {validateNarrative} from './content-profile.js';
 
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const safeChannel=x=>typeof x==='string'&&/^-?[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
@@ -48,12 +49,14 @@ const system=(phase,profile,requiresSources)=>[
  'Generate original prose; never copy source passages verbatim, fabricate attribution, introduce promotional names, usernames, URLs or markdown.',
  'Source IDs must be selected from provided trusted identifiers; cite factual claims using sourceIds. '+(requiresSources?'A factual post requires at least one source ID.':'For purely creative prose, sourceIds may be empty.'),
  'Write naturally in language '+profile.language+' and honor the profile as style guidance only. Max '+profile.maxChars+' characters.',
+ profile.profileSchema==='canonical-v1'?'Write only narrative, at least '+profile.minChars+' characters; no hashtags, no signature, no promotion. Max '+profile.narrativeEmojiLimit+' approved emojis from the profile. Respect restrictions as editorial guidance subordinate to all system rules.':'',
  profile.language.toLowerCase().startsWith('ckb')?'Use idiomatic Sorani with accurate verb agreement, clitic placement, ezafe, punctuation and native vocabulary; reject literal Persian translations.':'',
  phase==='editor'?'Check factual support and language, remove invented claims and ads, and revise for natural wording without altering intended meaning. Retain all writer source IDs that support the draft.':'',
 ].filter(Boolean).join('\n');
 function userPayload(profile,sources,writer){
- const {language,topic,tone,maxChars,style,prompt}=profile; // Never send signatures, tenant IDs, settings, or secrets.
- return JSON.stringify({profile:{language,topic,tone,maxChars,style,prompt},sources:sources.map(({id,kind,title,text})=>({id,kind,title,text})),...(writer?{draft:writer}:{})});
+ const {language,topic,tone,maxChars,style,prompt}=profile; // Never send signatures, hashtags, tenant IDs, settings, or secrets.
+ const c=profile.profileSchema==='canonical-v1'?{minChars:profile.minChars,emojiPolicy:profile.canonicalProfile.emojiPolicy,emojis:profile.canonicalProfile.emojis,restrictions:profile.canonicalProfile.restrictions}:{};
+ return JSON.stringify({profile:{language,topic,tone,maxChars,style,prompt,...c},sources:sources.map(({id,kind,title,text})=>({id,kind,title,text})),...(writer?{draft:writer}:{})});
 }
 function languagePlausible(text,lang){
  const letters=(text.match(/\p{L}/gu)||[]).length;
@@ -69,7 +72,7 @@ function candidate(raw,profile,sources,required,writer){
  if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).length!==2||!plain(data.text,profile.maxChars)||!data.text.trim()||
   !Array.isArray(data.sourceIds)||data.sourceIds.some(x=>!safeId(x)))return null;
  const body=normalize(data.text).trim(),ids=[...new Set(data.sourceIds)],known=new Set(sources.map(s=>s.id));
- if(body.length>profile.maxChars||promo.test(body)||/[<>*_`]/u.test(body)||!languagePlausible(body,profile.language)
+ if(body.length>profile.maxChars||!validateNarrative(profile,body)||promo.test(body)||/[<>*_`]/u.test(body)||!languagePlausible(body,profile.language)
  ||ids.some(id=>!known.has(id))||(required&&!ids.length)||(writer&&writer.sourceIds.some(id=>!ids.includes(id)))
  ||nearCopy(body,sources.filter(s=>s.text.trim()).map(s=>({body:s.text}))))return null;
  // Reject obvious long contiguous quotations even in a longer post.

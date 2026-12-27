@@ -33,3 +33,13 @@ test('source references containing credential material are rejected before stora
  assert.throws(()=>validateAction('sources',{channelId:'-100123',kind:'rss',uri,permission:'pending'}));
  assert.throws(()=>validateAction('sources',{channelId:'-100123',kind:'telegram',uri:'https://t.me/+PrivateInvite',permission:'pending'}));
 });
+test('support actions bind verified session scope and reject unknown fields',async()=>{
+ const {createCustomerActions}=await import('../core/customer-actions.js');
+ const u={tenantId:'tenant-safe',id:'1234'};
+ const svc={open:async x=>{assert.deepEqual(x,{tenantId:'tenant-safe',actorId:'1234',subject:'Help',text:'Question'});return {ok:true,ticketId:'t1'}},reply:async x=>{assert.equal(x.tenantId,u.tenantId);return {ok:true}},acknowledge:async x=>{assert.equal(x.actorId,u.id);return {ok:true}}};
+ const action=createCustomerActions(null,null,null,null,svc);
+ assert.equal((await action(u,'support',{subject:'Help',text:'Question'})).ticketId,'t1');
+ await assert.rejects(action(u,'support',{subject:'Help',text:'Question',tenantId:'evil'}));
+ assert.equal((await action(u,'support-reply',{ticketId:'t1',text:'Reply'})).ok,true);
+ assert.equal((await action(u,'notification-read',{notificationId:'n1'})).ok,true);
+});

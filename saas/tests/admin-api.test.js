@@ -36,3 +36,9 @@ test('privileged commercial credential and promotion routes reject fabricated pr
  assert.equal((await api({principal:fake,section:'provider-credential',method:'GET'})).status,403);
  assert.equal((await api({principal:fake,section:'promotions',method:'GET'})).status,403);
 });
+test('lifecycle and support admin routes fail closed for fabricated principals',async()=>{
+ const api=createAdminApi({}, {}, null,null,null,null,null,{status:async()=>{throw Error('must not call')}},{adminTickets:async()=>{throw Error('must not call')}});
+ const fake={role:'super_admin',id:'fake'};
+ assert.equal((await api({principal:fake,section:'bot-health',method:'GET'})).status,403);
+ assert.equal((await api({principal:fake,section:'support',method:'POST',body:{action:'messages',tenantId:'t',ticketId:'a'}})).status,403);
+});

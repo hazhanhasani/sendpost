@@ -49,3 +49,10 @@ Owner-only secure independent Telegram bot credential registration validates get
 - Finance-controlled staging promotion/coupon/referral rules preserve immutable terms and audit; quote/reservation/settlement gates remain false. Actual discounted checkout, wallet, payout and provider billing remain unavailable.
 - Source links with credentials, private Telegram invite URLs and invalid network hosts are rejected before storage; onboarding references remain pending and require independent consent/review.
 - Disposable CI lab exercises synthetic load, role/RLS isolation, restart and encrypted backup/restore without touching live services. Public intake, actual AI inference, payment and customer publication remain disabled.
+
+## Alpha.8 — customer lifecycle and workflow controls (staging)
+- Customer style samples are scoped to a verified channel; explicit rights consent, expiry and revoke controls. No sample bodies supplied to an external model.
+- Tenant support inbox has customer/admin message threads, atomic closure, role recheck, bounded text and in-app notification/read state. No external notification dispatch.
+- Discounted Stars checkout domain now atomically binds an immutable quote to an order, checks eligibility, validates checkout, settles verified receipts idempotently and reconciles refunds. Both billing and discounted-order flags remain false; no actual invoice, payment or refund is sent.
+- Independent customer bot readiness is observational-only from fixed getMe/getWebhookInfo endpoints after owner confirmation and dedicated webhook-secret validation. Existing environment-token ingress is hard-disabled. No setWebhook, real Telegram admission or BotFather activity. Suspension is sticky.
+- Tenant-fair commercial draft subsystem enforces canonical content profile settings, commercial credential reservation, plan budgets, current sources and independent review. Customer prepare is disabled, status is scoped, worker runs conservative stale reconciliation only. No live inference/transport or publication. Process flags remain false.

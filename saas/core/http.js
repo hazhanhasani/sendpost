@@ -18,7 +18,7 @@ const sectionQueries={
  profiles:['SELECT id,title,profile FROM saas_channels WHERE tenant_id=$1 LIMIT 100',['id','title','profile']]
 };
 const files={'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,profileService}){
+export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,profileService,supportService,draftSubsystem}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -67,6 +67,9 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
     if(method==='POST'&&path==='/subscription/api/auth/logout'){await adminAuth.logout(at);return send(res,200,{ok:true},{'Set-Cookie':'__Host-sp_admin=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0'})}
     if(!path.startsWith('/subscription/api/admin/')||!adminApi)return send(res,403,{error:'permission_denied'});
     if(!['GET','POST'].includes(method))return send(res,405,{error:'method_not_allowed'});
+    if(method==='POST'&&path==='/subscription/api/admin/bot-health'){
+     const k='saas:bot-health:'+principal.id;const n=await redis.incr(k);if(n===1)await redis.expire(k,60);if(n>3)return send(res,429,{error:'rate_limit'});
+    }
     const result=await adminApi({principal,section:path.slice('/subscription/api/admin/'.length),method,body:method==='POST'?await body(req):undefined});
     return send(res,result.status,result.body)
    }
@@ -75,13 +78,26 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
    // Admin requires separate enrolled MFA; Telegram login alone is not sufficient.
    if(path.startsWith('/subscription/api/admin/')||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'privileged_mfa_required'});
    const key='saas:api:'+u.id;const count=await redis.incr(key);if(count===1)await redis.expire(key,60);if(count>120)return send(res,429,{error:'rate_limit'});
-   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(!customerActions||!['settings','support','drafts','channels','sources','schedule','source-consent','source-revoke','profiles','profile-samples','profile-sample-revoke'].includes(section))return send(res,501,{error:'operation_not_enabled'});const r=await customerActions(u,section,await body(req));return send(res,r.ok?200:409,r)}
+   if(method==='POST'){requireCsrf(session.csrf,req.headers['x-csrf-token']);if(path==='/subscription/api/auth/logout')return send(res,200,{ok:true},{'Set-Cookie':'sp_session=; Path=/subscription/; Secure; HttpOnly; SameSite=Lax; Max-Age=0'});const section=path.slice('/subscription/api/'.length);if(section==='draft-generate'){if(!draftSubsystem)return send(res,503,{error:'ai_disabled'});const r=await draftSubsystem.customer.prepare(u,await body(req));return send(res,r.ok?200:409,r)}if(!customerActions||!['settings','support','drafts','channels','sources','schedule','source-consent','source-revoke','profiles','profile-samples','profile-sample-revoke','support-reply','notification-read'].includes(section))return send(res,501,{error:'operation_not_enabled'});const r=await customerActions(u,section,await body(req));return send(res,r.ok?200:409,r)}
    if(method!=='GET')return send(res,405,{error:'method_not_allowed'});
    if(path==='/subscription/api/session')return send(res,200,{user:{displayName:u.displayName,role:u.role,locale:u.locale},tenant:{name:u.tenantName},csrfToken:session.csrf});
    const section=path.slice('/subscription/api/'.length);
    if(section==='dashboard'){
     const [channels,posts]=await Promise.all([store.listChannels(u.id),store.tenantQuery(u.tenantId,"SELECT count(*)::int AS count FROM saas_posts WHERE tenant_id=$1 AND state='sent'",[u.tenantId])]);
     return send(res,200,{metrics:[{key:'channels',value:channels.length},{key:'published',value:posts.rows[0].count}],channels,entitlement:billing?await billing.entitlement(u.tenantId):null})
+   }
+   if(section==='draft-generation'){
+    const requestId=url.searchParams.get('requestId');if(requestId===null)return send(res,200,{enabled:false,items:[],code:'ai_disabled'});
+    if(!draftSubsystem)return send(res,503,{error:'ai_disabled'});
+    const r=await draftSubsystem.customer.status(u,{requestId});return send(res,200,{enabled:false,...r});
+   }
+   if(['support','support-messages','notifications'].includes(section)){
+    if(!supportService)return send(res,503,{error:'support_unavailable'});
+    const scope={tenantId:u.tenantId,actorId:u.id};let r;
+    if(section==='support-messages'){const ticketId=url.searchParams.get('ticketId');if(typeof ticketId!=='string'||! /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(ticketId))return send(res,400,{error:'invalid_ticket'});r=await supportService.messages({...scope,ticketId})}
+    else r=await supportService[section==='support'?'tickets':'notifications'](scope);
+    const cols=section==='support'?['id','subject','state','created_at','updated_at','closed_at']:section==='notifications'?['id','kind','target_id','created_at','read_at']:['id','author_kind','body','created_at'];
+    return send(res,r.ok?200:403,{...r,columns:cols.map(key=>({key}))});
    }
    if(section==='profiles'){
     if(!profileService)return send(res,503,{error:'profile_unavailable'});

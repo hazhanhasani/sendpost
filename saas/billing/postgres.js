@@ -11,11 +11,22 @@ export function createBillingRepository(pool) {
       const tx={
         getPlan:id=>one(`SELECT p.id,p.active,v.id AS version_id,v.name,v.amount,v.currency,v.duration_days,v.limits
           FROM billing_plans p JOIN billing_plan_versions v ON v.id=p.current_version_id AND v.plan_id=p.id WHERE p.id=$1 AND p.active`,[id]),
-        insertOrder:o=>one(`INSERT INTO billing_orders(id,tenant_id,payer_id,plan_id,plan_version_id,name,limits,amount,currency,duration_days,state,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13) RETURNING *`,[o.id,o.tenant_id,o.payer_id,o.plan_id,o.plan_version_id,o.name,JSON.stringify(o.limits),o.amount,o.currency,o.duration_days,o.state,o.created_at,o.expires_at]),
+        insertOrder:o=>one(`INSERT INTO billing_orders(id,tenant_id,payer_id,plan_id,plan_version_id,name,limits,amount,currency,duration_days,state,created_at,expires_at,promo_quote_id) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,[o.id,o.tenant_id,o.payer_id,o.plan_id,o.plan_version_id,o.name,JSON.stringify(o.limits),o.amount,o.currency,o.duration_days,o.state,o.created_at,o.expires_at,o.promo_quote_id??null]),
+        findOrder:id=>one('SELECT id,tenant_id,payer_id FROM billing_orders WHERE id=$1',[id]),
         lockOrder:id=>one('SELECT * FROM billing_orders WHERE id=$1 FOR UPDATE',[id]),
-        claimCheckout:(id,checkout)=>one("UPDATE billing_orders SET state='checkout',checkout_id=$2 WHERE id=$1 AND state='pending' RETURNING *",[id,checkout]),
+        claimCheckout:(id,checkout,when)=>one("UPDATE billing_orders SET state='checkout',checkout_id=$2,checkout_at=$3 WHERE id=$1 AND state='pending' RETURNING *",[id,checkout,when]),
         getPayment:charge=>one('SELECT * FROM billing_payments WHERE charge_id=$1',[charge]),
         lockTenant:id=>one('SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[id]),
+        lockPayer:id=>one('SELECT id FROM saas_users WHERE id=$1 FOR UPDATE',[id]),
+        getMember:async(t,p)=>!!await one("SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id JOIN saas_tenants t ON t.id=m.tenant_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.role IN ('customer','channel_manager') AND NOT u.disabled AND NOT t.disabled FOR SHARE OF m",[t,p]),
+        lockQuote:id=>one('SELECT * FROM billing_promo_quotes WHERE id=$1 FOR UPDATE',[id]),
+        lockQuoteByOrder:id=>one('SELECT * FROM billing_promo_quotes WHERE order_id=$1 FOR UPDATE',[id]),
+        bindPromoQuote:(id,order,when)=>one("UPDATE billing_promo_quotes SET state='bound',order_id=$2,bound_at=$3 WHERE id=$1 AND state='reserved' RETURNING *",[id,order,when]),
+        settlePromoQuote:(id,charge,when)=>one("UPDATE billing_promo_quotes SET state='settled',charge_id=$2,settled_at=$3 WHERE id=$1 AND state='bound' RETURNING *",[id,charge,when]),
+        promoAudit:a=>q('INSERT INTO billing_promo_audit(promotion_id,quote_id,event,at,admin_id) VALUES($1,$2,$3,$4,$5)',[a.promotion_id,a.quote_id,a.event,a.at,a.admin_id]),
+        hasPaid:async(t,p)=>!!await one('SELECT 1 FROM billing_payments WHERE tenant_id=$1 OR payer_id=$2 LIMIT 1',[t,p]),
+        hasOtherCheckout:async(t,p,id)=>!!await one("SELECT 1 FROM billing_orders WHERE id<>$3 AND state='checkout' AND (tenant_id=$1 OR payer_id=$2) LIMIT 1",[t,p,id]),
+        hasFirstPurchaseCheckout:async(t,p,id)=>!!await one("SELECT 1 FROM billing_orders o JOIN billing_promo_quotes q ON q.id=o.promo_quote_id AND q.order_id=o.id WHERE o.id<>$3 AND o.state='checkout' AND q.first_purchase_only AND (o.tenant_id=$1 OR o.payer_id=$2) LIMIT 1",[t,p,id]),
         latestSubscription:id=>one('SELECT * FROM billing_subscriptions WHERE tenant_id=$1 AND revoked_at IS NULL ORDER BY ends_at DESC LIMIT 1',[id]),
         insertPayment:p=>one('INSERT INTO billing_payments(charge_id,order_id,tenant_id,payer_id,amount,currency,paid_at) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *',[p.charge_id,p.order_id,p.tenant_id,p.payer_id,p.amount,p.currency,p.paid_at]),
         insertSubscription:s=>one('INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8) RETURNING *',[s.id,s.order_id,s.tenant_id,s.plan_id,s.plan_version_id,JSON.stringify(s.limits),s.starts_at,s.ends_at]),
@@ -37,3 +48,4 @@ export function createBillingRepository(pool) {
     } catch (e) {try{await q('ROLLBACK');}catch{} throw e;} finally {db.release();}
   }};
 }
+

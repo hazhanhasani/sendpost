@@ -8,7 +8,13 @@ const clock=x=>{if(typeof x!=='string'||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x))i
 export function validateAction(section,b){
  if(!b||typeof b!=='object'||Array.isArray(b))invalid();
  if(section==='settings'){if(!['fa','ckb','en'].includes(b.locale))invalid();return {locale:b.locale}}
- if(section==='support')return {subject:str(b.subject,500)};
+ if(section==='support'||section==='support-reply'||section==='notification-read'){
+  const keys=section==='support'?['subject','text']:section==='support-reply'?['ticketId','text']:['notificationId'];
+  if(Object.keys(b).length!==keys.length||keys.some(k=>!Object.hasOwn(b,k)))invalid();
+  if(section==='support')return {subject:str(b.subject,160),text:str(b.text,2000)};
+  const id=str(b[section==='support-reply'?'ticketId':'notificationId'],128);if(!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id))invalid();
+  return section==='support-reply'?{ticketId:id,text:str(b.text,2000)}:{notificationId:id};
+ }
  if(section==='drafts')return {channelId:channel(b.channelId),body:str(b.body,4000)};
  if(section==='channels'){let zone=str(b.timezone,128);try{new Intl.DateTimeFormat('en',{timeZone:zone})}catch{invalid()};if(typeof b.paused!=='boolean'||!['draft','approval'].includes(b.publicationMode))invalid();return {channelId:channel(b.channelId),paused:b.paused,timezone:zone,quietStart:clock(b.quietStart),quietEnd:clock(b.quietEnd),publicationMode:b.publicationMode}}
  if(section==='schedule'){
@@ -45,9 +51,13 @@ export function validateAction(section,b){
  }
  invalid()
 }
-export function createCustomerActions(pool,queue,sourceService,profileService){
+export function createCustomerActions(pool,queue,sourceService,profileService,supportService){
  return async function(u,section,input){
   const b=validateAction(section,input),t=u.tenantId;
+  if(['support','support-reply','notification-read'].includes(section)){
+   if(!supportService)return {ok:false,code:'support_unavailable'};
+   try{return await supportService[section==='support'?'open':section==='support-reply'?'reply':'acknowledge']({...b,tenantId:t,actorId:u.id})}catch{return {ok:false,code:'support_operation_denied'}}
+  }
   if(['profiles','profile-samples','profile-sample-revoke'].includes(section)){
    if(!profileService)return {ok:false,code:'profile_unavailable'};
    try{
@@ -65,7 +75,6 @@ export function createCustomerActions(pool,queue,sourceService,profileService){
    const member=await c.query("SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.user_id=$2 AND NOT u.disabled AND m.role IN ('customer','channel_manager')",[t,u.id]);if(!member.rowCount)return {ok:false,code:'account_disabled'};
    let id=randomUUID(),r;
    if(section==='settings')r=await c.query('UPDATE saas_users SET locale=$1 WHERE id=$2 AND NOT disabled RETURNING id',[b.locale,u.id]);
-   if(section==='support')r=await c.query("INSERT INTO saas_support_tickets(tenant_id,id,subject) SELECT $1,$2,$3 WHERE (SELECT count(*) FROM saas_support_tickets WHERE tenant_id=$1 AND state='open')<10 RETURNING id",[t,id,b.subject]);
    if(section==='channels'){id=b.channelId;r=await c.query('UPDATE saas_channels SET paused=$3,time_zone=$4,quiet_start=$5,quiet_end=$6,publication_mode=$7 WHERE tenant_id=$1 AND id=$2 AND verified RETURNING id',[t,id,b.paused,b.timezone,b.quietStart,b.quietEnd,b.publicationMode])}
    if(section==='drafts'){const digest=createHash('sha256').update(b.body.normalize('NFKC').trim()).digest('hex');r=await c.query("INSERT INTO saas_posts(tenant_id,channel_id,id,body,fingerprint) SELECT $1,$2,$3,$4,$5 WHERE EXISTS(SELECT 1 FROM saas_channels WHERE tenant_id=$1 AND id=$2 AND verified) AND (SELECT count(*) FROM saas_posts WHERE tenant_id=$1 AND state='draft')<100 ON CONFLICT DO NOTHING RETURNING id",[t,b.channelId,id,b.body,digest])}
    if(section==='sources')r=await c.query("INSERT INTO saas_sources(tenant_id,channel_id,id,kind,uri,permission,enabled) SELECT $1,$2,$3,$4,$5,'pending',false WHERE EXISTS(SELECT 1 FROM saas_channels WHERE tenant_id=$1 AND id=$2 AND verified) AND (SELECT count(*) FROM saas_sources WHERE tenant_id=$1)<100 RETURNING id",[t,b.channelId,id,b.kind,b.uri]);
