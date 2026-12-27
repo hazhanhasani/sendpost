@@ -152,3 +152,17 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .monitor-progress::-webkit-progress-bar {background:var(--border,#e6e9f2);border-radius:.5rem}
 .monitor-progress::-webkit-progress-value {background:#6552df;border-radius:.5rem}
 .monitor-progress::-moz-progress-bar {background:#6552df;border-radius:.5rem}
+
+/* Staged setup readiness checklist uses the SendPost dashboard's existing theme. */
+.readiness-gates{margin-block:1.1rem}
+.readiness-gate{font-size:clamp(1rem,2.4vw,1.35rem);font-weight:750}
+.readiness-list{display:grid;gap:.65rem;margin-block:1.1rem}
+.readiness-check{display:grid;grid-template-columns:42px minmax(0,1fr) auto;align-items:center;gap:.85rem;padding:1rem;border:1px solid var(--border,#dfe3ef);border-radius:16px;background:var(--surface,#fff)}
+.readiness-symbol{width:42px;height:42px;display:grid;place-items:center;border-radius:12px;background:rgba(101,82,223,.12);color:#6552df}
+.readiness-symbol[data-state="ready"]{background:rgba(18,158,103,.12);color:#129e67}
+.readiness-symbol[data-state="blocked"]{background:rgba(211,77,85,.12);color:#d34d55}
+.readiness-check h3,.readiness-check p{margin:0;overflow-wrap:anywhere}
+.readiness-row-head{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;margin-block-end:.35rem}
+.readiness-check p{font-size:.875rem;line-height:1.7;color:var(--muted,#667085)}
+.readiness-content{min-width:0}
+@media(max-width:620px){.readiness-check{grid-template-columns:36px minmax(0,1fr)}.readiness-symbol{width:36px;height:36px}.readiness-check .secondary{grid-column:2;justify-self:start}}
