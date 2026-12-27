@@ -24,7 +24,7 @@ const sectionQueries={
  profiles:['SELECT id,title,profile FROM saas_channels WHERE tenant_id=$1 LIMIT 100',['id','title','profile']]
 };
 const files={'/subscription/setup/':['setup.html','text/html; charset=utf-8'],'/subscription/setup.js':['setup.js','text/javascript; charset=utf-8'],'/subscription/setup.css':['setup.css','text/css; charset=utf-8'],'/subscription/':['index.html','text/html; charset=utf-8'],'/subscription/index.html':['index.html','text/html; charset=utf-8'],'/subscription/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],'/subscription/app.js':['app.js','text/javascript; charset=utf-8'],'/subscription/style.css':['style.css','text/css; charset=utf-8'],'/subscription/styles.css':['styles.css','text/css; charset=utf-8']};
-export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge}){
+export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -39,7 +39,7 @@ export function createHandler({store,ready,redis,bot,sessionKey,botToken,webhook
    if(method==='POST'&&path==='/subscription/telegram'){
     if(!bot||!webhookSecret)return send(res,503,{error:'bot_disabled'});
     if(!equal(req.headers['x-telegram-bot-api-secret-token'],webhookSecret))return send(res,401,{error:'invalid_webhook'});
-    const update=await body(req);if(update?.message?.refunded_payment){if(!refundService)return send(res,503,{error:'refund_reconciliation_unavailable'});await refundService.confirmTelegramRefund({update,secret:req.headers['x-telegram-bot-api-secret-token']});return send(res,200,{ok:true})}await bot.handleUpdate(update);return send(res,200,{ok:true})
+    const update=await body(req),secret=req.headers['x-telegram-bot-api-secret-token'];if(update?.message?.refunded_payment){if(!receiptRecovery)return send(res,503,{error:'refund_reconciliation_unavailable'});const outcome=await receiptRecovery.acceptRefund({update,secret});if(!['applied','duplicate','review'].includes(outcome?.status))return send(res,503,{error:'refund_reconciliation_pending'});return send(res,200,{ok:true})}await bot.handleUpdate(update,{webhookSecret:secret});return send(res,200,{ok:true})
    }
    if(!path.startsWith('/subscription/api/'))return send(res,404,{error:'not_found'});
    if(method==='POST'&&(!origin||req.headers.origin!==origin))return send(res,403,{error:'invalid_origin'});
