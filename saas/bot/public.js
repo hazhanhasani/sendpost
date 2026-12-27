@@ -77,7 +77,7 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
     if(!['sendMessage','editMessageText'].includes(method)||String(body.chat_id)!==user||reply)retry();
     reply={method,body:{...body,link_preview_options:{is_disabled:true}}};return true;
    }};
-   const bot=createStagingBot({store,pool:scoped,repo,billing,telegram,miniApp:connection.origin+'/subscription/',
+   const bot=createStagingBot({store,pool:scoped,repo,billing,telegram,miniApp:connection.origin+'/subscription/miniapp/',
     profileService:createProfileService(createProfileRepository(scoped))});
    const result=await bot.handleUpdate(update,context);
    if(['conflict','render_error','busy'].includes(result.status))retry();

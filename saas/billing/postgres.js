@@ -38,7 +38,7 @@ export function createBillingRepository(pool) {
         insertPayment:p=>one('INSERT INTO billing_payments(charge_id,order_id,tenant_id,payer_id,amount,currency,paid_at) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *',[p.charge_id,p.order_id,p.tenant_id,p.payer_id,p.amount,p.currency,p.paid_at]),
         insertSubscription:s=>one('INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8) RETURNING *',[s.id,s.order_id,s.tenant_id,s.plan_id,s.plan_version_id,JSON.stringify(s.limits),s.starts_at,s.ends_at]),
         markPaid:id=>one("UPDATE billing_orders SET state='paid' WHERE id=$1 AND state='checkout' RETURNING *",[id]),
-        entitlement:(id,at)=>one('SELECT * FROM billing_subscriptions WHERE tenant_id=$1 AND starts_at<=$2 AND ends_at>$2 AND revoked_at IS NULL ORDER BY starts_at DESC LIMIT 1',[id,at]),
+        entitlement:(id,at)=>one("SELECT id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at,revoked_at,CASE WHEN order_id IS NULL THEN 'manual' ELSE 'paid' END AS source FROM billing_subscriptions WHERE tenant_id=$1 AND starts_at<=$2 AND ends_at>$2 AND revoked_at IS NULL ORDER BY starts_at DESC LIMIT 1",[id,at]),
         lockActiveOwner:id=>one("SELECT id FROM saas_admins WHERE id=$1::uuid AND active AND role='super_admin' FOR SHARE",[id]),
         // Admin-only operations; authorized admin/audited caller must invoke explicitly.
         publishPlanVersion:async ({planId,name,amount,durationDays,limits,active=false,actorId,starsEnabled=true,createOnly=false})=>{

@@ -36,3 +36,19 @@ test('BluePal routes are explicitly standalone web only, CSRF protected and owne
   assert.deepEqual(seen.slice(-2),[{kind:'admin',role:'super_admin',action:undefined},{kind:'admin',role:'super_admin',action:'set-price'}]);
  }finally{await new Promise(r=>server.close(r))}
 });
+test('unsigned provider webhook is a bounded hint and has no customer/admin session requirement',async()=>{
+ const seen=[];let calls=0;
+ const redis={eval:async()=>++calls};
+ const bluepalService={webhook:async payload=>{seen.push(payload.invoice_id);return payload.event==='payment.completed'?{received:true}:null}};
+ const server=createServer(createHandler({redis,bluepalService}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/subscription/bluepal/webhook';
+ const post=(body,query='')=>fetch(url+query,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+ try{
+  const result=await post({event:'payment.completed',invoice_id:22});assert.equal(result.status,200);assert.deepEqual(await result.json(),{received:true});
+  assert.equal((await post({event:'fake',invoice_id:22})).status,400);
+  assert.equal((await post({event:'payment.completed',invoice_id:22,payer_name:'a'.repeat(9000)})).status,400);
+  assert.equal((await post({event:'payment.completed',invoice_id:22},'?anything=1')).status,503);
+  calls=120;assert.equal((await post({event:'payment.completed',invoice_id:22})).status,429);
+  assert.deepEqual(seen,[22,22]);
+ }finally{await new Promise(r=>server.close(r))}
+});

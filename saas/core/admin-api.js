@@ -97,6 +97,12 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
    if(!subscriptionAdmin)return {status:503,body:{error:'subscription_admin_unavailable'}};
    try{
     if(method==='POST'){
+     if(section==='subscriptions'){
+      exactQuery(query,[]);
+      if(principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
+      if(!exact(body,['action','requestId','tenantId','customerId','planId','planVersionId','durationDays','reason','confirm'])||body.action!=='grant'||body.confirm!==true)return {status:400,body:{error:'invalid_manual_grant'}};
+      const {action,...input}=body;const r=await subscriptionAdmin.grantManual({principal,...input});return {status:200,body:{ok:true,...r}};
+     }
      if(section!=='subscription-proposals'||!body||typeof body!=='object'||Array.isArray(body))return {status:400,body:{error:'invalid_proposal'}};
      const {action,...input}=body;
      if(action==='review'){
@@ -108,12 +114,19 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
      const r=await subscriptionAdmin.createProposal({principal,...input});return {status:200,body:{ok:true,...r,executionEnabled:false}};
     }
     const route={
-     subscriptions:['listSubscriptions',['subscriptionId','tenantId','orderId','planId','planVersionId','name','durationDays','startsAt','endsAt','paidAmount','currency','paidAt','revokedAt','refundedAt','status']],
+     subscriptions:['listSubscriptions',['subscriptionId','tenantId','orderId','planId','planVersionId','name','durationDays','startsAt','endsAt','paidAmount','currency','paidAt','revokedAt','refundedAt','status','source','reason','customerId','grantedBy','grantedAt']],
      'plan-versions':['listPlanVersions',['versionId','planId','name','amount','currency','starsEnabled','durationDays','createdAt','active','current']],
      'subscription-proposals':['listProposals',['proposalId','requestId','tenantId','kind','targetSubscriptionId','reason','state','createdAt','reviewedAt','createdBy','reviewedBy','executionEnabled']]
     }[section];
     const items=await subscriptionAdmin[route[0]]({principal,limit:100});return {status:200,body:{items,columns:cols(route[1]),executionEnabled:false}};
-   }catch(e){const code=e?.code==='ACCESS_DENIED'?'permission_denied':'subscription_operation_denied';return {status:code==='permission_denied'?403:400,body:{error:code}}}
+   }catch(e){
+    if(method==='POST'&&section==='subscriptions'){
+     const code=e?.code;if(code==='ACCESS_DENIED')return {status:403,body:{error:'permission_denied'}};
+     if(['INVALID_ID','INVALID_VALUE','INVALID_MANUAL_GRANT','TENANT_NOT_FOUND','CUSTOMER_UNAVAILABLE','PLAN_UNAVAILABLE','INVALID_TERM','IDEMPOTENCY_CONFLICT'].includes(code))return {status:400,body:{error:'subscription_operation_denied'}};
+     return {status:503,body:{error:'subscription_admin_unavailable'}};
+    }
+    const code=e?.code==='ACCESS_DENIED'?'permission_denied':'subscription_operation_denied';return {status:code==='permission_denied'?403:400,body:{error:code}}
+   }
   }
   if(section==='bot-health'){
    if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
@@ -241,7 +254,7 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
     const r=(await store.query("SELECT COALESCE(sum(amount) FILTER(WHERE paid_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS today, COALESCE(sum(amount) FILTER(WHERE paid_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS month FROM billing_payments WHERE currency='XTR'")).rows[0];
     metrics.push({key:'revenue_today_xtr',value:r.today,label:'Non-refunded Stars receipts today (UTC)'},{key:'revenue_month_xtr',value:r.month,label:'Non-refunded Stars receipts this month (UTC)'});
     const toman=(await store.query("SELECT COALESCE(sum(amount/10) FILTER(WHERE paid_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS today, COALESCE(sum(amount/10) FILTER(WHERE paid_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND refunded_at IS NULL),0)::text AS month FROM billing_payments WHERE currency='IRR' AND amount%10=0")).rows[0];
-    metrics.push({key:'revenue_today_toman',value:toman.today},{key:'revenue_month_toman',value:toman.month});
+    metrics.push({key:'revenue_today_toman',value:toman.today,label:'Paid subscription base prices today (toman, UTC)'},{key:'revenue_month_toman',value:toman.month,label:'Paid subscription base prices this month (toman, UTC)'});
     // Internal global journal: aggregate only. No raw payer, charge, invoice or receipt identifiers.
     const receipt=(await store.query("SELECT count(*) FILTER(WHERE state='pending')::text AS pending,count(*) FILTER(WHERE state='processing')::text AS processing,count(*) FILTER(WHERE state='applied')::text AS applied,count(*) FILTER(WHERE state='review')::text AS review FROM billing_receipt_inbox")).rows[0];
     for(const state of ['pending','processing','applied','review'])metrics.push({key:'receipt_'+state,value:receipt[state]});
