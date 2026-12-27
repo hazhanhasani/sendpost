@@ -10,11 +10,11 @@ setAttribute(k,v){this.attributes[k]=String(v);if(k==='class')this.className=Str
 addEventListener(n,f){(this.handlers[n]??=[]).push(f);}async fire(n){for(const h of this.handlers[n]??[])await h({target:this,preventDefault(){}});}remove(){const p=this.parentElement;if(p)p.children=p.children.filter(n=>n!==this);this.parentElement=null;}showModal(){this.open=true;}close(){this.open=false;void this.fire('close');}querySelectorAll(selector){const tags=selector.toLowerCase().split(',');return walk(this).filter(n=>tags.includes(n.tagName.toLowerCase()));}}
 function walk(root){return root.children.flatMap(n=>[n,...walk(n)]);}
 const html=await readFile(new URL('../web/index.html',import.meta.url),'utf8');let run=0;const tick=()=>new Promise(resolve=>setImmediate(resolve));
-async function start(role){const body=new Element('body'),ids=new Map(),posts=[];
+async function start(role,{holdSession=false,sessionStatus=200}={}){const body=new Element('body'),ids=new Map(),posts=[];let resolveSession;const sessionGate=new Promise(resolve=>{resolveSession=resolve;});
  for(const m of html.matchAll(/\bid="([^"]+)"/g)){const node=new Element(/language/.test(m[1])?'select':'div');node.id=m[1];ids.set(m[1],node);body.append(node);}
  const doc={body,documentElement:new Element('html'),getElementById:id=>ids.get(id)??walk(body).find(n=>n.id===id),createElement:tag=>new Element(tag),createElementNS:(_ns,tag)=>new Element(tag),querySelector:selector=>walk(body).find(n=>selector==='.action-drawer'&&n.classList.contains('action-drawer'))??null,addEventListener:(name,fn)=>{if(name==='DOMContentLoaded')fn();}};
  globalThis.document=doc;globalThis.localStorage={getItem:()=>null,setItem(){}};
- globalThis.fetch=async(url,opts={})=>{const route=url.replace('/subscription/api/','');if(opts.method==='POST'){posts.push({route,body:JSON.parse(opts.body),csrf:opts.headers['X-CSRF-Token']});if(route==='admin/schedule-runtime')return new Response(JSON.stringify({ok:true,proposalOnly:true,enabled:JSON.parse(opts.body).enabled,runtimeConfigured:JSON.parse(opts.body).enabled,flagEnabled:JSON.parse(opts.body).enabled,maintenance:false,revision:JSON.parse(opts.body).expectedRevision+1,lastBatchAt:null}));if(route==='admin/provider-catalog')return new Response(JSON.stringify({ok:true,providerId:'freemodel',revision:4,observedAt:new Date().toISOString(),catalogVerified:true,inferenceVerified:false,models:[{id:'fixture-model',type:'chat',contextWindow:32000,inputMicrousdPerMillionTokens:0,outputMicrousdPerMillionTokens:null,capabilities:['tools'],token:'never-show'}]}));if(route==='source-supplied')return new Response('{"ok":true,"inserted":1,"duplicates":0,"skipped":0}');if(route==='admin/support'&&JSON.parse(opts.body).action==='messages')return new Response(JSON.stringify({ok:true,items:[{id:'m1',author_kind:'customer',body:'Help fixture',created_at:new Date().toISOString()}]}));return new Response('{"ok":true}',{status:200});}
+ globalThis.fetch=async(url,opts={})=>{const route=url.replace('/subscription/api/','');if(route==='session'){if(holdSession)await sessionGate;if(sessionStatus!==200)return new Response('{}',{status:sessionStatus});}if(opts.method==='POST'){posts.push({route,body:JSON.parse(opts.body),csrf:opts.headers['X-CSRF-Token']});if(route==='admin/schedule-runtime')return new Response(JSON.stringify({ok:true,proposalOnly:true,enabled:JSON.parse(opts.body).enabled,runtimeConfigured:JSON.parse(opts.body).enabled,flagEnabled:JSON.parse(opts.body).enabled,maintenance:false,revision:JSON.parse(opts.body).expectedRevision+1,lastBatchAt:null}));if(route==='admin/provider-catalog')return new Response(JSON.stringify({ok:true,providerId:'freemodel',revision:4,observedAt:new Date().toISOString(),catalogVerified:true,inferenceVerified:false,models:[{id:'fixture-model',type:'chat',contextWindow:32000,inputMicrousdPerMillionTokens:0,outputMicrousdPerMillionTokens:null,capabilities:['tools'],token:'never-show'}]}));if(route==='source-supplied')return new Response('{"ok":true,"inserted":1,"duplicates":0,"skipped":0}');if(route==='admin/support'&&JSON.parse(opts.body).action==='messages')return new Response(JSON.stringify({ok:true,items:[{id:'m1',author_kind:'customer',body:'Help fixture',created_at:new Date().toISOString()}]}));return new Response('{"ok":true}',{status:200});}
  const ticket={id:'ticket-fixture',subject:'Fixture support',state:'open',created_at:new Date().toISOString(),updated_at:new Date().toISOString(),closed_at:null};
  const proposalId='10000000-0000-4000-8000-000000000001',subscriptionId='10000000-0000-4000-8000-000000000002',requestId='10000000-0000-4000-8000-000000000003',now=new Date().toISOString();
  const terms={planId:'basic',planVersionId:'basic-v1',name:'Fixture',limits:{channels:1,posts:3,postTypes:['text']},originalDurationDays:30,paidAmount:100,paidCurrency:'XTR',originalStartsAt:now,originalEndsAt:now,proposedDurationDays:10,proposedStartAt:now,proposedEndAt:now};
@@ -31,7 +31,7 @@ async function start(role){const body=new Element('body'),ids=new Map(),posts=[]
  const find=pred=>walk(body).find(pred);
  const select=async id=>{const btn=find(n=>n.dataset.view===id);assert.ok(btn,'missing navigation '+id);await btn.fire('click');await tick();await tick();};
  const open=async()=>{await ids.get('mutation').fire('click');await tick();const dialog=doc.querySelector('.action-drawer');assert.ok(dialog);return {dialog,form:walk(dialog).find(n=>n.tagName==='FORM')};};
- return {ids,posts,select,open,doc};}
+ return {ids,posts,select,open,doc,resolveSession};}
 const field=(root,name)=>{const found=walk(root).find(n=>n.name===name);assert.ok(found,'Missing field '+name);return found};const checked=(root,value)=>{const found=walk(root).find(n=>n.type==='checkbox'&&n.value===value);assert.ok(found,'Missing choice '+value);found.checked=true;};
 function finish(){delete globalThis.document;delete globalThis.localStorage;delete globalThis.fetch;}
 test('DOM fixture: super-admin creates model and plan with catalog-selected AI caps',async()=>{try{const c=await start('super_admin');await c.select('admin-providers');let {form}=await c.open();field(form,'id').value='m-new';field(form,'priority').value='0';field(form,'inputMicrousdPerMillionTokens').value='0';field(form,'outputMicrousdPerMillionTokens').value='5';field(form,'timeoutMs').value='1000';checked(form,'writer');await form.fire('submit');assert.equal(c.posts.at(-1).route,'admin/providers');assert.deepEqual(c.posts.at(-1).body,{id:'m-new',providerId:'freemodel',roles:['writer'],priority:0,inputMicrousdPerMillionTokens:0,outputMicrousdPerMillionTokens:5,timeoutMs:1000,enabled:false});
@@ -200,4 +200,29 @@ test('DOM fixture: new plan is web-only by default and stores null Stars price',
 
 test('DOM fixture: owner calendar worker gate needs explicit confirmation and never sends publication',async()=>{try{
  const c=await start('super_admin');await c.select('admin-schedule-runtime');const nodes=walk(c.ids.get('panel')),form=nodes.find(n=>n.tagName==='FORM'&&n.className==='planner-preview-form');assert.ok(form);assert.ok(nodes.some(n=>n.textContent.includes('هیچ پیش‌نویس')));await form.fire('submit');assert.equal(c.posts.length,0);const confirm=walk(form).find(n=>n.type==='checkbox');confirm.checked=true;await form.fire('submit');assert.deepEqual(c.posts.at(-1),{route:'admin/schedule-runtime',body:{enabled:true,expectedRevision:0,confirm:true},csrf:'fixture-csrf'});assert.equal(c.posts.length,1);
+ }finally{finish();}});
+
+test('startup keeps the login card and protected dashboard hidden until secure session resolves',async()=>{try{
+ const c=await start('super_admin',{holdSession:true});
+ assert.equal(c.ids.get('public-login').hidden,true);
+ assert.equal(c.ids.get('shell').hidden,true);
+ c.resolveSession();await tick();await tick();
+ assert.equal(c.ids.get('public-login').hidden,true);assert.equal(c.ids.get('shell').hidden,false);
+ }finally{finish();}});
+test('401 reveals login only after session check, never the protected dashboard',async()=>{try{
+ const c=await start('super_admin',{holdSession:true,sessionStatus:401});
+ assert.equal(c.ids.get('public-login').hidden,true);
+ c.resolveSession();await tick();await tick();
+ assert.equal(c.ids.get('public-login').hidden,false);assert.equal(c.ids.get('shell').hidden,true);
+ }finally{finish();}});
+test('owner can open the manual subscription grant directly from the dashboard',async()=>{try{
+ const c=await start('super_admin');
+ const button=c.ids.get('manual-shortcut');assert.ok(button);assert.equal(button.hidden,false);
+ await button.fire('click');await tick();await tick();
+ const dialog=c.doc.querySelector('.action-drawer');assert.ok(dialog?.open);
+ assert.ok(walk(dialog).some(n=>n.name==='durationDays'));
+ assert.equal(c.posts.length,0);
+ }finally{finish();}});
+test('customer has no manual subscription shortcut',async()=>{try{
+ const c=await start('customer');assert.equal(c.ids.get('manual-shortcut')?.hidden,true);
  }finally{finish();}});

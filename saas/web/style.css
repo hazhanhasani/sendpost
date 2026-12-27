@@ -231,3 +231,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .plan-cost h2{margin:0;font-size:18px}.plan-line{font-size:13px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
 .plan-line:last-child{padding:12px;border-radius:12px;background:rgba(38,162,136,.12);font-weight:700}
 .plan-line:last-child b{font-size:21px}.plan-inputs .primary{min-height:44px}
+
+/* Keep session validation in the background, without a separate login splash. */
+.session-progress{position:fixed;inset:0 0 auto;height:3px;background:var(--accent);z-index:110;opacity:.8}
+.release-notice{position:fixed;inset:auto 16px 16px auto;max-width:min(420px,calc(100vw - 32px));padding:12px 18px;border:1px solid var(--border,#d9d4f4);border-radius:14px;background:var(--surface,#fff);color:var(--text);box-shadow:0 8px 30px #18143326;z-index:150;font-weight:600;line-height:1.75}
+@media(max-width:680px){.release-notice{inset:auto 12px 80px 12px;max-width:none}}
