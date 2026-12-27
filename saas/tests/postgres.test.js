@@ -8,6 +8,12 @@ import {createAdminEnrollment,createEnrollmentRepository} from '../admin/enrollm
 import {generateTotp,createAdminAuth} from '../admin/auth.js';
 import {createAdminRepository} from '../admin/postgres.js';
 import {createBotConfiguration,createBotConfigurationRepository} from '../bot/configuration.js';
+import {createQueueRepository} from '../queue/postgres.js';
+import {createSourceService} from '../sources/service.js';
+import {createSourceRepository} from '../sources/postgres.js';
+import {createAdminApi} from '../core/admin-api.js';
+import {createStore} from '../core/store.js';
+import {tenantTransaction} from '../core/store.js';
 const url=process.env.SAAS_TEST_DATABASE_URL;
 test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url}, async()=>{
  const {Pool}=await import('pg');
@@ -17,7 +23,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');
   await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../bot/migrations/0001-bot-config.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
   await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA '+schema+' TO '+role);
@@ -32,7 +38,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   await admin.query('RESET ROLE');
   scoped=new Pool({connectionString:url,options:'-c search_path='+schema,max:4});
   const repo=createBillingRepository(scoped),billing=createBillingService(repo,{enabled:true});
-  await repo.transaction(tx=>tx.publishPlanVersion({planId:'basic',name:'Test fixture',amount:10,durationDays:30,limits:{channels:1,posts:3},active:true}));
+  await repo.transaction(tx=>tx.publishPlanVersion({planId:'basic',name:'Test fixture',amount:10,durationDays:30,limits:{channels:1,posts:3,postTypes:['text']},active:true}));
   const order=await billing.createOrder({tenantId:'a',payerId:'42',planId:'basic'});
   const invoice=order.invoice;
   assert.equal((await billing.preCheckout({id:'checkout',from:{id:42},invoice_payload:invoice.payload,currency:'XTR',total_amount:10})).ok,true);
@@ -56,6 +62,51 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   const provision=await configuration.configure({token:fixtureToken,principalId:login.principal.id});assert.equal(provision.username,'SyntheticFixtureBot');assert.ok(!JSON.stringify(provision).includes(fixtureToken));
   const persisted=await configuration.resolve();assert.equal(persisted.token,fixtureToken);assert.ok(!JSON.stringify(await configuration.status({principalId:login.principal.id})).includes(fixtureToken));
   await auth.logout(login.token);assert.equal(await auth.authenticate(login.token),null);
+  // Exercise concurrent claims with actual PostgreSQL row/advisory locks and RLS.
+  await restricted.query("INSERT INTO saas_users(id,display_name) VALUES('42','test customer')");
+  await restricted.query("INSERT INTO saas_members(tenant_id,user_id,role) VALUES('a','42','customer')");
+  await tenantTransaction(restricted,'a',async c=>{
+   await c.query("UPDATE saas_channels SET verified=true,paused=false,publication_mode='approval',quiet_start='00:00',quiet_end='00:00' WHERE tenant_id='a'");
+   for(let i=0;i<4;i++)await c.query("INSERT INTO saas_posts(tenant_id,channel_id,id,body,fingerprint) VALUES('a','-1001',$1,$2,$3)",['p'+i,'test text '+i,'fp'+i]);
+  });
+  const queue=createQueueRepository(restricted);
+  const ts=Date.now(),jobs=[];
+  for(let i=0;i<4;i++){const j=await queue.enqueue({tenantId:'a',channelId:'-1001',postId:'p'+i,actorId:'42',mode:'manual',scheduledAt:new Date(ts-1000).toISOString(),expiresAt:new Date(ts+600000).toISOString()});assert.equal(j.ok,true);jobs.push(j.jobId)}
+  assert.equal(await queue.claim('a',jobs[0]),null);
+  await restricted.query("UPDATE saas_feature_flags SET enabled=true WHERE name='customer_publish'");
+  const candidates=await Promise.all([...jobs.map(id=>queue.claim('a',id)),queue.claim('a',jobs[0])]);const claims=candidates.filter(Boolean);
+  assert.equal(claims.length,3);assert.equal(new Set(claims.map(x=>x.id)).size,3);
+  assert.equal(await queue.authorizeSend('a',claims[0].id,claims[0].leaseToken),true);
+  assert.equal(await queue.authorizeSend('a',claims[0].id,claims[0].leaseToken),false);
+  assert.equal(await queue.finish('a',claims[0].id,{state:'sent',messageId:123,leaseToken:claims[0].leaseToken}),true);
+  assert.equal(await queue.finish('a',claims[1].id,{state:'uncertain',leaseToken:claims[1].leaseToken}),true);
+  assert.equal(await queue.finish('a',claims[2].id,{state:'failed',errorCode:'channel_permission',leaseToken:claims[2].leaseToken}),true);
+  const usage=await tenantTransaction(restricted,'a',c=>c.query("SELECT published,pending,uncertain FROM saas_usage WHERE tenant_id='a'"));
+  assert.deepEqual(usage.rows,[{published:1,pending:0,uncertain:1}]);
+  assert.equal((await restricted.query('SELECT * FROM saas_queue_attempts')).rowCount,0);
+  await restricted.query("UPDATE saas_feature_flags SET enabled=false WHERE name='customer_publish'");
+  // Source consent/review/revocation runs under the actual RLS role. No network.
+  await tenantTransaction(restricted,'a',async c=>{
+   await c.query("INSERT INTO saas_channels(tenant_id,id,title,verified) VALUES('a','-100123','source channel',true)");
+   await c.query("INSERT INTO saas_sources(tenant_id,channel_id,id,kind,uri,permission,enabled) VALUES('a','-100123','source-fixture','rss','https://example.com/rss','pending',false)");
+  });
+  const sourcing=createSourceService(createSourceRepository(restricted),{clock:()=>ts,transport:{get:async()=>{throw Error('network_must_not_run')}}});
+  const scope={tenantId:'a',channelId:'-100123',sourceId:'source-fixture',actorId:'42'};
+  assert.equal(await sourcing.approve({...scope,tenantId:'b',consent:true,rights:'license_verified',evidence:'fixture licence',expiresAt:new Date(ts+86400000).toISOString(),maxAgeHours:24}),null);
+  const grant=await sourcing.approve({...scope,consent:true,rights:'license_verified',evidence:'fixture licence',expiresAt:new Date(ts+86400000).toISOString(),maxAgeHours:24});
+  assert.equal(grant.reviewState,'pending');assert.equal(grant.enabled,false);
+  const review=await sourcing.reviewDecision({tenantId:'a',sourceId:'source-fixture',principalId:login.principal.id,decision:'approve',permissionNote:'verified fixture'});assert.equal(review.enabled,true);
+  assert.equal((await sourcing.listReviewRows({tenantId:'a',principalId:login.principal.id}))[0].reviewState,'approved');
+  assert.equal(await sourcing.revoke(scope),true);
+  assert.equal((await restricted.query('SELECT * FROM saas_source_permissions')).rowCount,0);
+  // Admin-model metadata requires active authenticated principal and creates audit atomically.
+  now+=31000;const logged=await auth.login({username,password:attempt.password,otp:generateTotp(raw,now),clientKey:'fixture'});assert.ok(logged.principal);
+  const api=createAdminApi(createStore(restricted),createBillingRepository(restricted));
+  const m={id:'fixture-model',providerId:'freemodel',roles:['writer','editor'],priority:3,inputMicrousdPerMillionTokens:100,outputMicrousdPerMillionTokens:120,timeoutMs:1000,enabled:false};
+  assert.equal((await api({principal:logged.principal,section:'providers',method:'POST',body:m})).status,200);
+  assert.equal((await api({principal:logged.principal,section:'providers',method:'GET'})).body.items[0].roles,'writer,editor');
+
+
 
  }finally{if(restricted)await restricted.end();if(scoped)await scoped.end();await admin.query('ROLLBACK').catch(()=>{});await admin.query('RESET ROLE');await admin.query('RESET search_path');await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.query('DROP ROLE IF EXISTS '+role);admin.release();await pool.end()}
 })
