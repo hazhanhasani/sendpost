@@ -33,7 +33,7 @@ test('public controls bind confirmation to both revisions and allow emergency su
 test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, tenant isolation, restart and Mini App',async t=>{
  const db=new PGlite(),owner=randomUUID(),masterKey=Buffer.alloc(32,42),legacyBotId='998877665';
  t.after(()=>db.close());
- for(const path of ['migrations/0001-core.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','ai/migrations/0001-ai.sql','ai/draft-migrations/0001-drafts.sql','billing/bluepal-migrations/0002-web-plan-amounts.sql','bot/migrations/0001-bot-config.sql','bot/migrations/0002-bot-lifecycle.sql','bot/migrations/0003-public-bot.sql','support/migrations/0001-support.sql','queue/migrations/0001-queue.sql'])
+ for(const path of ['migrations/0001-core.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','ai/migrations/0001-ai.sql','ai/draft-migrations/0001-drafts.sql','billing/bluepal-migrations/0002-web-plan-amounts.sql','bot/migrations/0001-bot-config.sql','bot/migrations/0002-bot-lifecycle.sql','bot/migrations/0003-public-bot.sql','support/migrations/0001-support.sql','queue/migrations/0001-queue.sql','sources/migrations/0001-sources.sql'])
   await db.exec(await readFile(new URL('../'+path,import.meta.url),'utf8'));
  const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.rows.length||r.affectedRows||0}};
  const pool={query,connect:async()=>({query,release(){}})},redis={eval:async()=>1,incr:async()=>1,expire:async()=>1};
@@ -264,6 +264,35 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  assert.equal((await query('SELECT body FROM saas_posts WHERE id=$1',[protectedId])).rows[0].body,'protected-source-draft');
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.draft.discard' AND target_id=$1",[editId])).rows[0].n,1);
  assert.equal(choices().length,0);
+ // Source references can be registered disabled, reviewed privately and stopped
+ // without enabling collection or publishing. The same tenant transaction owns the writes.
+ await click('back');await click('back');await click('section:sources');
+ await query("UPDATE billing_subscriptions SET revoked_at=NULL WHERE tenant_id=$1",[tenant]);
+ await click('src-add');await click('src-channel:0');await click('src-kind:website');
+ await send(message('https://news.example.org/?token=private'));
+ assert.ok(!posted.at(-1).text.includes('token=private'));
+ await send(message('https://news.example.org/articles'));
+ assert.match(posted.at(-1).text,/https:\/\/news.example.org\/articles/);
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_sources')).rows[0].n,0);
+ canPost=false;await click('src-save');canPost=true;
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_sources')).rows[0].n,0);
+ await click('src-save');
+ const source=(await query('SELECT id,kind,uri,permission,enabled FROM saas_sources WHERE tenant_id=$1',[tenant])).rows[0];
+ assert.deepEqual({...source,id:'source'},{id:'source',kind:'website',uri:'https://news.example.org/articles',permission:'pending',enabled:false});
+ await click('src-add');await click('src-channel:0');await click('src-kind:website');await send(message(source.uri));await click('src-save');
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_sources')).rows[0].n,1);
+ await click('src-item:0');assert.match(posted.at(-1).text,/news.example.org/);
+ await click('src-revoke');
+ assert.equal((await query('SELECT permission FROM saas_sources WHERE id=$1',[source.id])).rows[0].permission,'pending');
+ await query("UPDATE billing_subscriptions SET revoked_at=now() WHERE tenant_id=$1",[tenant]);
+ await db.exec('BEGIN');try{
+  const result=await createCustomerMenu({query}).revokeSource('700',{channelId:localDraft.channel_id,sourceId:source.id});assert.equal(result.ok,true);
+ }finally{await db.exec('ROLLBACK');}
+ assert.equal((await query('SELECT permission FROM saas_sources WHERE id=$1',[source.id])).rows[0].permission,'pending');
+ await click('src-confirm-revoke');
+ assert.deepEqual((await query('SELECT permission,enabled FROM saas_sources WHERE id=$1',[source.id])).rows[0],{permission:'revoked',enabled:false});
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='source.revoke' AND target_id=$1",[source.id])).rows[0].n,1);
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_source_samples')).rows[0].n,0);
  assert.ok(posted.every(x=>x.chat_id===700));
  id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
  await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('support-ticket:')));await click('back');
@@ -272,7 +301,8 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('calendar-review:')));
  await click('back');await click('section:drafts');await click('manual-open');
  assert.equal(choices().length,0);assert.ok(!posted.at(-1).text.includes('protected-source-draft'));
- await click('back');await click('back');await click('back');
+ await click('back');await click('back');await click('section:sources');assert.equal(await createCustomerMenu({query}).sourceReview('800',{sourceId:source.id,channelId:localDraft.channel_id}),null);assert.ok(!posted.at(-1).text.includes('news.example.org'));assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes(':src-item:')));
+ await click('back');await click('back');
  assert.equal((await query('SELECT count(DISTINCT tenant_id)::int AS n FROM saas_members')).rows[0].n,2);
  assert.equal((await query("SELECT referred_by FROM saas_bot_invites WHERE user_id='800'")).rows[0].referred_by,'700');
  failOnce=true;await send(message('/start'));
