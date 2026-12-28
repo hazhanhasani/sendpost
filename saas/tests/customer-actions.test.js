@@ -43,3 +43,11 @@ test('support actions bind verified session scope and reject unknown fields',asy
  assert.equal((await action(u,'support-reply',{ticketId:'t1',text:'Reply'})).ok,true);
  assert.equal((await action(u,'notification-read',{notificationId:'n1'})).ok,true);
 });
+
+test('draft edit and discard require exact expected content and reject injected scope',()=>{
+ const edit={action:'edit',channelId:'-100123',postId:'draft-1',expectedBody:'Original',body:' Revised '};
+ assert.deepEqual(validateAction('draft-manage',edit),{...edit,body:'Revised'});
+ for(const patch of [{tenantId:'foreign'},{postId:'bad id'},{expectedBody:''},{body:' '},{action:'publish'}])assert.throws(()=>validateAction('draft-manage',{...edit,...patch}));
+ const discard={action:'discard',channelId:'-100123',postId:'draft-1',expectedBody:'Original',confirm:true};
+ assert.deepEqual(validateAction('draft-manage',discard),discard);assert.throws(()=>validateAction('draft-manage',{...discard,confirm:false}));
+});

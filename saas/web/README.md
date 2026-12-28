@@ -25,3 +25,5 @@ Private data stays in page memory, not local storage. Preferences only (locale a
 
 ## Release notes
 For every subscription release, update `package.json`, its lockfile, and `web/release.json` together. The release JSON must describe **only that release** in Persian, Sorani and English (1–8 short plain text bullet items per locale). The public version endpoint binds the notes to the actual installed asset revision; the browser rejects mismatched notes and displays them once after authentication. No account data, provider secrets or historical release notes belong in that file. CI rejects mismatched package/release versions.
+
+Manual text draft management: GET drafts reports `editable` only for unqueued draft-state text without source or AI review provenance. POST draft-manage uses the exact selected expectedBody, channel and post ID; action edit takes the new body and checks active channel entitlements and duplicates, action discard requires explicit confirmation and retains the cancelled record. Client and server enforce session/CSRF and scoped membership. Neither action runs inference, queues or publishes.
