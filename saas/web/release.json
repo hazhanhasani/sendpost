@@ -1,17 +1,17 @@
 {
-  "version": "0.1.20",
+  "version": "0.1.21",
   "changes": {
     "fa": [
-      "سابقه واقعی تعداد اعضای کانال: آخرین استعلام موفق هر روز تا ۹۰ روز ذخیره می‌شود.",
-      "نمایش تغییر خالص بین روزهای ثبت‌شده و ۱۴ نمونه اخیر؛ هیچ روز یا آماری تخمین زده نمی‌شود."
+      "پایداری ربات مشتریان: در قطع موقت شبکه، بررسی خواندنی اتصال تلگرام یک بار تکرار و بازیابی اتصال سریع‌تر انجام می‌شود.",
+      "رعایت محدودیت نرخ تلگرام، جلوگیری از تکرار ناخواسته ارسال و تغییر وب‌هوک، توقف ایمن هنگام به‌روزرسانی."
     ],
     "ckb": [
-      "مێژووی ڕاستەقینەی ژمارەی ئەندامانی کەناڵ: دوا نموونەی سەرکەوتووی هەر ڕۆژ تا ٩٠ ڕۆژ دەپارێزرێت.",
-      "پیشاندانی گۆڕانی خالص لە ڕۆژە تۆمارکراوەکان و ١٤ نموونەی دوایی؛ هیچ ئامارێک خەمڵاندن ناکرێت."
+      "بەردەوامیی بۆتی کڕیاران: لە کاتی پچڕانی کاتیی تۆڕ، پشکنینی پەیوەندیی تێلێگرام یەک جار دووبارە دەکرێتەوە و زووتر چاک دەبێتەوە.",
+      "ڕێزگرتن لە سنووری داواکاریی تێلێگرام، ڕێگریکردن لە ناردنی دووبارە و گۆڕینی ناخوازیار، و ڕاگرتنی سەلامەت."
     ],
     "en": [
-      "Retain the latest successful channel membership observation for each of the past 90 UTC days.",
-      "Show net change between observed days and the 14 latest samples, without estimating missing dates or engagement."
+      "Retry transient customer-bot connectivity checks once, and recover sooner after a temporary network outage.",
+      "Respect Telegram rate limits, never blindly repeat a webhook write or outgoing message, and drain safely on upgrade."
     ]
   }
 }

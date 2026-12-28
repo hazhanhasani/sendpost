@@ -60,3 +60,6 @@ Tests cover private-only onboarding, resume/back, update idempotency, cross-chat
 ## Remaining integration
 
 The independent customer bot uses the authenticated public webhook and durable PostgreSQL adapters on the SendPost server. Customer registration and the draft-only workspace are available independently of commercial admission. Actual paid checkout, AI inference, and public publishing remain subject to separately verified provider, billing, budget, entitlement and owner controls. This module's automated fixtures do not perform a real Telegram purchase or publish to a real channel.
+
+## Customer bot connection reliability
+The active dedicated bot binding is checked every three minutes. The idempotent getMe and getWebhookInfo health reads may each retry once after a 250 ms delay on network/5xx failure, but never on authoritative 4xx or 429 responses. No write operation (including setWebhook, sendMessage, or invoice delivery) gains an automatic retry. After both transient reads fail, admission still fails closed and the next health check runs after 30 seconds; confirmed Telegram rate-limit delays are respected. Mismatching webhook/identity, explicit suspension, and token rotation do not bypass admission. Shutdown cancels future loops and waits for in-flight private outbox/verification work.
