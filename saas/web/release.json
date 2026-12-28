@@ -1,17 +1,17 @@
 {
-  "version": "0.1.23",
+  "version": "0.1.24",
   "changes": {
     "fa": [
-      "کنترل مستقیم تنظیمات کانال در ربات: منطقه زمانی و ساعات سکوت با پیش‌نمایش، ارقام فارسی و بررسی تغییرات هم‌زمان.",
-      "توقف انتشار کانال حتی پس از پایان اشتراک؛ صف، حالت انتشار و اشتراک حفظ می‌شوند."
+      "محاسبهٔ ترکیب فروش فرضی پلن‌های ۳۰ روزه و سهم واقعی هزینهٔ ساعتی سرور.",
+      "تفکیک ذخیرهٔ تخمینی از کارمزد تأییدشدهٔ بلوپال؛ قیمت پلن‌ها تغییر نکرد."
     ],
     "ckb": [
-      "بەڕێوەبردنی ڕێکخستنەکانی کەناڵ لە بۆت: ناوچەی کات و کاتی بێدەنگی بە پێشبینی و ژمارەی کوردی.",
-      "ڕاگرتنی بڵاوکردنەوە تەنانەت دوای بەسەرچوونی بەشداریکردن؛ ڕیز و دۆخی بڵاوکردنەوە دەپارێزرێن."
+      "هەژمارکردنی تێکەڵەی فرۆشتنی خەماڵێنراوی پلانە ٣٠ ڕۆژەکان و بەشی تێچووی سێرڤەر.",
+      "جیاکردنەوەی پاشەکەوتی خەماڵێنراو لە کرێی پشتڕاستکراو؛ نرخی پلانەکان نەگۆڕاون."
     ],
     "en": [
-      "Manage channel time zone and quiet hours directly in the customer bot with preview, localized numerals and stale-change protection.",
-      "Pause publishing even after subscription expiry; preserve queue, publication mode and subscription."
+      "Model a hypothetical mix of 30-day plan sales and allocated hourly server costs.",
+      "Separate estimated buffers from verified BluePal fees; plan prices unchanged."
     ]
   }
 }

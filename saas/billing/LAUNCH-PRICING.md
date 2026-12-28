@@ -10,24 +10,30 @@ to entitlements creates a new plan version; BluePal prices are versioned separat
 A new plan version requires an explicit BluePal price. Stars prices are independent;
 a null XTR amount and currency explicitly means Stars checkout unavailable.
 
-| Plan | 30-day toman | Channels | Total posts/day across all channels | Text AI maximum USD/term* | Text AI budget toman | Hosting/support allowance toman | BluePal fee before tax | Additional reserve toman | Estimated contribution toman (%) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Basic |119,000|1|3|0.10|31,000|20,000|1,428|3,332|63,240 (53%)|
-| Plus |249,000|2|6|0.25|77,500|40,000|2,988|6,972|121,540 (49%)|
-| Pro |579,000|5|12|0.60|186,000|80,000|6,948|16,212|289,840 (50%)|
-| Business |1,099,000|8|20|1.15|356,500|150,000|13,188|30,772|548,540 (50%)|
+| Plan | 30-day toman | Channels | Total posts/day across all channels | Text AI cap USD/term | Text AI budget toman | Illustrative hosting/support allowance toman | Payment/expense buffer (assumed) | Illustrative contribution toman |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Basic |119,000|1|3|0.10|31,000|20,000|9,000|59,000|
+| Plus |249,000|2|6|0.25|77,500|40,000|9,960|121,540|
+| Pro |579,000|5|12|0.60|186,000|80,000|23,160|289,840|
+| Business |1,099,000|8|20|1.15|356,500|150,000|43,960|548,540|
 
-These are contribution estimates, **not guaranteed profits**. Hosting/support amounts
-are planning assumptions, not VPS invoices. Use conservative planning FX 310,000
-toman/USD (verified market reference about 285–286k at proposal time), and reserve
-4% of gross for fees, VAT/uncertainty and payment overhead; actual BluePal Basic fee
-1.2% capped at 15,000 toman/payment excluding VAT. Recalculate before commercial
-launch and periodically, including taxes, refunds, merchant terms, exchange changes,
-provider quota/rate changes and actual hosting/support. *AI quotas are enforced by
-existing daily/monthly tenant/channel/model limits; per calendar quota bucket timing
-may differ from a subscription term, so the USD column models one monthly allocation,
-not a promise of an exact term-aligned hard ceiling. A conservative 30-day term touching two calendar months, each exhausting its whole cap, would leave estimated contribution before future images of 32,240 / 44,040 / 103,840 / 192,040 toman. Validate production accounting
-and calendar-boundary behavior before activation.
+These are illustrative contributions, **not guaranteed profits or confirmed
+fees**. The reserve is the larger of 4% of price and 9,000 toman, as a planning
+assumption, not a quoted gateway charge. Public blupal.top tariff statements
+(as checked 2026-12-28) conflict: one section advertises 2% capped at 35,000
+toman, the pricing section 3%, and the FAQ a fixed 9,000 toman. Do not treat
+any one as the applicable merchant fee without actual account terms.
+The current cap is enforced across the purchased term as well as against
+the monthly limit by the AI reservation ledger. Planning FX is 310,000
+toman/USD, not an actual settlement rate. Full 30-day VPS cost is the configured hourly rate multiplied by 720;
+the actual rate and allocation remain private owner settings. The fixed
+hosting/support allowances above are not VPS invoices or allocations.
+Use the owner economics panel to model the current saved plan prices,
+server allocation, hypothetical mixed customer counts, per-order support,
+fee/expense buffer and shared minimum AI package. This local scenario
+does not change prices, entitlements, sales or billing records and is not
+a forecast of actual revenue. Reconcile actual merchant fees, taxes,
+refunds, FX, provider/package and hosting costs before live sales.
 
 Official FreeModel Starter reference: https://freemodel.in/models and
 https://freemodel.in/docs/pricing-and-tokens. Per million input/output tokens:
@@ -43,12 +49,14 @@ Generated images are **not included/enabled at launch**: Springboard estimate on
 Sunburst $0.0018 per image (separate balance). Future image quotas, if separately
 implemented, tested and budgeted: Basic 10/mo ($0.018; 5,580 toman), Plus 30/mo ($0.054;
 16,740), Pro 60/mo ($0.108; 33,480), Business 100/mo ($0.18; 55,800). Estimated
-remaining contribution after future image provision: 57,660 / 104,800 / 256,360 /
+remaining contribution after future image provision: 53,420 / 104,800 / 256,360 /
 492,740 toman. Do not promise AI-generated video, external music or untested features.
 No generation spends made here.
 
-BluePal official pricing: https://bluepal.ir/pricing; amount in integer toman at
-merchant API, internal monetary settlement in IRR (10 rial/toman). Independent web
+Current provider: https://blupal.top/documentation; public tariff: https://blupal.top/landing/.
+The invoice API takes integer rial, not toman. The editable web price is in toman;
+convert to rial (multiply by 10) exactly once. Provider final amounts include
+a 0–999 rial matching adjustment, not a disclosed merchant fee. Independent web
 checkout only. Telegram digital service orders inside Telegram must use Stars;
 no generated XTR conversion or external-checkout link in Telegram.
 
