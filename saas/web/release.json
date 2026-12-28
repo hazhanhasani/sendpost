@@ -1,17 +1,17 @@
 {
-  "version": "0.1.17",
+  "version": "0.1.18",
   "changes": {
     "fa": [
-      "پیگیری تیکت‌ها، مشاهده گفتگو و پاسخ به پشتیبانی مستقیماً از داخل ربات مشتریان؛ با منوهای چهارزبانه.",
-      "ارسال پاسخ پس از پیش‌نمایش و تأیید، محافظت از تیکت بسته و جلوگیری از ثبت تکراری یا دسترسی حساب دیگر."
+      "استعلام تعداد فعلی اعضای کانال از تلگرام در تحلیل عملکرد پنل و مینی‌اپ؛ همراه زمان دریافت و بررسی مجدد دسترسی مدیریت.",
+      "جداسازی تعداد اعضا از آمار بازدید و واکنش؛ محدودیت نرخ و عدم نمایش آمار تخمینی."
     ],
     "ckb": [
-      "بەدواداچوونی تیکەت و بینینی گفتوگۆ و وەڵامدانەوەی پشتگیری لە بۆتی کڕیاران بە چوار زمان.",
-      "ناردنی وەڵام دوای پێشبینی و پشتڕاستکردنەوە؛ پاراستنی تیکەتی داخراو و ڕێگریکردن لە تۆمارکردنی دووبارە و دەستگەیشتنی هەژماری تر."
+      "وەرگرتنی ژمارەی ئێستای ئەندامانی کەناڵ لە تێلێگرام لە بەشی ئامار، لەگەڵ کاتی وەرگرتن و پشکنینی مافی بەڕێوەبردن.",
+      "جیاکردنەوەی ژمارەی ئەندامان لە بینین و کاردانەوە؛ سنووردارکردنی داواکاری و نەخستنەڕووی ئاماری خەملێنراو."
     ],
     "en": [
-      "Track tickets, read conversations and reply to support directly in the four-language customer Telegram bot.",
-      "Preview and confirm replies; protect closed tickets, prevent duplicate writes and cross-tenant access."
+      "Read the current Telegram channel member count in dashboard and Mini App analytics, with timestamp and current administrator checks.",
+      "Keep membership separate from views and reactions; throttle requests and never estimate missing counts."
     ]
   }
 }

@@ -1,6 +1,6 @@
 import {createHmac} from 'node:crypto';
 import {transaction} from '../core/store.js';
-const allowed=new Set(['getMe','getWebhookInfo','setWebhook','getChat','getChatMember','sendMessage','editMessageText','answerCallbackQuery','answerPreCheckoutQuery','sendInvoice']);
+const allowed=new Set(['getMe','getWebhookInfo','setWebhook','getChat','getChatMember','getChatMemberCount','sendMessage','editMessageText','answerCallbackQuery','answerPreCheckoutQuery','sendInvoice']);
 const operator='00000000-0000-0000-0000-000000000000'; // deployment actor, never an MFA principal
 const lock="SELECT pg_advisory_xact_lock(hashtext('sendpost.saas.customer-bot.configuration'))";
 const fail=()=>{throw Error('customer_bot_unavailable')};
