@@ -1,3 +1,6 @@
+import {createSourceRepository} from '../sources/postgres.js';
+import {createSourceService} from '../sources/service.js';
+import {sourcePageSize,sourceMaxOffset,validSourceOffset,validSourceChoice,displaySourceReference} from './source-menu.js';
 import {normalizeSupportTicket,normalizeSupportThread,supportReplyText,validSupportOffset,validTicketId,supportPageSize,supportMaxOffset} from './support-menu.js';
 import {createQueueRepository} from '../queue/postgres.js';
 import {calendarEntry,calendarPreview,calendarPageSize,calendarMaxOffset,validCalendarChoice,validCalendarOffset,scheduleCancelPageSql,scheduleCancelReviewSql} from '../queue/calendar.js';
@@ -21,6 +24,12 @@ const safe=s=>clipUtf16(String(s).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2
 export function createCustomerMenu(db,{checkoutEnabled=false}={}){
  const pool={scoped:db,query:db.query.bind(db)};
  const base=createStore(pool),support=createSupportService(createSupportRepository(pool));
+ const sourceService=createSourceService(createSourceRepository(pool),{transport:{get:async()=>{throw Error('source_ingestion_disabled')}}});
+ const sourceColumns=`s.id AS "sourceId",s.channel_id AS "channelId",s.kind,s.uri,c.title,
+  CASE WHEN s.permission='approved' THEN CASE WHEN s.enabled AND p.review_state='approved' AND p.revoked_at IS NULL AND p.expires_at>now() AND p.kind=s.kind AND p.uri_snapshot=s.uri THEN 'approved' ELSE 'inactive' END ELSE s.permission END AS state`;
+ const sourceJoin=' FROM saas_sources s JOIN saas_channels c ON c.tenant_id=s.tenant_id AND c.id=s.channel_id LEFT JOIN saas_source_permissions p ON p.tenant_id=s.tenant_id AND p.channel_id=s.channel_id AND p.source_id=s.id';
+ const sourceView=r=>({sourceId:r.sourceId,channelId:r.channelId,title:safe(r.title),kind:r.kind,reference:displaySourceReference(r.kind,r.uri),state:r.state});
+
  async function scope(userId){
   const u=await base.getCustomer(userId);
   if(!u||!['customer','channel_manager'].includes(u.role))throw Error('account_disabled');
@@ -68,6 +77,24 @@ export function createCustomerMenu(db,{checkoutEnabled=false}={}){
    const {u}=await scope(id);
    return createCustomerActions(pool)(u,'drafts',{channelId,body});
   },
+  async sourcePage(id,offset=0){
+   if(!validSourceOffset(offset))throw Error('invalid_source_page');
+   const {actor}=await scope(id);
+   const rows=(await db.query('SELECT '+sourceColumns+sourceJoin+' WHERE s.tenant_id=$1 ORDER BY s.created_at DESC,s.id DESC LIMIT 9 OFFSET $2',[actor.tenantId,offset])).rows;
+   return {items:rows.slice(0,sourcePageSize).filter(validSourceChoice).map(sourceView),hasNext:rows.length>sourcePageSize&&offset<sourceMaxOffset};
+  },
+  async sourceReview(id,choice){
+   if(!validSourceChoice(choice))return null;
+   const {actor}=await scope(id);
+   const r=(await db.query('SELECT '+sourceColumns+sourceJoin+' WHERE s.tenant_id=$1 AND s.channel_id=$2 AND s.id=$3',[actor.tenantId,choice.channelId,choice.sourceId])).rows[0];
+   return validSourceChoice(r)?sourceView(r):null;
+  },
+  async sourceChannels(id){
+   const {actor}=await scope(id),plan=await activeChannels(db,actor.tenantId);
+   return (plan?.rows??[]).filter(r=>r.verified).slice(0,30).map(r=>({id:r.id,title:safe(r.title)}));
+  },
+  async addSource(id,request){const {u}=await scope(id);return createCustomerActions(pool)(u,'sources',request);},
+  async revokeSource(id,request){const {u}=await scope(id);return createCustomerActions(pool,undefined,sourceService)(u,'source-revoke',request);},
   async manualDraftPage(id,offset=0){
    if(!validManualOffset(offset))throw Error('invalid_manual_page');
    const {actor}=await scope(id);

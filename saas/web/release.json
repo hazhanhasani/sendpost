@@ -1,17 +1,17 @@
 {
-  "version": "0.1.21",
+  "version": "0.1.22",
   "changes": {
     "fa": [
-      "پایداری ربات مشتریان: در قطع موقت شبکه، بررسی خواندنی اتصال تلگرام یک بار تکرار و بازیابی اتصال سریع‌تر انجام می‌شود.",
-      "رعایت محدودیت نرخ تلگرام، جلوگیری از تکرار ناخواسته ارسال و تغییر وب‌هوک، توقف ایمن هنگام به‌روزرسانی."
+      "مدیریت منابع در ربات مشتریان: مشاهده و ثبت منابع عمومی وب، RSS، تلگرام و API با پیش‌نمایش و بدون دریافت ناخواسته محتوا.",
+      "توقف منبع با تأیید مشتری، حتی پس از پایان اشتراک؛ جلوگیری از ثبت تکراری منابع و حفظ ایزولاسیون مشتریان."
     ],
     "ckb": [
-      "بەردەوامیی بۆتی کڕیاران: لە کاتی پچڕانی کاتیی تۆڕ، پشکنینی پەیوەندیی تێلێگرام یەک جار دووبارە دەکرێتەوە و زووتر چاک دەبێتەوە.",
-      "ڕێزگرتن لە سنووری داواکاریی تێلێگرام، ڕێگریکردن لە ناردنی دووبارە و گۆڕینی ناخوازیار، و ڕاگرتنی سەلامەت."
+      "بەڕێوەبردنی سەرچاوە لە بۆتی کڕیاران: بینین و تۆمارکردنی ماڵپەڕ، RSS، تێلێگرام و API بە پێشبینی و بێ وەرگرتنی ناخوازیاری ناوەڕۆک.",
+      "ڕاگرتنی سەرچاوە بە پشتڕاستکردنەوەی کڕیار، تەنانەت دوای بەسەرچوونی بەشداریکردن؛ ڕێگریکردن لە تۆمارکردنی دووبارە."
     ],
     "en": [
-      "Retry transient customer-bot connectivity checks once, and recover sooner after a temporary network outage.",
-      "Respect Telegram rate limits, never blindly repeat a webhook write or outgoing message, and drain safely on upgrade."
+      "Manage public website, RSS, Telegram and API references in the customer bot with a private preview and no unintended fetching.",
+      "Stop a source with explicit confirmation even after subscription expiry; prevent duplicate registration and preserve tenant isolation."
     ]
   }
 }

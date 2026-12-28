@@ -1,3 +1,4 @@
+import {tenantTransaction} from '../core/store.js';
 import {normalizeSourceUrl} from './transport.js';
 import {sourceRuntimeRevision,admitSourceFetch} from './runtime.js';
 
@@ -10,8 +11,7 @@ const meta=row=>row?{...row,expiresAt:date(row.expiresAt),consentedAt:date(row.c
 const validId=x=>typeof x==='string'&&x.length>0&&x.length<=128&&/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(x);
 async function tenantTx(pool,tenantId,fn){
  if(!validId(tenantId))throw Error('invalid_source_context');
- const c=await pool.connect();try{await c.query('BEGIN');await c.query("SELECT set_config('app.tenant_id',$1,true)",[tenantId]);const r=await fn(c);await c.query('COMMIT');return r}
- catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}
+ return tenantTransaction(pool,tenantId,fn);
 }
 const one=async(c,sql,params=[])=>((await c.query(sql,params)).rows[0]??null);
 const owner=async(c,id)=>!!await one(c,"SELECT id FROM saas_admins WHERE id=$1::uuid AND active AND role='super_admin' FOR SHARE",[id]);
@@ -54,7 +54,7 @@ function safeSample(r,row){
  * in depth. Customer consent and central-admin review are separate transitions.
  */
 export function createSourceRepository(pool){
- if(typeof pool?.connect!=='function')throw Error('invalid_source_repository');
+ if(!pool?.scoped&&typeof pool?.connect!=='function')throw Error('invalid_source_repository');
  const tx=(input,fn)=>tenantTx(pool,input.tenantId,fn);
  return {
   async approve(input){return tx(input,async c=>{
