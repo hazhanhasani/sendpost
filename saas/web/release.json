@@ -1,17 +1,17 @@
 {
-  "version": "0.1.18",
+  "version": "0.1.19",
   "changes": {
     "fa": [
-      "استعلام تعداد فعلی اعضای کانال از تلگرام در تحلیل عملکرد پنل و مینی‌اپ؛ همراه زمان دریافت و بررسی مجدد دسترسی مدیریت.",
-      "جداسازی تعداد اعضا از آمار بازدید و واکنش؛ محدودیت نرخ و عدم نمایش آمار تخمینی."
+      "ویرایش و بایگانی پیش‌نویس متنی دستی مستقیماً از ربات مشتریان با پیش‌نمایش، تأیید جداگانه و حفظ سابقه.",
+      "رفع خطای نمایش متن‌های دارای ایموجی طولانی؛ پیش‌نویس‌های دارای منبع یا در صف همچنان محافظت می‌شوند."
     ],
     "ckb": [
-      "وەرگرتنی ژمارەی ئێستای ئەندامانی کەناڵ لە تێلێگرام لە بەشی ئامار، لەگەڵ کاتی وەرگرتن و پشکنینی مافی بەڕێوەبردن.",
-      "جیاکردنەوەی ژمارەی ئەندامان لە بینین و کاردانەوە؛ سنووردارکردنی داواکاری و نەخستنەڕووی ئاماری خەملێنراو."
+      "دەستکاری و ئەرشیفکردنی ڕەشنووسی دەقی دەستی بە ڕاستەوخۆ لە بۆتی کڕیاران، لەگەڵ پێشبینی و پشتڕاستکردنەوە و پاراستنی مێژوو.",
+      "چارەسەرکردنی هەڵەی پیشاندانی دەقی درێژ بە ئیمۆجی؛ ڕەشنووسە سەرچاوەدار و ناو ڕیزەکان پارێزراون."
     ],
     "en": [
-      "Read the current Telegram channel member count in dashboard and Mini App analytics, with timestamp and current administrator checks.",
-      "Keep membership separate from views and reactions; throttle requests and never estimate missing counts."
+      "Edit or archive manual text drafts in the customer Telegram bot with preview, explicit confirmation and retained history.",
+      "Fix long emoji text rendering; keep sourced, reviewed and queued drafts protected."
     ]
   }
 }

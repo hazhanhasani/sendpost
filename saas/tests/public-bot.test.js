@@ -188,13 +188,52 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  const preserved=(await query("SELECT state,body FROM saas_posts WHERE id=$1",[localDraft.id])).rows[0];assert.deepEqual(preserved,{state:'cancelled',body:'first authorized manual draft'});
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.schedule.cancel' AND target_id=$1",[scheduled.jobId])).rows[0].n,1);
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_queue_attempts")).rows[0].n,0);
+ // Manage a manual draft entirely in the Telegram customer bot. A reviewed
+ // or sourced draft must never be selectable in this editor.
+ const longBody='original '+('🌿'.repeat(1400))+' end-of-draft';
+ const editId=randomUUID(),protectedId=randomUUID();
+ await query("UPDATE billing_subscriptions SET revoked_at=NULL WHERE tenant_id=$1",[tenant]);
+ await query("INSERT INTO saas_posts(tenant_id,channel_id,id,body,fingerprint) VALUES($1,$2,$3,$4,$3)",[tenant,localDraft.channel_id,editId,longBody]);
+ await query("INSERT INTO saas_posts(tenant_id,channel_id,id,body,fingerprint,source_metadata) VALUES($1,$2,$3,'protected-source-draft',$3,'[{}]'::jsonb)",[tenant,localDraft.channel_id,protectedId]);
+ await click('back');await click('section:drafts');await click('manual-open');
+ const choices=()=>posted.at(-1).reply_markup.inline_keyboard.flat().filter(x=>x.callback_data?.includes(':manual-review:'));
+ assert.equal(choices().length,1);await click('manual-review:0');assert.match(posted.at(-1).text,/original/);
+ await click('manual-next-text');assert.match(posted.at(-1).text,/end-of-draft/);
+ await click('manual-edit');await send(message('edited manual text directly in Telegram'));
+ assert.match(posted.at(-1).text,/edited manual text/);
+ assert.equal((await query('SELECT body FROM saas_posts WHERE id=$1',[editId])).rows[0].body,longBody);
+ // A changed draft must not be overwritten by an old preview.
+ await query("UPDATE saas_posts SET body='changed by web' WHERE id=$1",[editId]);
+ await click('manual-confirm-edit');
+ assert.equal((await query('SELECT body FROM saas_posts WHERE id=$1',[editId])).rows[0].body,'changed by web');
+ await click('manual-review:0');await click('manual-edit');await send(message('edited manual text directly in Telegram'));
+ // Prove the existing web mutation and bot outbox share the outer transaction.
+ await db.exec('BEGIN');try{
+  const scopedMenu=createCustomerMenu({query});
+  const r=await scopedMenu.mutateManualDraft('700',{action:'edit',channelId:localDraft.channel_id,postId:editId,expectedBody:'changed by web',body:'rollback edit'});assert.equal(r.ok,true);
+ }finally{await db.exec('ROLLBACK');}
+ assert.equal((await query('SELECT body FROM saas_posts WHERE id=$1',[editId])).rows[0].body,'changed by web');
+ canPost=false;await click('manual-confirm-edit');canPost=true;
+ assert.equal((await query('SELECT body FROM saas_posts WHERE id=$1',[editId])).rows[0].body,'changed by web');
+ await click('manual-confirm-edit');assert.equal((await query('SELECT body FROM saas_posts WHERE id=$1',[editId])).rows[0].body,'edited manual text directly in Telegram');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.draft.edit' AND target_id=$1",[editId])).rows[0].n,1);
+ await click('manual-review:0');await click('manual-discard');
+ assert.equal((await query('SELECT state FROM saas_posts WHERE id=$1',[editId])).rows[0].state,'draft');
+ await query("UPDATE billing_subscriptions SET revoked_at=now() WHERE tenant_id=$1",[tenant]);
+ await click('manual-confirm-discard');
+ assert.deepEqual((await query('SELECT state,body FROM saas_posts WHERE id=$1',[editId])).rows[0],{state:'cancelled',body:'edited manual text directly in Telegram'});
+ assert.equal((await query('SELECT body FROM saas_posts WHERE id=$1',[protectedId])).rows[0].body,'protected-source-draft');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.draft.discard' AND target_id=$1",[editId])).rows[0].n,1);
+ assert.equal(choices().length,0);
  assert.ok(posted.every(x=>x.chat_id===700));
  id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
  await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('support-ticket:')));await click('back');
  await click('channels');assert.ok(!posted.at(-1).text.includes('Channel'));
  await click('back');await click('content');await click('section:schedule');assert.ok(!posted.at(-1).text.includes('first authorized manual draft'));
  assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('calendar-review:')));
- await click('back');await click('back');
+ await click('back');await click('section:drafts');await click('manual-open');
+ assert.equal(choices().length,0);assert.ok(!posted.at(-1).text.includes('protected-source-draft'));
+ await click('back');await click('back');await click('back');
  assert.equal((await query('SELECT count(DISTINCT tenant_id)::int AS n FROM saas_members')).rows[0].n,2);
  assert.equal((await query("SELECT referred_by FROM saas_bot_invites WHERE user_id='800'")).rows[0].referred_by,'700');
  failOnce=true;await send(message('/start'));

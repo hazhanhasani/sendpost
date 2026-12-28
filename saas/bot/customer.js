@@ -3,7 +3,8 @@ import {createQueueRepository} from '../queue/postgres.js';
 import {calendarEntry,calendarPreview,calendarPageSize,calendarMaxOffset,validCalendarChoice,validCalendarOffset,scheduleCancelPageSql,scheduleCancelReviewSql} from '../queue/calendar.js';
 import {arabicRecords} from './arabic.js';
 import {acceptRequest,activeChannels} from '../core/entitled-channels.js';
-import {createCustomerActions} from '../core/customer-actions.js';
+import {createCustomerActions,manualDraftPredicate} from '../core/customer-actions.js';
+import {clipUtf16,validManualOffset,validManualChoice,validManualBody,manualPageSize,manualMaxOffset} from './manual-draft-menu.js';
 import {randomUUID} from 'node:crypto';
 import {createStore} from '../core/store.js';
 import {createSupportRepository} from '../support/postgres.js';
@@ -16,7 +17,7 @@ const translations={
 };
 const utc=x=>new Date(x).toISOString().slice(0,16).replace('T',' ')+' UTC';
 const lines=items=>items.filter(Boolean).join('\n');
-const safe=s=>String(s).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' ').slice(0,150);
+const safe=s=>clipUtf16(String(s).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' '),150);
 export function createCustomerMenu(db,{checkoutEnabled=false}={}){
  const pool={scoped:db,query:db.query.bind(db)};
  const base=createStore(pool),support=createSupportService(createSupportRepository(pool));
@@ -66,6 +67,26 @@ export function createCustomerMenu(db,{checkoutEnabled=false}={}){
   async keepDraft(id,channelId,body){
    const {u}=await scope(id);
    return createCustomerActions(pool)(u,'drafts',{channelId,body});
+  },
+  async manualDraftPage(id,offset=0){
+   if(!validManualOffset(offset))throw Error('invalid_manual_page');
+   const {actor}=await scope(id);
+   const raw=(await db.query(`SELECT p.id AS "postId",p.channel_id AS "channelId",c.title,left(p.body,80) AS preview
+     FROM saas_posts p JOIN saas_channels c ON c.tenant_id=p.tenant_id AND c.id=p.channel_id
+     WHERE p.tenant_id=$1 AND ${manualDraftPredicate} ORDER BY p.created_at DESC,p.id DESC LIMIT 9 OFFSET $2`,[actor.tenantId,offset])).rows;
+   return {items:raw.slice(0,manualPageSize).filter(validManualChoice).map(r=>({...r,title:safe(r.title),preview:safe(r.preview)})),hasNext:raw.length>manualPageSize&&offset<manualMaxOffset};
+  },
+  async manualDraftReview(id,choice){
+   if(!validManualChoice(choice))return null;
+   const {actor}=await scope(id);
+   const r=(await db.query(`SELECT p.id AS "postId",p.channel_id AS "channelId",p.body,c.title
+     FROM saas_posts p JOIN saas_channels c ON c.tenant_id=p.tenant_id AND c.id=p.channel_id
+     WHERE p.tenant_id=$1 AND p.id=$2 AND p.channel_id=$3 AND ${manualDraftPredicate}`,[actor.tenantId,choice.postId,choice.channelId])).rows[0];
+   return validManualChoice(r)&&validManualBody(r.body)?{...r,title:safe(r.title)}:null;
+  },
+  async mutateManualDraft(id,request){
+   const {u}=await scope(id);
+   return createCustomerActions(pool)(u,'draft-manage',request);
   },
   async schedulePage(id,offset=0){
    if(!validCalendarOffset(offset))throw Error('invalid_calendar_page');
