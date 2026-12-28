@@ -1,5 +1,6 @@
 import {storeAutoReview} from '../queue/automatic-publication.js';
 import {createHash} from 'node:crypto';
+import {tenantTransaction} from '../core/store.js';
 import {createGateway} from './gateway.js';
 import {createPgGatewayStores,verifiedAILimits,aiChannelWithinLimit} from './postgres.js';
 import {validateContentProfile} from '../profiles/policy.js';
@@ -24,10 +25,6 @@ const validHttp=s=>{
  try{const u=new URL(s);return u.protocol==='https:'&&!u.username&&!u.password?u.href:null}catch{return null}
 };
 const one=async(c,sql,p=[])=> (await c.query(sql,p)).rows[0]??null;
-async function tenantTx(pool,t,fn){
- const c=await pool.connect();try{await c.query('BEGIN');await c.query("SELECT set_config('app.tenant_id',$1,true)",[t]);const r=await fn(c);await c.query('COMMIT');return r}
- catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}
-}
 const member=(c,t,actor)=>one(c,`SELECT 1 FROM saas_members m JOIN saas_users u ON u.id=m.user_id JOIN saas_tenants t ON t.id=m.tenant_id
  WHERE m.tenant_id=$1 AND m.user_id=$2 AND NOT u.disabled AND NOT t.disabled AND m.role IN ('customer','channel_manager')`,[t,actor]);
 async function entitlement(c,t,ch,actor,time){
@@ -181,7 +178,7 @@ function checkedResult(result,job,versions){
 export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transport,transportFactory,masterKey,admission,connectionCurrent=undefined,requireCanonical=false,maxPending=5,staleMs=900000}={}){
  if(admission!==undefined&&typeof admission!=='function')throw Error('invalid_draft_admission');
  if(!int(maxPending,1,100)||!int(staleMs,540000,86400000))throw new Error('invalid_draft_config');
- const tx=(t,fn)=>tenantTx(pool,t,fn);
+ const tx=(t,fn)=>tenantTransaction(pool,t,fn);
  const lockTenant=(c,t)=>c.query('SELECT id FROM saas_tenants WHERE id=$1 FOR UPDATE',[t]);
  const requestRow=(c,t,id,locked=false)=>one(c,`SELECT * FROM saas_ai_draft_requests WHERE tenant_id=$1 AND id=$2${locked?' FOR UPDATE':''}`,[t,id]);
  async function context(c,t,j,time){
@@ -209,9 +206,10 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
     WHERE tenant_id=$1 AND id=$2 AND status IN ('pending','running') RETURNING *`,[t,j.id,state,code,iso(now())]);
   return r?response(r):fail('request_state_changed');
  }
- async function prepareInternal({tenantId:t,channelId:ch,actorId,requestId,sourceVersionIds}={},scheduledSlot=null){
+ async function prepareInternal({tenantId:t,channelId:ch,actorId,requestId,sourceVersionIds,expected}={},scheduledSlot=null){
   if(!enabled)return fail('ai_disabled');
   if(!safeId(t)||(!scheduledSlot&&(!safeChannel(ch)||!safeActor(actorId)||!safeId(requestId)||isScheduledDraftRequest(requestId))))return fail('invalid_request');
+  if(expected!==undefined&&(!admission||scheduledSlot||!expected||!safeId(expected.subscriptionId)||!int(expected.profileRevision,0,2147483647)||!int(expected.runtimeRevision,1,2147483647)))return fail('invalid_request');
   if(scheduledSlot&&(!admission||!scheduledDraftId(scheduledSlot)))return fail('invalid_request');
   if(sourceVersionIds!==undefined&&(!Array.isArray(sourceVersionIds)||sourceVersionIds.length>12||!sourceVersionIds.every(safeId)||new Set(sourceVersionIds).size!==sourceVersionIds.length))return fail('invalid_sources');
   const requested=sourceVersionIds===undefined?null:[...sourceVersionIds].sort();
@@ -225,13 +223,14 @@ export function createDraftService(pool,{enabled=false,now=()=>Date.now(),transp
     if(!scheduled)return fail('scheduled_authorization_changed');actorId=scheduled.actorId;ch=scheduled.channelId;
    }
    if(!await member(c,t,actorId))return fail('permission_denied');
-   const inputHash=hash({channelId:ch,actorId,sources:requested});
+   const inputHash=hash({channelId:ch,actorId,sources:requested,...(expected?{expected}:{})});
    const old=await requestRow(c,t,requestId,true);
    if(old)return old.actor_id===actorId&&old.input_hash===inputHash&&(!scheduledSlot||await validateScheduledDraft(c,{tenantId:t,requestId,aiRevision:admitted.revision,when:now(),connectionCurrent}))?response(old,true):fail('request_conflict');
    admitted=admitted??(admission?await admission(c):null);
    if(admission&&!admitted?.enabled)return fail('ai_disabled');
     const e=await entitlement(c,t,ch,actorId,iso(now()));
     if(!e)return fail('ai_or_entitlement_unavailable');
+    if(expected&&(e.sub_id!==expected.subscriptionId||e.profile_revision!==expected.profileRevision||admitted?.revision!==expected.runtimeRevision))return fail('authorization_changed');
     const config=draftProfilePolicy({tenantId:t,channelId:ch,profile:e.profile,limits:e.limits,requireCanonical,profileRevision:e.profile_revision});
     if(!config)return fail('invalid_plan_or_profile');
     if(admission){const modelList=admitted.eligibleModels.filter(m=>config.policy.allowedModelIds.includes(m.id));if(!modelList.some(m=>m.roles.includes('writer')&&modelList.some(n=>n.id!==m.id&&n.roles.includes('editor'))))return fail('ai_model_pair_unavailable');}

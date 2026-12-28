@@ -10,6 +10,8 @@ import {createAccountWeb} from '../core/account-web.js';
 import {createStore} from '../core/store.js';
 import {createQueueRepository} from '../queue/postgres.js';
 import {createCustomerMenu} from '../bot/customer.js';
+import {createDraftService} from '../ai/drafts.js';
+import {readAIRuntime} from '../ai/runtime-admission.js';
 import {createSupportRepository} from '../support/postgres.js';
 import {createHandler} from '../core/http.js';
 import {createBotConfiguration,createBotConfigurationRepository} from '../bot/configuration.js';
@@ -33,7 +35,7 @@ test('public controls bind confirmation to both revisions and allow emergency su
 test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, tenant isolation, restart and Mini App',async t=>{
  const db=new PGlite(),owner=randomUUID(),masterKey=Buffer.alloc(32,42),legacyBotId='998877665';
  t.after(()=>db.close());
- for(const path of ['migrations/0001-core.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','ai/migrations/0001-ai.sql','ai/draft-migrations/0001-drafts.sql','billing/bluepal-migrations/0002-web-plan-amounts.sql','bot/migrations/0001-bot-config.sql','bot/migrations/0002-bot-lifecycle.sql','bot/migrations/0003-public-bot.sql','support/migrations/0001-support.sql','queue/migrations/0001-queue.sql','sources/migrations/0001-sources.sql'])
+ for(const path of ['migrations/0001-core.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','ai/migrations/0001-ai.sql','ai/draft-migrations/0001-drafts.sql','billing/bluepal-migrations/0002-web-plan-amounts.sql','bot/migrations/0001-bot-config.sql','bot/migrations/0002-bot-lifecycle.sql','bot/migrations/0003-public-bot.sql','support/migrations/0001-support.sql','queue/migrations/0001-queue.sql','sources/migrations/0001-sources.sql','profiles/migrations/0001-profiles.sql','prompts/migrations/0001-prompts.sql','ai/credential-migrations/0001-commercial-provider.sql','ai/credential-migrations/0002-runtime-admission.sql'])
   await db.exec(await readFile(new URL('../'+path,import.meta.url),'utf8'));
  const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.rows.length||r.affectedRows||0}};
  const pool={query,connect:async()=>({query,release(){}})},redis={eval:async()=>1,incr:async()=>1,expire:async()=>1};
@@ -107,7 +109,7 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  const codes=new Map();
  Object.assign(redis,{set:async(k,v)=>codes.set(k,v),get:async k=>codes.get(k),getDel:async k=>{const v=codes.get(k);codes.delete(k);return v},del:async k=>codes.delete(k)});
  const accountWeb=createAccountWeb({store:createStore(pool),redis,key:masterKey});
- const make=()=>createPublicBot({pool,redis,connection,webhookSecret,accountWeb}),bot=make();
+ const make=()=>createPublicBot({pool,redis,connection,webhookSecret,accountWeb,aiDraftEnabled:true}),bot=make();
  const server=createServer(createHandler({bot,accountWeb,store:createStore(pool),origin,redis,webhookSecret,sessionKey:'s'.repeat(42),botToken:bot.token,ready:async()=>{}}));
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  const root='http://127.0.0.1:'+server.address().port+'/subscription/';
@@ -168,7 +170,8 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  const tenant=(await query("SELECT tenant_id FROM saas_members WHERE user_id='700'")).rows[0].tenant_id;
  await click('review:0');assert.match(posted.at(-1).text,/Channel/);
  await click('connect');assert.match(posted.at(-1).text,/اشتراک/);
- const caps={channels:1,postTypes:['text'],posts:3};
+ const budget={dailyTokens:100000,monthlyTokens:200000,dailyMicrousd:10000,monthlyMicrousd:100000,concurrency:1};
+ const caps={channels:1,postTypes:['text'],posts:3,ai:{allowedModelIds:['writer','editor'],tenant:budget,channel:budget,model:budget,maxOutputTokens:128,maxChars:400,maxAttempts:2,requiresSources:false}};
  const order=randomUUID();
  await query("INSERT INTO billing_plans(id,name) VALUES('sub','Sub')");
  await query("INSERT INTO billing_plan_versions(id,plan_id,name,amount,currency,duration_days,limits) VALUES('v','sub','Sub',50,'XTR',30,$1)",[caps]);
@@ -321,8 +324,61 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  await click('ch-confirm-pause');
  assert.deepEqual(await channelSettings(),{paused:true,publication_mode:'approval',time_zone:'UTC',quiet_start:'23:00',quiet_end:'08:00'});
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.channel.pause'")).rows[0].n,1);
+ // Direct AI draft requests share the same gated orchestration, not a provider call.
+ await click('back');await click('back');await click('back');await click('content');await click('section:ai');
+ assert.match(posted.at(-1).text,/تولید هوشمند در دسترس نیست/);
+ assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.endsWith(':ai-new')));
+ await query("UPDATE billing_subscriptions SET revoked_at=NULL WHERE tenant_id=$1",[tenant]);
+ await query("UPDATE saas_channels SET paused=false WHERE tenant_id=$1",[tenant]);
+ // Synthetic catalog and permission fixtures in disposable PGlite; zero provider calls.
+ await query("INSERT INTO saas_commercial_ai_credentials(provider_id,revision,state,encrypted_key,configured_by,created_at,updated_at) VALUES('freemodel',1,'configured','fixture',$1,now(),now())",[owner]);
+ await query("INSERT INTO saas_commercial_ai_catalog(provider_id,credential_revision,observed_at,models) VALUES('freemodel',1,now(),$1)",[JSON.stringify(['writer','editor'].map(id=>({id,type:'chat',contextWindow:20000,inputMicrousdPerMillionTokens:1000,outputMicrousdPerMillionTokens:1000})))]);
+ await query("INSERT INTO saas_ai_models(id,provider_id,enabled,roles,priority,input_microusd_per_million_tokens,output_microusd_per_million_tokens,timeout_ms) VALUES('writer','freemodel',true,ARRAY['writer'],1,1000,1000,1000),('editor','freemodel',true,ARRAY['editor'],2,1000,1000,1000)");
+ await query("UPDATE saas_commercial_ai_admission SET active=true,revision=1,credential_revision=1,permission_reference='fixture permission',permission_expires_on=CURRENT_DATE+30,daily_microusd=100000,monthly_microusd=1000000,approved_by=$1",[owner]);
+ await query("UPDATE saas_feature_flags SET enabled=true WHERE name='ai_inference'");
+ await click('ai-refresh');await click('ai-new');await click('ai-channel:0');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_ai_draft_requests")).rows[0].n,0);
+ canPost=false;await click('ai-confirm');canPost=true;
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_ai_draft_requests")).rows[0].n,0);
+ await query("UPDATE saas_channels SET profile_revision=profile_revision+1 WHERE tenant_id=$1",[tenant]);
+ await click('ai-confirm');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_ai_draft_requests")).rows[0].n,0);
+ await click('ai-new');await click('ai-channel:0');
+ await query("UPDATE billing_subscriptions SET revoked_at=now() WHERE tenant_id=$1",[tenant]);await click('ai-confirm');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_ai_draft_requests")).rows[0].n,0);
+ await query("UPDATE billing_subscriptions SET revoked_at=NULL WHERE tenant_id=$1",[tenant]);await click('ai-refresh');await click('ai-new');await click('ai-channel:0');
+ await query("UPDATE saas_commercial_ai_admission SET active=false WHERE provider_id='freemodel'");await click('ai-confirm');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_ai_draft_requests")).rows[0].n,0);
+ await query("UPDATE saas_commercial_ai_admission SET active=true WHERE provider_id='freemodel'");await click('ai-refresh');await click('ai-new');await click('ai-channel:0');
+ const beforeAI=(await query("SELECT state FROM saas_bot_sessions WHERE user_id='700'")).rows[0].state;
+ await db.exec('BEGIN');try{
+  const result=await createCustomerMenu({query},{aiDraftEnabled:true}).prepareAIDraft('700',beforeAI.aiSelected,beforeAI.aiRequestId);
+  assert.equal(result.ok,true);
+ }finally{await db.exec('ROLLBACK');}
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_ai_draft_requests")).rows[0].n,0);
+ const draftCallback=posted.at(-1).reply_markup.inline_keyboard.flat().find(x=>x.callback_data?.endsWith(':ai-confirm')).callback_data;
+ const draftUpdate={update_id:++sequence,callback_query:{id:'ai'+sequence,from:user(id),message:{message_id:92,chat:chat(id),from:{id:Number(botId),is_bot:true}},data:draftCallback}};
+ await send(draftUpdate);await send(draftUpdate);
+ assert.match(posted.at(-1).text,/در صف تولید/);
+ const aiRequest=(await query("SELECT id,actor_id,channel_id,status,runtime_revision FROM saas_ai_draft_requests")).rows[0];
+ assert.equal(aiRequest.actor_id,'700');assert.equal(aiRequest.channel_id,localDraft.channel_id);assert.equal(aiRequest.status,'pending');assert.equal(aiRequest.runtime_revision,1);
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_ai_reservations")).rows[0].n,0);
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.ai.draft.request'")).rows[0].n,1);
+ await click('ai-result-refresh');assert.match(posted.at(-1).text,/در صف تولید/);
+ // Entirely synthetic writer/editor, existing real draft worker, no external inference.
+ const reviewed='ژینگەیەکی ئارام و هیوایەکی نوێ دەبنە هۆی گەشەی کۆمەڵگا.';
+ let syntheticCalls=0;
+ const service=createDraftService(pool,{enabled:true,requireCanonical:true,admission:c=>readAIRuntime(c),transport:{async complete(){syntheticCalls++;return {status:'success',text:JSON.stringify({text:reviewed,sourceIds:[]}),usage:{inputTokens:40,outputTokens:20}}}}});
+ const produced=await service.run(tenant,aiRequest.id);assert.equal(produced.state,'completed',JSON.stringify(produced));assert.equal(syntheticCalls,2);
+ await query("UPDATE saas_commercial_ai_admission SET active=false WHERE provider_id='freemodel'");
+ await query("UPDATE billing_subscriptions SET revoked_at=now() WHERE tenant_id=$1",[tenant]);
+ await click('ai-result-refresh');assert.match(posted.at(-1).text,/تولید و بازبینی کامل شد/);assert.ok(posted.at(-1).text.includes(reviewed));
+ await click('back');await click('ai-history');await click('ai-item:0');assert.ok(posted.at(-1).text.includes(reviewed));
+ assert.equal((await query("SELECT state FROM saas_posts WHERE id=$1",[produced.postId])).rows[0].state,'draft');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_jobs WHERE post_id=$1",[produced.postId])).rows[0].n,0);
  assert.ok(posted.every(x=>x.chat_id===700));
  id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
+ assert.equal(await createCustomerMenu({query}).aiDraftReview('800',aiRequest.id),null);
  await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('support-ticket:')));await click('back');
  await click('channels');assert.ok(!posted.at(-1).text.includes('Channel'));
  await click('back');await click('content');await click('section:schedule');assert.ok(!posted.at(-1).text.includes('first authorized manual draft'));

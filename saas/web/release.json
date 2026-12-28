@@ -1,17 +1,17 @@
 {
-  "version": "0.1.24",
+  "version": "0.1.25",
   "changes": {
     "fa": [
-      "محاسبهٔ ترکیب فروش فرضی پلن‌های ۳۰ روزه و سهم واقعی هزینهٔ ساعتی سرور.",
-      "تفکیک ذخیرهٔ تخمینی از کارمزد تأییدشدهٔ بلوپال؛ قیمت پلن‌ها تغییر نکرد."
+      "درخواست تولید پیش‌نویس هوشمند مستقیم از ربات مشتریان با انتخاب کانال و تأیید.",
+      "تاریخچه، وضعیت و متن بازبینی‌شدهٔ درخواست‌ها؛ رعایت سهمیه و وضعیت فعال‌سازی، بدون انتشار خودکار."
     ],
     "ckb": [
-      "هەژمارکردنی تێکەڵەی فرۆشتنی خەماڵێنراوی پلانە ٣٠ ڕۆژەکان و بەشی تێچووی سێرڤەر.",
-      "جیاکردنەوەی پاشەکەوتی خەماڵێنراو لە کرێی پشتڕاستکراو؛ نرخی پلانەکان نەگۆڕاون."
+      "داواکاریی دروستکردنی ڕەشنووسی زیرەک ڕاستەوخۆ لە ڕۆبۆت بە هەڵبژاردن و پشتڕاستکردنەوەی کەناڵ.",
+      "مێژوو، دۆخ و دەقی پێداچوونەوەکراو؛ سنووری بەشداریکردن و دۆخی چالاککردن دەپارێزرێن، بێ بڵاوکردنەوەی خۆکار."
     ],
     "en": [
-      "Model a hypothetical mix of 30-day plan sales and allocated hourly server costs.",
-      "Separate estimated buffers from verified BluePal fees; plan prices unchanged."
+      "Request a reviewed AI draft directly in the customer bot with channel selection and confirmation.",
+      "Check request history, status and reviewed text; respect entitlement and AI admission without automatic publication."
     ]
   }
 }

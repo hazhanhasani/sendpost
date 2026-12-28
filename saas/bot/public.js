@@ -1,3 +1,4 @@
+import {lockBotDraftTenant} from './ai-draft-requests.js';
 import {timingSafeEqual} from 'node:crypto';
 import {transaction} from '../core/store.js';
 import {createStagingBot} from '../core/bot-adapter.js';
@@ -12,7 +13,7 @@ const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)
 const allowedUser=u=>u?.is_bot===false&&Number.isSafeInteger(u.id)&&u.id>0&&u.id<=4503599627370495;
 const throttle="local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],60) end; return n";
 const retry=()=>{throw Error('bot_processing_unavailable')};
-export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,repo,billing,refundService,starsRuntime}){
+export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,repo,billing,refundService,starsRuntime,aiDraftEnabled=false}){
  const canReceive=async()=>!!await connection.current();
  const rate=async(name,max)=>{
   const n=await redis.eval(throttle,{keys:['saas:tg:'+name],arguments:[]});
@@ -51,11 +52,15 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
    const binding=await connection.current(db);
    if(binding?.bot_id!==cfg.botId||binding.config_revision!==cfg.revision)retry();
    if((await db.query('SELECT 1 FROM saas_telegram_updates WHERE update_id=$1',[uid])).rowCount)return {status:'duplicate'};
+   // The prepare service takes an exclusive tenant row lock. Acquire it before any
+   // shared tenant lock, so two managers cannot deadlock upgrading share locks.
+   if(aiDraftEnabled&&typeof cb?.data==='string'&&/^sp:[0-9]+:ai-confirm$/.test(cb.data))
+    await lockBotDraftTenant(db,user);
    const existing=(await db.query(`SELECT u.disabled OR t.disabled OR m.role NOT IN ('customer','channel_manager') AS disabled
     FROM saas_users u JOIN saas_members m ON m.user_id=u.id JOIN saas_tenants t ON t.id=m.tenant_id WHERE u.id=$1 FOR SHARE OF u,t,m`,[user])).rows[0];
    if(existing?.disabled)return {status:'disabled'};
    const checkoutEnabled=!!await starsRuntime?.allowed(db,cfg);
-   const store=createCustomerMenu(db,{checkoutEnabled});
+   const store=createCustomerMenu(db,{checkoutEnabled,aiDraftEnabled});
    if(existing&&accountWeb&&/^\/login(?:@post_airbot)?\s*$/i.test(m?.text??'')){
     if(!await rate('login:'+user,3))return {status:'limited'};
     if(!await store.claimUpdate(uid))return {status:'duplicate'};
