@@ -734,7 +734,11 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
   const stamp=String(time),digest=hex(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)));
   const key=await crypto.subtle.importKey('raw',encoder.encode(e.PANEL_TOKEN_SHA256),{name:'HMAC',hash:'SHA-256'},false,['sign']);
   const sign=hex(new Uint8Array(await crypto.subtle.sign('HMAC',key,encoder.encode('sendpost-brand-v1:'+stamp+':'+digest))));
-  return fetcher(BRAND_URL,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Brand-Time':stamp,'X-Brand-Digest':digest,'X-Brand-Signature':sign},body:bytes,signal:AbortSignal.timeout(20000)});
+  const init={method:'POST',headers:{'Content-Type':'application/octet-stream','X-Brand-Time':stamp,'X-Brand-Digest':digest,'X-Brand-Signature':sign},body:bytes,signal:AbortSignal.timeout(20000)};
+  // A Cloudflare service binding is private and independent of the old VPS.
+  // Never send the image to a second destination after a failed bound renderer.
+  if(e.BRAND_SERVICE)return e.BRAND_SERVICE.fetch(new Request('https://brand.internal/internal/brand',init));
+  return fetcher(BRAND_URL,init);
  }
  async function brandReady(e){try{const r=await brandRequest(e,new Uint8Array(0),now());return r.ok&&(await readJson(r,1024)).ok===true;}catch{return false;}}
  async function brandBytes(e,bytes){

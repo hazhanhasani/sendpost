@@ -15,3 +15,6 @@ __pycache__/
 **/panel.sha256
 **/backend.mode
 **/telegram.session*
+
+# Reproducible Cloudflare branding bundle
+edge-brand/dist/

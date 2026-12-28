@@ -8,6 +8,7 @@ export default defineConfig({
     compatibilityDate: "2026-12-25",
     env: {
       DB: bindings.d1({ name: "sendpost-editorial" }),
+      BRAND_SERVICE: bindings.service({ worker: "sendpost-brand" }),
       SCHEDULER: bindings.durableObject({ worker: "sendpost", exportName: "EditorialAlarm" }),
       TELEGRAM_BOT_TOKEN: bindings.secret(),
       TELEGRAM_OWNER_ID: bindings.secret(),

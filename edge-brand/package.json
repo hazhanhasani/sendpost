@@ -1,0 +1,20 @@
+{
+  "name": "sendpost-edge-brand",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.js",
+    "build": "node build.js",
+    "test:runtime": "node runtime-smoke.cjs"
+  },
+  "dependencies": {
+    "@jsquash/webp": "1.5.0",
+    "jpeg-js": "0.4.4",
+    "pngjs": "7.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "miniflare": "4.20260730.0"
+  }
+}

@@ -1,0 +1,24 @@
+name: SendPost Cloudflare branding
+on:
+  push:
+    paths: ['edge-brand/**','.github/workflows/edge-brand.yml']
+  pull_request:
+    paths: ['edge-brand/**','.github/workflows/edge-brand.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: edge-brand
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:runtime
+      - run: npm audit --omit=dev --audit-level=high

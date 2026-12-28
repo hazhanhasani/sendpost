@@ -255,6 +255,26 @@ test('single natural image publishes with original signed caption and no album',
  const images=f.calls.filter(c=>c.url.endsWith('/images/generations'));assert.equal(images.length,1);assert.ok(images[0].payload.prompt.includes('Photorealistic candid'));
  const post=f.publicCalls()[0];assert.equal(f.publicCalls().length,1);assert.ok(post.url.endsWith('/sendPhoto'));assert.equal(post.payload.caption,signed(body));
 });
+test('Cloudflare internal branding service receives the same signed bounded requests without reaching the VPS',async()=>{
+ const f=fixture({now:photoTime});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ const seen=[];f.env.BRAND_SERVICE={async fetch(req){
+  assert.equal(new URL(req.url).pathname,'/internal/brand');assert.equal(req.method,'POST');
+  const bytes=new Uint8Array(await req.arrayBuffer()),stamp=req.headers.get('X-Brand-Time'),digest=req.headers.get('X-Brand-Digest');
+  assert.equal(stamp,String(photoTime));
+  assert.equal(digest,Buffer.from(await crypto.subtle.digest('SHA-256',bytes)).toString('hex'));
+  const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(f.env.PANEL_TOKEN_SHA256),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+  assert.ok(await crypto.subtle.verify('HMAC',k,Buffer.from(req.headers.get('X-Brand-Signature'),'hex'),new TextEncoder().encode('sendpost-brand-v1:'+stamp+':'+digest)));
+  seen.push(bytes.length);
+  return bytes.length?new Response(Uint8Array.of(255,216,9,255,217),{headers:{'Content-Type':'image/jpeg'}}):Response.json({ok:true});
+ }};
+ await f.worker.scheduled({scheduledTime:photoTime},f.env);
+ assert.deepEqual(seen,[0,5]);assert.equal(f.calls.filter(c=>c.url.includes('/internal/brand')).length,0);
+ assert.ok(f.publicCalls()[0].url.endsWith('/sendPhoto'));
+ const bad=fixture({now:photoTime});bad.env.BRAND_SERVICE={fetch:async()=>new Response('',{status:503})};bad.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
+ await bad.worker.scheduled({scheduledTime:photoTime},bad.env);
+ assert.equal(bad.calls.filter(c=>c.url.includes('/internal/brand')||c.url.endsWith('/images/generations')).length,0);
+ assert.ok(bad.publicCalls()[0].url.endsWith('/sendMessage'));
+});
 test('text slots, disabled images and price increases do not spend image credit',async()=>{
  for(const mode of ['off','other','price']){
   const when=mode==='other'?textTime:photoTime,f=fixture({now:when,imagePrice:mode==='price'?0.002:0.0018});
