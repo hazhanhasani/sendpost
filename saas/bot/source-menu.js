@@ -1,4 +1,5 @@
 import {normalizeSourceReference} from '../sources/references.js';
+import {sourceSampleGrant,sourceSampleText,sourceSampleDate,sourceSampleRequest,sampleStages,sampleText} from './source-sample-menu.js';
 import {clipUtf16} from './manual-draft-menu.js';
 export const sourcePageSize=8,sourceMaxOffset=96;
 export const validSourceOffset=x=>Number.isSafeInteger(x)&&x>=0&&x<=sourceMaxOffset&&x%sourcePageSize===0;
@@ -52,9 +53,9 @@ const copy={
  en:{srcList:'📚 Manage sources',srcAdd:'➕ Add source',srcChannel:'Choose the destination channel.',srcNoChannel:'No verified channel with an active subscription is available.',srcKind:'Choose a source type.',website:'Website',rss:'RSS feed',telegram:'Public Telegram channel',api:'Public API',file:'File',custom:'Custom source',srcInput:'Send a public HTTPS address or a Telegram @username. Do not send query parameters, passwords or private keys.',srcPreview:'Source registration preview',srcHint:'This source is recorded disabled; no content is fetched or published.',srcSave:'✅ Register source',srcSaved:'Source registered; it remains disabled.',srcConflict:'Nothing changed. Check the source, capacity or access.',srcEmpty:'No sources registered yet.',srcDetail:'Source details',srcUnavailable:'Address unavailable for display.',srcRevoke:'⏸ Stop using source',srcRevokeReview:'Confirm stopping this source. Stored samples will be removed; the source history will be retained.',srcConfirmRevoke:'✅ Confirm stop',srcRevoked:'Use of the source has stopped.',srcPrev:'‹ Previous',srcNext:'Next ›',srcRefresh:'🔄 Refresh',srcPage:'Page',pending:'Awaiting review',consented:'Awaiting approval',approved:'Approved',revoked:'Stopped',rejected:'Rejected',inactive:'Inactive'},
  ar:{srcList:'📚 إدارة المصادر',srcAdd:'➕ إضافة مصدر',srcChannel:'اختر القناة المستهدفة.',srcNoChannel:'لا توجد قناة موثقة باشتراك نشط.',srcKind:'اختر نوع المصدر.',website:'موقع ويب',rss:'خلاصة RSS',telegram:'قناة تلغرام عامة',api:'واجهة عامة API',file:'ملف',custom:'مصدر مخصص',srcInput:'أرسل عنوان HTTPS عامًا أو @username لقناة تلغرام. لا ترسل معاملات الاستعلام أو كلمات المرور أو المفاتيح الخاصة.',srcPreview:'معاينة تسجيل المصدر',srcHint:'يُسجل المصدر معطلاً، دون جلب أو نشر أي محتوى.',srcSave:'✅ تسجيل المصدر',srcSaved:'تم تسجيل المصدر وهو معطل.',srcConflict:'لم يطرأ تغيير. تحقق من المصدر والسعة والصلاحيات.',srcEmpty:'لم يُسجل أي مصدر.',srcDetail:'تفاصيل المصدر',srcUnavailable:'العنوان غير متاح للعرض.',srcRevoke:'⏸ إيقاف استخدام المصدر',srcRevokeReview:'أكد إيقاف المصدر. ستُحذف العينات المحفوظة مع الاحتفاظ بسجل المصدر.',srcConfirmRevoke:'✅ تأكيد الإيقاف',srcRevoked:'تم إيقاف استخدام المصدر.',srcPrev:'‹ السابق',srcNext:'التالي ›',srcRefresh:'🔄 تحديث',srcPage:'صفحة',pending:'بانتظار المراجعة',consented:'بانتظار الاعتماد',approved:'معتمد',revoked:'متوقف',rejected:'مرفوض',inactive:'غير نشط'}
 };
-export const sourceText=(s,k)=>consentCopy[s.locale]?.[k]??consentCopy.en[k]??copy[s.locale]?.[k]??copy.en[k];
+export const sourceText=(s,k)=>sampleText(s,k)??consentCopy[s.locale]?.[k]??consentCopy.en[k]??copy[s.locale]?.[k]??copy.en[k];
 export const canSourceMenu=store=>['sourcePage','sourceReview','sourceChannels','addSource','revokeSource'].every(k=>typeof store[k]==='function');
-export function clearSources(s){for(const k of ['sourceOptions','sourceOffset','sourceHasNext','sourceChannelOptions','sourceChannel','sourceKind','sourceRef','sourceSelected','sourceConsent'])delete s[k];}
+export function clearSources(s){for(const k of ['sourceOptions','sourceOffset','sourceHasNext','sourceChannelOptions','sourceChannel','sourceKind','sourceRef','sourceSelected','sourceConsent','sourceSample'])delete s[k];}
 export async function openSources(s,store,id,offset=0){
  if(!validSourceOffset(offset))offset=0;
  let page=await store.sourcePage(id,offset);
@@ -81,6 +82,12 @@ export function sourcePanel(s,b){
  if(r.expiresAt)details.push(label('srcExpiryLabel')+': '+r.expiresAt.slice(0,16).replace('T',' ')+' UTC');
  if(r.maxAgeHours)details.push(label('srcAgeLabel')+': '+r.maxAgeHours+' '+label('srcHourUnit'));
  if(s.stage==='srcRevokeReview')return {title:s.stage,extra:details.join('\n\n'),a:[[b('src-confirm-revoke',label('srcConfirmRevoke'))]]};
+ const sample=s.sourceSample??{};
+ if(sampleStages.includes(s.stage)){
+  const request=sourceSampleRequest(r,sample);
+  if(s.stage==='srcSampleReview')return {title:s.stage,extra:[r.title,r.reference,sample.text,sample.publishedAt?.slice(0,16).replace('T',' ')+' UTC',sample.attribution,label('srcSampleHint')].join('\n\n'),a:request?[[b('src-sample-confirm',label('srcSampleConfirm'))]]:[]};
+  return {title:s.stage,extra:[r.title,r.reference].join(' · '),a:[]};
+ }
  const c=s.sourceConsent??{};
  if(s.stage==='srcRights')return {title:s.stage,extra:[r.title,r.reference].join('\n'),a:sourceConsentRights(r.kind).map(k=>[b('src-rights:'+k,label(rightLabel[k]))])};
  if(s.stage==='srcEvidence')return {title:s.stage,extra:[r.title,label(rightLabel[c.rights])].join(' · '),a:[]};
@@ -91,11 +98,11 @@ export function sourcePanel(s,b){
   if(r.consentSnapshot?.revision>0)extra.push(label('srcConsentWarning'));
   return {title:s.stage,extra:extra.join('\n\n'),a:sourceConsentRequest(r,c)?[[b('src-confirm-consent',label('srcConfirmConsent'))]]:[]};
  }
- const a=[];if(sourceConsentSnapshot(r.consentSnapshot))a.push([b('src-consent-start',label('srcConsentStart'))]);if(r.state!=='revoked')a.push([b('src-revoke',label('srcRevoke'))]);
+ const a=[];if(r.sampleGrant&&sourceSampleGrant({...r.sampleGrant,enabled:true,state:r.state}))a.push([b('src-sample-start',label('srcSampleStart'))]);if(sourceConsentSnapshot(r.consentSnapshot))a.push([b('src-consent-start',label('srcConsentStart'))]);if(r.state!=='revoked')a.push([b('src-revoke',label('srcRevoke'))]);
  return {title:s.stage,extra:details.join('\n\n'),a};
 }
 export async function handleSourceAction({s,store,id,action,message,check}){
- if(!['srcList','srcChannel','srcKind','srcInput','srcPreview','srcDetail','srcRevokeReview',...consentStages].includes(s.stage))return null;
+ if(!['srcList','srcChannel','srcKind','srcInput','srcPreview','srcDetail','srcRevokeReview',...consentStages,...sampleStages].includes(s.stage))return null;
  if(!canSourceMenu(store)){clearSources(s);s.stage='content';return 'unavailable';}
  const offset=s.sourceOffset??0;
  if(s.stage==='srcList'){
@@ -112,6 +119,7 @@ export async function handleSourceAction({s,store,id,action,message,check}){
   return 'badInput';
  }
  if(action==='back'){
+  if(sampleStages.includes(s.stage)){const i=sampleStages.indexOf(s.stage);if(i===0){delete s.sourceSample;s.stage='srcDetail';}else s.stage=sampleStages[i-1];return '';}
   if(consentStages.includes(s.stage)){const index=consentStages.indexOf(s.stage);if(index===0){delete s.sourceConsent;s.stage='srcDetail';}else s.stage=consentStages[index-1];return '';}
   if(['srcChannel','srcDetail'].includes(s.stage))return openSources(s,store,id,offset);
   if(s.stage==='srcRevokeReview'){s.stage='srcDetail';return '';}
@@ -133,6 +141,28 @@ export async function handleSourceAction({s,store,id,action,message,check}){
   await openSources(s,store,id,offset);return result?.ok===true?'srcSaved':'srcConflict';
  }
  const r=s.sourceSelected;
+ if(s.stage==='srcDetail'&&action==='src-sample-start'){
+  if(typeof store.ingestSourceSample!=='function'||!validSourceChoice(r))return 'srcConflict';
+  const current=await store.sourceReview(id,r);
+  if(!validSourceChoice(current)||!current.sampleGrant){await openSources(s,store,id,offset);return 'srcConflict';}
+  s.sourceSelected=current;s.sourceSample={};s.stage='srcSampleText';return '';
+ }
+ if(sampleStages.includes(s.stage)){
+  const d=s.sourceSample,g=r?.sampleGrant;
+  if(!validSourceChoice(r)||!g||!sourceSampleGrant({...g,state:r.state,enabled:true})||!d||typeof store.ingestSourceSample!=='function'){await openSources(s,store,id,offset);return 'srcConflict';}
+  if(s.stage==='srcSampleText'&&!action){const text=sourceSampleText(message?.text);if(!text)return 'badInput';s.sourceSample={text};s.stage='srcSampleDate';return '';}
+  if(s.stage==='srcSampleDate'&&!action){const date=sourceSampleDate(message?.text,g.maxAgeHours);if(!date)return 'badInput';d.publishedAt=date;delete d.attribution;s.stage='srcSampleCredit';return '';}
+  if(s.stage==='srcSampleCredit'&&!action){const credit=sourceSampleText(message?.text,200);if(!credit)return 'badInput';d.attribution=credit;if(!sourceSampleRequest(r,d))return 'badInput';s.stage='srcSampleReview';return '';}
+  if(s.stage==='srcSampleReview'&&action==='src-sample-confirm'){
+   if(!sourceSampleRequest(r,d)){await openSources(s,store,id,offset);return 'srcConflict';}
+   if((await check(r.channelId))?.id!==r.channelId)return 'permission';
+   const result=await store.ingestSourceSample(id,r,d);
+   if(result?.ok!==true){await openSources(s,store,id,offset);return 'srcConflict';}
+   delete s.sourceSample;s.sourceSelected=await store.sourceReview(id,r);s.stage='srcDetail';
+   return result.inserted===1?'srcSampleSaved':result.duplicates===1?'srcSampleDuplicate':'srcSampleFull';
+  }
+  return 'badInput';
+ }
  if(s.stage==='srcDetail'&&action==='src-consent-start'){
   if(typeof store.consentSource!=='function'||!validSourceChoice(r))return 'srcConsentUnavailable';
   const current=await store.sourceReview(id,r);

@@ -343,6 +343,48 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  assert.deepEqual((await query('SELECT permission,enabled FROM saas_sources WHERE id=$1',[source.id])).rows[0],{permission:'revoked',enabled:false});
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='source.revoke' AND target_id=$1",[source.id])).rows[0].n,1);
  assert.equal((await query('SELECT count(*)::int AS n FROM saas_source_samples')).rows[0].n,0);
+ // Supply an authorized text sample via the bot without fetching or publishing.
+ await query("UPDATE billing_subscriptions SET revoked_at=NULL WHERE tenant_id=$1",[tenant]);
+ await click('src-add');await click('src-channel:0');await click('src-kind:telegram');await send(message('@authorized_fixture'));await click('src-save');
+ const direct=(await query("SELECT id FROM saas_sources WHERE tenant_id=$1 AND kind='telegram'",[tenant])).rows[0];
+ await click('src-item:0');assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.endsWith(':src-sample-start')));
+ await click('src-consent-start');await click('src-rights:owner_provided');await send(message('I own this fictional source'));await click('src-days:30');await click('src-age:72');
+ await click('src-confirm-consent');
+ assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.endsWith(':src-sample-start')));
+ assert.equal((await repo.review({tenantId:tenant,sourceId:direct.id,principalId:owner,decision:'approve',permissionNote:'Independent synthetic review',time:Date.now()})).enabled,true);
+ await click('back');await click('src-item:0');
+ const date=new Date(Date.now()-60000).toISOString().slice(0,16).replace('T',' ');
+ const prepareSample=async(body='Authorized synthetic excerpt 🌿')=>{await click('src-sample-start');
+  await send(message(body));await send(message('2026-02-30 10:00'));assert.match(posted.at(-1).text,/UTC/);
+  await send(message(date));await send(message('Synthetic author'));assert.ok(posted.at(-1).text.includes(body));};
+ await prepareSample();
+ const beforeSample=async()=> (await query('SELECT count(*)::int AS n FROM saas_source_samples WHERE source_id=$1',[direct.id])).rows[0].n;
+ assert.equal(await beforeSample(),0);
+ canPost=false;await click('src-sample-confirm');canPost=true;assert.equal(await beforeSample(),0);
+ const draftState=(await query("SELECT state FROM saas_bot_sessions WHERE user_id='700'")).rows[0].state;
+ await db.exec('BEGIN');try{
+  const result=await createCustomerMenu({query}).ingestSourceSample('700',draftState.sourceSelected,draftState.sourceSample);assert.equal(result.ok,true);
+ }finally{await db.exec('ROLLBACK');}
+ assert.equal(await beforeSample(),0);
+ await query("UPDATE billing_subscriptions SET revoked_at=now() WHERE tenant_id=$1",[tenant]);await click('src-sample-confirm');assert.equal(await beforeSample(),0);
+ await query("UPDATE billing_subscriptions SET revoked_at=NULL WHERE tenant_id=$1",[tenant]);
+ await click('src-item:0');await prepareSample();
+ const sampleButton=posted.at(-1).reply_markup.inline_keyboard.flat().find(x=>x.callback_data?.endsWith(':src-sample-confirm')).callback_data;
+ const sampleUpdate={update_id:++sequence,callback_query:{id:'sample'+sequence,from:user(id),message:{message_id:92,chat:chat(id),from:{id:Number(botId),is_bot:true}},data:sampleButton}};
+ await send(sampleUpdate);await send(sampleUpdate);
+ assert.equal(await beforeSample(),1);
+ const storedSample=(await query('SELECT summary,attribution,rights,freshness,published_at FROM saas_source_samples WHERE source_id=$1',[direct.id])).rows[0];
+ assert.equal(storedSample.summary,'Authorized synthetic excerpt 🌿');assert.equal(storedSample.attribution,'Synthetic author');assert.equal(storedSample.rights,'owner_provided');assert.equal(storedSample.freshness,'fresh');assert.equal(new Date(storedSample.published_at).toISOString(),date.replace(' ','T')+':00.000Z');
+ await prepareSample();await click('src-sample-confirm');assert.equal(await beforeSample(),1);
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='source.sample.supplied' AND target_id=$1",[direct.id])).rows[0].n,1);
+ await prepareSample('Different licensed synthetic text');await query('UPDATE saas_source_permissions SET revision=revision+1 WHERE source_id=$1',[direct.id]);await click('src-sample-confirm');assert.equal(await beforeSample(),1);
+ await click('src-item:0');await prepareSample('Yet another authorized text');
+ const foreignSampleState=(await query("SELECT state FROM saas_bot_sessions WHERE user_id='700'")).rows[0].state;
+ assert.equal(await repo.revoke({tenantId:tenant,channelId:localDraft.channel_id,sourceId:direct.id,actorId:'700',time:Date.now()}),true);
+ await click('src-sample-confirm');assert.equal(await beforeSample(),0);
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='source.sample.supplied' AND target_id=$1",[direct.id])).rows[0].n,1);
+ // Return to list so the normal navigation below is unchanged.
+ await query("UPDATE billing_subscriptions SET revoked_at=now() WHERE tenant_id=$1",[tenant]);
  // Real channel settings through the Telegram webhook: edits preserve the
  // publication mode and pause state; a stop remains available after expiry.
  await click('back');await click('back');await click('settings');await click('section:channelSettings');
@@ -450,6 +492,9 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  assert.ok(posted.every(x=>x.chat_id===700));
  id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
  assert.equal(await createCustomerMenu({query}).aiDraftReview('800',aiRequest.id),null);
+ assert.equal(await createCustomerMenu({query}).sourceReview('800',foreignSampleState.sourceSelected),null);
+ assert.equal((await createCustomerMenu({query}).ingestSourceSample('800',foreignSampleState.sourceSelected,foreignSampleState.sourceSample)).ok,false);
+ assert.equal(await beforeSample(),0);
  await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('support-ticket:')));await click('back');
  await click('channels');assert.ok(!posted.at(-1).text.includes('Channel'));
  await click('back');await click('content');await click('section:schedule');assert.ok(!posted.at(-1).text.includes('first authorized manual draft'));
