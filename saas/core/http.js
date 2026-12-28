@@ -48,7 +48,7 @@ for(const name of readdirSync(new URL('../web/',import.meta.url)).filter(n=>/\.(
  releaseHash.update(name).update(readFileSync(new URL('../web/'+name,import.meta.url)));
 }
 const webRevision=releaseHash.digest('hex');
-export function createHandler({starsRuntime,mediaRuntime,aiAdmission,publicationAdmission,economics,accountWeb,operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,memberAnalytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge,bluepalService}){
+export function createHandler({starsRuntime,mediaRuntime,aiAdmission,publicationAdmission,economics,accountWeb,operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,memberAnalytics,memberSampling,financeReporting,scheduleSubsystem,notificationService,mediaBridge,bluepalService}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -202,13 +202,13 @@ export function createHandler({starsRuntime,mediaRuntime,aiAdmission,publication
    const webToken=telegramWorkspace?null:webCookie(req),accountToken=telegramWorkspace?null:accountCookie(req);
    if(accountToken&&(webToken||cookie(req)))return send(res,409,{error:'sign_out_first'});
    const session=webToken?await privateWeb?.session(webToken):accountToken?await accountWeb?.session(accountToken):readSession(cookie(req),sessionKey);if(!session)return send(res,401,{error:'authentication_required'});
-   if(!webToken&&bot?.canReceive&&!await bot.canReceive())return send(res,503,{error:'bot_disabled'});
+   if(path!=='/subscription/api/member-sampling'&&!webToken&&bot?.canReceive&&!await bot.canReceive())return send(res,503,{error:'bot_disabled'});
    const u=await store.getCustomer(session.userId);if(!u)return send(res,403,{error:'account_disabled'});
    // Admin requires separate enrolled MFA; Telegram login alone is not sufficient.
    if(path.startsWith('/subscription/api/admin/')||!['customer','channel_manager'].includes(u.role))return send(res,403,{error:'privileged_mfa_required'});
    const key='saas:api:'+u.id;const count=await redis.incr(key);if(count===1)await redis.expire(key,60);if(count>120)return send(res,429,{error:'rate_limit'});
    const bridgeSection=path.slice('/subscription/api/'.length);
-   if(!['session','auth/logout','support','support-messages','support-reply','notifications','notification-read','schedule-cancel'].includes(bridgeSection)&&!(method==='GET'&&bridgeSection==='schedule')&&await operations?.maintenance())return send(res,503,{error:'maintenance'});
+   if(!['session','auth/logout','support','support-messages','support-reply','notifications','notification-read','schedule-cancel','member-sampling'].includes(bridgeSection)&&!(method==='GET'&&bridgeSection==='schedule')&&await operations?.maintenance())return send(res,503,{error:'maintenance'});
    if(webToken||accountToken){
     if(session.tenantId!==u.tenantId||u.role!=='customer')return send(res,403,{error:'permission_denied'});
     if(method==='POST'){
@@ -234,6 +234,19 @@ export function createHandler({starsRuntime,mediaRuntime,aiAdmission,publication
     if(webToken&&!sections.includes(bridgeSection))return send(res,403,{error:'private_workspace_only'});
    }
    if(bridgeSection==='bluepal')return send(res,403,{error:'standalone_web_only'});
+   if(bridgeSection==='member-sampling'){
+    if(!['GET','POST'].includes(method))return send(res,405,{error:'method_not_allowed'});
+    if(!memberSampling)return send(res,503,{error:'member_count_unavailable'});
+    let r;
+    if(method==='GET'){const query=exactQuery(url.searchParams,['channelId']);r=query.channelId?await memberSampling.status(u,query):await memberSampling.list(u);}
+    else{
+     requireCsrf(session.csrf,req.headers['x-csrf-token']);exactQuery(url.searchParams,[]);
+     const input=await body(req,1024);
+     if(input?.enabled===true&&await operations?.maintenance())return send(res,503,{error:'maintenance'});
+     r=await memberSampling.set(u,input);
+    }
+    return send(res,r.ok?200:r.code==='permission_denied'?403:r.code==='rate_limit'?429:r.code==='invalid_request'?400:r.code==='sampling_not_changed'?409:503,r);
+   }
    if(bridgeSection==='channel-members'){
     if(method!=='POST')return send(res,405,{error:'method_not_allowed'});
     requireCsrf(session.csrf,req.headers['x-csrf-token']);exactQuery(url.searchParams,[]);

@@ -1,5 +1,5 @@
 import {tenantTransaction} from '../core/store.js';
-import {createMemberAnalyticsRepository,createMemberAnalyticsService} from './index.js';
+import {createMemberAnalyticsRepository,createMemberAnalyticsService,verifyMemberAccess} from './index.js';
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const actorId=x=>typeof x==='string'&&/^[1-9][0-9]{0,15}$/.test(x)&&Number(x)<=4503599627370495;
 const channelId=x=>typeof x==='string'&&/^-100\d{1,13}$/.test(x)&&Number.isSafeInteger(Number(x));
@@ -31,6 +31,16 @@ export function createDailyMemberSampling(pool){
   return {channelId:id,title:c.title,verified:c.verified,eligible:c.verified&&await entitled(db,u,id),enabled:r?.enabled??false,revision:r?.revision??0,lastAttemptDay:r?.lastAttemptDay??null,lastResult:r?.lastResult??null};
  }
  return {
+  async list(u){
+   if(!principal(u))return null;
+   return tenantTransaction(pool,u.tenantId,async db=>{
+    if(!await member(db,u))return null;
+    const rows=(await db.query(`SELECT c.id AS "channelId",c.title,c.verified,COALESCE(s.enabled,false) AS enabled
+      FROM saas_channels c LEFT JOIN saas_channel_member_sampling s ON s.tenant_id=c.tenant_id AND s.channel_id=c.id
+      WHERE c.tenant_id=$1 AND (c.verified OR s.enabled) ORDER BY c.created_at,c.id LIMIT 100`,[u.tenantId])).rows;
+    return rows.filter(r=>channelId(r.channelId)).map(r=>({channelId:r.channelId,title:Array.from(String(r.title).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ')).slice(0,120).join(''),verified:r.verified,enabled:r.enabled}));
+   });
+  },
   async settings(u,id){
    if(!principal(u)||!channelId(id))return null;
    return tenantTransaction(pool,u.tenantId,async db=>await member(db,u)?setting(db,u,id):null);
@@ -117,4 +127,44 @@ export function createDailyMemberWorker({pool,repo=createDailyMemberSampling(poo
    return {attempted:0};
   }finally{running=false;}
  }};
+}
+
+// Linked customer web and Mini App share the same durable setting and audit
+// path as the Telegram menu. Reading history does not call Telegram.
+export function createMemberSamplingWebService({pool,connection,redis,repo=createDailyMemberSampling(pool),observations=createMemberAnalyticsRepository(pool)}){
+ const invalid=()=>({ok:false,code:'invalid_request'}),denied=()=>({ok:false,code:'permission_denied'}),unavailable=()=>({ok:false,code:'member_count_unavailable'});
+ async function read(u,id){
+  const r=await repo.settings(u,id);if(!r)return denied();
+  const history=r.verified?await observations.history({tenantId:u.tenantId,actorId:u.id,channelId:id}):null;
+  if(r.verified&&history===null)return denied();
+  return {ok:true,scope:'recorded_member_sampling',channelId:id,verified:r.verified,eligible:r.eligible,enabled:r.enabled,
+   revision:r.revision,lastAttemptDay:r.lastAttemptDay,lastResult:r.lastResult,history};
+ }
+ return {
+  async list(u){
+   if(!principal(u))return invalid();
+   try{const items=await repo.list(u);return items===null?denied():{ok:true,scope:'recorded_member_sampling_channels',items};}catch{return unavailable();}
+  },
+  async status(u,input){
+   if(!principal(u)||!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==1||!channelId(input.channelId))return invalid();
+   try{return await read(u,input.channelId)}catch{return unavailable();}
+  },
+  async set(u,input){
+   if(!principal(u)||!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==4||
+    !channelId(input.channelId)||typeof input.enabled!=='boolean'||!revision(input.revision)||input.confirm!==true)return invalid();
+   try{
+    const id=input.channelId,r=await repo.settings(u,id);if(!r)return denied();
+    if(r.revision!==input.revision)return {ok:false,code:'sampling_not_changed'};
+    if(input.enabled){
+     if(!r.eligible)return denied();
+     if(await redis.set('saas:member-sampling:enable:'+u.tenantId,'1',{NX:true,EX:30})!=='OK')return {ok:false,code:'rate_limit'};
+     const access=await verifyMemberAccess(connection,{tenantId:u.tenantId,actorId:u.id,channelId:id});
+     if(!access.ok)return {ok:false,code:access.code};
+    }
+    const result=await repo.set(u,{channelId:id,enabled:input.enabled,revision:input.revision});
+    if(!result.ok)return result;
+    return await read(u,id);
+   }catch(e){return e?.status===429?{ok:false,code:'rate_limit'}:e?.status===403||e?.status===400?denied():unavailable();}
+  }
+ };
 }

@@ -80,6 +80,22 @@ export function createMemberAnalyticsRepository(pool,{guard=async()=>true}={}){
 }
 const sameBinding=(row,cfg)=>Boolean(row&&cfg&&row.bot_id===cfg.botId&&row.config_revision===cfg.revision&&row.release_epoch===cfg.releaseEpoch);
 const channelAdmin=(member,id,isBot)=>member?.user?.id===id&&member.user.is_bot===isBot&&['administrator','creator'].includes(member.status);
+// Server-side only. Returns a bound client to the caller, never to an HTTP response.
+export async function verifyMemberAccess(connection,scope){
+ if(!safeActor(scope?.actorId)||Number(scope.actorId)>4503599627370495||!safeChannel(scope.channelId)||!Number.isSafeInteger(Number(scope.channelId)))return fail('invalid_request');
+ const cfg=await connection?.active();
+ if(!cfg||!safeActor(cfg.botId)||!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
+ const chat_id=Number(scope.channelId),botId=Number(cfg.botId),actorId=Number(scope.actorId);
+ if(botId===actorId)return fail('permission_denied');
+ const chat=await cfg.call('getChat',{chat_id});
+ if(chat?.id!==chat_id||chat.type!=='channel')return fail('permission_denied');
+ const botMember=await cfg.call('getChatMember',{chat_id,user_id:botId});
+ if(!channelAdmin(botMember,botId,true)||botMember.status==='administrator'&&botMember.can_post_messages!==true)return fail('permission_denied');
+ const actorMember=await cfg.call('getChatMember',{chat_id,user_id:actorId});
+ if(!channelAdmin(actorMember,actorId,false))return fail('permission_denied');
+ if(!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
+ return {ok:true,cfg,chat_id};
+}
 export function createMemberAnalyticsService({repository,connection,redis,clock=Date.now}){
  return {async observe(user,input){
   if(!user||!safeId(user.tenantId)||!safeActor(user.id)||!Number.isSafeInteger(Number(user.id))||Number(user.id)>4503599627370495||
@@ -91,17 +107,8 @@ export function createMemberAnalyticsService({repository,connection,redis,clock=
    // One lookup per tenant per 30 sec, shared across processes and channels.
    // Expiry remains even on failure; never retry Telegram automatically.
    if(await redis.set('saas:member-count:'+scope.tenantId,'1',{NX:true,EX:30})!=='OK')return fail('rate_limit');
-   const cfg=await connection?.active();
-   if(!cfg||!safeActor(cfg.botId)||!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
-   const chat_id=Number(scope.channelId),botId=Number(cfg.botId),actorId=Number(scope.actorId);
-   if(botId===actorId)return fail('permission_denied');
-   const chat=await cfg.call('getChat',{chat_id});
-   if(chat?.id!==chat_id||chat.type!=='channel')return fail('permission_denied');
-   const botMember=await cfg.call('getChatMember',{chat_id,user_id:botId});
-   if(!channelAdmin(botMember,botId,true)||botMember.status==='administrator'&&botMember.can_post_messages!==true)return fail('permission_denied');
-   const actorMember=await cfg.call('getChatMember',{chat_id,user_id:actorId});
-   if(!channelAdmin(actorMember,actorId,false))return fail('permission_denied');
-   if(!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
+   const access=await verifyMemberAccess(connection,scope);if(!access.ok)return access;
+   const {cfg,chat_id}=access;
    if(!await repository.authorized(scope))return fail('permission_denied');
    const count=await cfg.call('getChatMemberCount',{chat_id});
    if(!Number.isSafeInteger(count)||count<0)return fail('member_count_unavailable');

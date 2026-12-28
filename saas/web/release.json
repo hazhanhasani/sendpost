@@ -1,17 +1,17 @@
 {
-  "version": "0.1.28",
+  "version": "0.1.29",
   "changes": {
     "fa": [
-      "ثبت روزانهٔ اختیاری تعداد اعضای هر کانال در بخش آمار ربات، با تأیید و امکان توقف.",
-      "ثبت حداکثر یک تلاش در روز UTC، بررسی اشتراک و دسترسی، حفظ نمونه‌های واقعی و جلوگیری از ثبت پس از توقف."
+      "نمایش سابقه واقعی اعضا و تنظیم ثبت روزانه در پنل مشتری و مینی‌اپ، بدون استعلام جدید تلگرام.",
+      "فعال‌سازی با تأیید و بررسی دسترسی؛ امکان توقف حتی پس از قطع دسترسی یا پایان اشتراک."
     ],
     "ckb": [
-      "تۆمارکردنی ڕۆژانەی ئارەزوومەندانەی ژمارەی ئەندامانی کەناڵ لە بەشی ئاماری ڕۆبۆت، بە پشتڕاستکردنەوە و ڕاگرتن.",
-      "زۆرترین یەک هەوڵ لە ڕۆژێکدا (UTC)، پشکنینی بەشداریکردن و ماف، پاراستنی نموونە ڕاستەقینەکان."
+      "پیشاندانی مێژووی ڕاستەقینەی ئەندامان و ڕێکخستنی تۆماری ڕۆژانە لە پانێڵ و مینی ئەپ، بێ داواکاریی نوێ لە تێلێگرام.",
+      "چالاککردن بە پشتڕاستکردنەوە و پشکنینی ماف؛ ڕاگرتن تەنانەت دوای لەدەستدانی ماف یان بەشداریکردن."
     ],
     "en": [
-      "Optional daily member counts per channel in the bot’s reports, with explicit confirmation and a stop control.",
-      "At most one claimed attempt per UTC day, entitlement and permission rechecks, and no new observation saved after stopping."
+      "Stored member history and daily recording controls in the customer dashboard and Mini App, without a new Telegram lookup.",
+      "Explicit confirmation and access check for enabling; stop remains available after channel access or subscription expires."
     ]
   }
 }

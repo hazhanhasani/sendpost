@@ -139,7 +139,7 @@ export function normalizePromotionPayload(payload){
 }
 export function toCell(value) {return scalar(value)&&value!==null?String(value):'—';}
 export async function api(endpoint, options={}, fetcher=globalThis.fetch) {
- const sampleListQuery=typeof endpoint==='string'&&(isAnalyticsQuery(endpoint)||isFinanceQuery(endpoint)||isSchedulePreviewQuery(endpoint)||/^\/subscription\/api\/(?:profile-samples|source-quality)\?channelId=-100\d{1,13}$/.test(endpoint)||/^\/subscription\/api\/support-messages\?ticketId=[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(endpoint)||/^\/subscription\/api\/draft-generation\?requestId=[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(endpoint));
+ const sampleListQuery=typeof endpoint==='string'&&(isAnalyticsQuery(endpoint)||isFinanceQuery(endpoint)||isSchedulePreviewQuery(endpoint)||/^\/subscription\/api\/(?:profile-samples|source-quality|member-sampling)\?channelId=-100\d{1,13}$/.test(endpoint)||/^\/subscription\/api\/support-messages\?ticketId=[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(endpoint)||/^\/subscription\/api\/draft-generation\?requestId=[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(endpoint));
  if(typeof endpoint!=='string'||!sampleListQuery&&!/^\/subscription\/api\/(?:[a-z-]+\/)*[a-z-]+$/.test(endpoint))throw new Error('Rejected endpoint');
  const method=options.method??'GET';
  if(!['GET','POST'].includes(method)||sampleListQuery&&method!=='GET')throw new Error('Rejected method');
@@ -463,6 +463,47 @@ export async function fetchMemberCount(channelId,identity,fetcher=globalThis.fet
  const r=await api(PATH+'channel-members',{method:'POST',body:{channelId},csrfToken:identity.csrfToken,signal},fetcher);
  if(r?.ok!==true||r.scope!=='telegram_member_count'||r.channelId!==channelId||!Number.isSafeInteger(r.count)||r.count<0||!isoTime(r.observedAt))throw Error('unconfirmed_member_count');
  return {channelId,count:r.count,observedAt:r.observedAt,...(Object.hasOwn(r,'history')?normalizeMemberHistory(r.history,r.observedAt):{})};
+}
+
+const samplingChannel=id=>validChannelId(id)&&Number.isSafeInteger(Number(id));
+export function normalizeMemberSampling(payload,channelId){
+ if(!samplingChannel(channelId)||payload?.ok!==true||payload.scope!=='recorded_member_sampling'||payload.channelId!==channelId||
+    typeof payload.verified!=='boolean'||typeof payload.eligible!=='boolean'||payload.eligible&&!payload.verified||
+    typeof payload.enabled!=='boolean'||!boundedInt(payload.revision,0,2147483646)||
+    (payload.lastAttemptDay===null)!==(payload.lastResult===null)||
+    payload.lastAttemptDay!==null&&(!isoTime(payload.lastAttemptDay+'T00:00:00.000Z')||!['claimed','observed','unavailable'].includes(payload.lastResult))||
+    payload.revision===0&&(payload.enabled||payload.lastAttemptDay!==null))throw Error('unconfirmed_sampling');
+ let history=null,growth=null;
+ if(payload.verified){
+  if(!Array.isArray(payload.history)||payload.history.length>14)throw Error('unconfirmed_sampling');
+  if(payload.history.length){const h=normalizeMemberHistory(payload.history,payload.history.at(-1)?.observedAt);if(h.history===null)throw Error('unconfirmed_sampling');history=h.history;growth=h.growth;}
+  else history=[];
+ }else if(payload.history!==null)throw Error('unconfirmed_sampling');
+ return {channelId,verified:payload.verified,eligible:payload.eligible,enabled:payload.enabled,revision:payload.revision,lastAttemptDay:payload.lastAttemptDay,lastResult:payload.lastResult,history,growth};
+}
+export async function fetchMemberSamplingChannels(identity,fetcher=globalThis.fetch,signal){
+ if(!customerRoles.includes(roleKey(identity?.user?.role)))throw Error('forbidden');
+ const r=await api(PATH+'member-sampling',{signal},fetcher);
+ if(r?.ok!==true||r.scope!=='recorded_member_sampling_channels'||!Array.isArray(r.items)||r.items.length>100)throw Error('unconfirmed_sampling');
+ const seen=new Set(),out=[];
+ for(const x of r.items){
+  if(!samplingChannel(x?.channelId)||seen.has(x.channelId)||typeof x.title!=='string'||x.title.length>240||typeof x.verified!=='boolean'||typeof x.enabled!=='boolean'||!x.verified&&!x.enabled)throw Error('unconfirmed_sampling');
+  seen.add(x.channelId);out.push({id:x.channelId,title:x.title,verified:x.verified,enabled:x.enabled});
+ }
+ return out;
+}
+export async function fetchMemberSampling(channelId,identity,fetcher=globalThis.fetch,signal){
+ if(!samplingChannel(channelId)||!customerRoles.includes(roleKey(identity?.user?.role)))throw Error('forbidden');
+ const r=await api(PATH+'member-sampling?channelId='+channelId,{signal},fetcher);
+ return normalizeMemberSampling(r,channelId);
+}
+export async function setMemberSampling(input,identity,fetcher=globalThis.fetch,signal){
+ if(!exactFields(input,['channelId','enabled','revision','confirm'])||!samplingChannel(input.channelId)||typeof input.enabled!=='boolean'||
+    !boundedInt(input.revision,0,2147483645)||input.confirm!==true||!customerRoles.includes(roleKey(identity?.user?.role))||
+    typeof identity?.csrfToken!=='string'||!identity.csrfToken)throw Error('forbidden');
+ const r=normalizeMemberSampling(await api(PATH+'member-sampling',{method:'POST',body:input,csrfToken:identity.csrfToken,signal},fetcher),input.channelId);
+ if(r.enabled!==input.enabled||r.revision!==input.revision+1)throw Error('unconfirmed_sampling');
+ return r;
 }
 
 export function normalizeDeliveryAnalytics(payload){
@@ -865,11 +906,16 @@ const memberCountCopy={
  ckb:{'channel-members':'ژمارەی ئەندامانی کەناڵ',memberCountNote:'ژمارەی ئێستای ئەندامان ڕاستەوخۆ لە تێلێگرام وەردەگیرێت. دەبێت تۆ و بۆتەکە مافی بەڕێوەبردنی کەناڵتان هەبێت. ئەمە ژمارەی بینین یان کاردانەوە نییە.',memberCountRead:'وەرگرتنی ژمارەی ئەندامان',memberCountObserved:'کاتی وەرگرتن',memberCountNoChannel:'هیچ کەناڵێکی پشتڕاستکراو بەردەست نییە.',memberCountDenied:'مافی بەڕێوەبردنی کەناڵ پشتڕاست نەکرایەوە.',memberCountRate:'لانیکەم ٣٠ چرکە چاوەڕێ بکە.',memberCountUnavailable:'ژمارەی ئەندامان لە تێلێگرام وەرنەگیرا؛ هیچ ژمارەیەک خەملێنراو نییە.'}
 };
 const memberHistoryCopy={
- en:{memberHistoryTitle:'Recorded membership history',memberHistoryNote:'Up to 90 UTC days; only the latest successful manual lookup each day is retained. The 14 most recent observations are shown. Missing days are not estimated.',memberHistoryGrowth:'Net change across observed days',memberHistoryStart:'First observation',memberHistoryEnd:'Latest observation',memberHistoryInsufficient:'At least two different observation days are required for growth.',memberHistoryUnavailable:'No confirmed history was returned.'},
- fa:{memberHistoryTitle:'سابقه واقعی تعداد اعضا',memberHistoryNote:'تا ۹۰ روز به وقت جهانی؛ فقط آخرین استعلام موفق دستی هر روز ثبت می‌شود. ۱۴ نمونه اخیر نمایش داده می‌شود و روزهای بدون استعلام تخمین زده نمی‌شوند.',memberHistoryGrowth:'تغییر خالص در روزهای ثبت‌شده',memberHistoryStart:'اولین نمونه',memberHistoryEnd:'آخرین نمونه',memberHistoryInsufficient:'برای محاسبه رشد حداقل دو روز متفاوت لازم است.',memberHistoryUnavailable:'سابقه تأییدشده دریافت نشد.'},
- ckb:{memberHistoryTitle:'مێژووی ڕاستەقینەی ژمارەی ئەندامان',memberHistoryNote:'تا ٩٠ ڕۆژ بە کاتی جیهانی؛ تەنها دوا داواکاریی سەرکەوتووی دەستیی هەر ڕۆژ تۆمار دەکرێت. ١٤ نموونەی دوایی پیشان دەدرێن؛ ڕۆژە نەپێوراوەکان خەمڵاندن ناکرێن.',memberHistoryGrowth:'گۆڕانی خالص لە ڕۆژە تۆمارکراوەکان',memberHistoryStart:'یەکەم نموونە',memberHistoryEnd:'دوا نموونە',memberHistoryInsufficient:'بۆ هەژمارکردنی گەشە لانیکەم دوو ڕۆژی جیاواز پێویستە.',memberHistoryUnavailable:'مێژووی پشتڕاستکراو وەرنەگیرا.'}
+ en:{memberHistoryTitle:'Recorded membership history',memberHistoryNote:'Up to 90 UTC days; only the latest successful manual or automatic lookup each day is retained. The 14 most recent observations are shown. Missing days are not estimated.',memberHistoryGrowth:'Net change across observed days',memberHistoryStart:'First observation',memberHistoryEnd:'Latest observation',memberHistoryInsufficient:'At least two different observation days are required for growth.',memberHistoryEmpty:'No observations have been recorded yet.',memberHistoryUnavailable:'No confirmed history was returned.'},
+ fa:{memberHistoryTitle:'سابقه واقعی تعداد اعضا',memberHistoryNote:'تا ۹۰ روز به وقت جهانی؛ فقط آخرین استعلام موفق دستی یا خودکار هر روز ثبت می‌شود. ۱۴ نمونه اخیر نمایش داده می‌شود و روزهای بدون استعلام تخمین زده نمی‌شوند.',memberHistoryGrowth:'تغییر خالص در روزهای ثبت‌شده',memberHistoryStart:'اولین نمونه',memberHistoryEnd:'آخرین نمونه',memberHistoryInsufficient:'برای محاسبه رشد حداقل دو روز متفاوت لازم است.',memberHistoryEmpty:'هنوز نمونه‌ای ثبت نشده است.',memberHistoryUnavailable:'سابقه تأییدشده دریافت نشد.'},
+ ckb:{memberHistoryTitle:'مێژووی ڕاستەقینەی ژمارەی ئەندامان',memberHistoryNote:'تا ٩٠ ڕۆژ بە کاتی جیهانی؛ تەنها دوا داواکاریی سەرکەوتووی دەستی یان خۆکاری هەر ڕۆژ تۆمار دەکرێت. ١٤ نموونەی دوایی پیشان دەدرێن؛ ڕۆژە نەپێوراوەکان خەمڵاندن ناکرێن.',memberHistoryGrowth:'گۆڕانی خالص لە ڕۆژە تۆمارکراوەکان',memberHistoryStart:'یەکەم نموونە',memberHistoryEnd:'دوا نموونە',memberHistoryInsufficient:'بۆ هەژمارکردنی گەشە لانیکەم دوو ڕۆژی جیاواز پێویستە.',memberHistoryEmpty:'هێشتا هیچ نموونەیەک تۆمار نەکراوە.',memberHistoryUnavailable:'مێژووی پشتڕاستکراو وەرنەگیرا.'}
 };
-const M=k=>memberHistoryCopy[lang][k]??memberCountCopy[lang][k]??scheduleCancelCopy[lang][k]??draftManageCopy[lang][k]??manualCopy[lang][k]??publicBotCopy[lang][k]??bluepalPlanCopy[lang][k]??providerInspectionCopy[lang][k]??noticeCopy[lang][k]??ownerSetupCopy[lang][k]??plannerCopy[lang][k]??financeReportCopy[lang][k]??deliveryCopy[lang][k]??setupReadinessCopy[lang][k]??sourceYieldCopy[lang][k]??proposalCopy[lang][k]??monitorCopy[lang][k]??adminControlCopy[lang][k]??readinessCopy[lang][k]??supportCopy[lang][k]??sampleCopy[lang][k]??commerceCopy[lang][k]??profileCopy[lang][k]??aiSourceCopy[lang][k]??reviewCopy[lang][k]??adminCopy[lang][k]??mutationCopy[lang][k]??authCopy[lang][k]??k;
+const memberSamplingCopy={
+ en:{'member-sampling':'Daily member history',samplingNote:'Review saved member counts without querying Telegram. Optional daily recording checks access and entitlement; it never reads member identities, posts or reactions.',samplingChannel:'Channel',samplingActive:'Daily recording enabled (subject to access and subscription)',samplingInactive:'Daily recording disabled',samplingAttempt:'Latest attempt (UTC)',samplingObserved:'Recorded',samplingClaimed:'Started; outcome not recorded',samplingUnavailable:'Unavailable',samplingNever:'No automatic attempts yet.',samplingEnable:'Enable daily recording',samplingStop:'Stop daily recording',samplingConfirm:'Confirm change',samplingConfirmEnable:'I agree to one automatic aggregate count attempt per UTC day for this channel.',samplingConfirmStop:'Stop new automatic counts; previous history is kept. An in-progress read may finish without saving a new sample after stopping.',samplingNotEligible:'An active subscription and verified channel are needed to enable recording.',samplingReload:'Refresh saved data',samplingSaved:'Daily recording setting saved.',samplingConflict:'Setting changed or access is unavailable. Check current status before trying again.'},
+ fa:{'member-sampling':'روند اعضا و ثبت روزانه',samplingNote:'سابقه ذخیره‌شده را بدون استعلام جدید تلگرام ببینید. ثبت روزانه اختیاری است و فقط تعداد کلی اعضا را با بررسی اشتراک و دسترسی می‌گیرد؛ هویت، پست و واکنش افراد دریافت نمی‌شود.',samplingChannel:'کانال',samplingActive:'ثبت روزانه فعال (مشروط به اشتراک و دسترسی معتبر)',samplingInactive:'ثبت روزانه غیرفعال',samplingAttempt:'آخرین تلاش (UTC)',samplingObserved:'ثبت شد',samplingClaimed:'آغاز شد؛ نتیجه ثبت نشده',samplingUnavailable:'دریافت ناموفق',samplingNever:'هنوز تلاش خودکاری انجام نشده است.',samplingEnable:'فعال‌سازی ثبت روزانه',samplingStop:'توقف ثبت روزانه',samplingConfirm:'تأیید تغییر',samplingConfirmEnable:'موافقم روزانه حداکثر یک تلاش خودکار برای شمارش کلی اعضای این کانال انجام شود.',samplingConfirmStop:'ثبت خودکار جدید متوقف شود؛ سابقه قبلی حفظ می‌شود. استعلام در حال انجام ممکن است تمام شود، اما پس از توقف نمونه جدیدی ذخیره نمی‌شود.',samplingNotEligible:'برای فعال‌سازی، اشتراک معتبر و کانال تأییدشده لازم است.',samplingReload:'تازه‌سازی داده‌های ثبت‌شده',samplingSaved:'تنظیم ثبت روزانه ذخیره شد.',samplingConflict:'تنظیم یا دسترسی تغییر کرده است؛ پیش از تلاش دوباره وضعیت فعلی را بررسی کنید.'},
+ ckb:{'member-sampling':'گۆڕانی ژمارەی ئەندامان و تۆماری ڕۆژانە',samplingNote:'مێژووی پاشەکەوتکراو ببینە بێ داواکاریی نوێ لە تێلێگرام. تۆماری ڕۆژانە ئارەزوومەندانەیە و تەنها ژمارەی گشتی لەگەڵ پشکنینی ماف و بەشداریکردن وەردەگرێت؛ ناسنامە، پۆست و کاردانەوە وەرناگیرێن.',samplingChannel:'کەناڵ',samplingActive:'تۆمارکردنی ڕۆژانە چالاکە (بە ماف و بەشداریکردنی دروست)',samplingInactive:'تۆمارکردنی ڕۆژانە ناچالاکە',samplingAttempt:'دوا هەوڵ (UTC)',samplingObserved:'تۆمار کرا',samplingClaimed:'دەستی پێکرد؛ ئەنجام تۆمار نەکرا',samplingUnavailable:'بەردەست نەبوو',samplingNever:'هێشتا هەوڵی خۆکار نەدراوە.',samplingEnable:'چالاککردنی تۆماری ڕۆژانە',samplingStop:'ڕاگرتنی تۆماری ڕۆژانە',samplingConfirm:'پشتڕاستکردنەوەی گۆڕان',samplingConfirmEnable:'ڕازیم زۆرترین جارێک لە ڕۆژێکدا ژمارەی گشتیی ئەندامانی ئەم کەناڵە بپێورێت.',samplingConfirmStop:'تۆماری خۆکار ڕابگیرێت؛ مێژووی پێشوو دەپارێزرێت. پشکنینی دەستپێکراو لەوانەیە تەواو بێت، بەڵام دوای ڕاگرتن تۆمار ناکرێت.',samplingNotEligible:'بەشداریکردنی چالاک و کەناڵی پشتڕاستکراوە پێویستە.',samplingReload:'نوێکردنەوەی زانیاریی تۆمارکراو',samplingSaved:'ڕێکخستنی تۆماری ڕۆژانە پاشەکەوت کرا.',samplingConflict:'ڕێکخستن یان ماف گۆڕاوە؛ دۆخەکە بپشکنە.'}
+};
+const M=k=>memberSamplingCopy[lang][k]??memberHistoryCopy[lang][k]??memberCountCopy[lang][k]??scheduleCancelCopy[lang][k]??draftManageCopy[lang][k]??manualCopy[lang][k]??publicBotCopy[lang][k]??bluepalPlanCopy[lang][k]??providerInspectionCopy[lang][k]??noticeCopy[lang][k]??ownerSetupCopy[lang][k]??plannerCopy[lang][k]??financeReportCopy[lang][k]??deliveryCopy[lang][k]??setupReadinessCopy[lang][k]??sourceYieldCopy[lang][k]??proposalCopy[lang][k]??monitorCopy[lang][k]??adminControlCopy[lang][k]??readinessCopy[lang][k]??supportCopy[lang][k]??sampleCopy[lang][k]??commerceCopy[lang][k]??profileCopy[lang][k]??aiSourceCopy[lang][k]??reviewCopy[lang][k]??adminCopy[lang][k]??mutationCopy[lang][k]??authCopy[lang][k]??k;
 const publicCopy={
  en:{title:'Sign in to your workspace',intro:'Administrators can use their enrolled credentials and authenticator code.',art:'Your intelligent channel administrator',artSub:'One workspace for channel management.',customer:'Channel owner?',customerDetail:'Open the official customer bot Mini App in Telegram to access your account.',retry:'Check connection again',private:'Private access · two-factor authentication'},
  fa:{title:'ورود به سرویس اشتراکی',intro:'مدیران ثبت‌شده با نام کاربری، رمز عبور و کد احراز هویت وارد شوند.',art:'مدیریت هوشمند کانال',artSub:'فضای کاری اختصاصی برای مدیریت کانال‌های شما',customer:'مالک کانال هستید؟',customerDetail:'برای دسترسی به حساب مشتریان، مینی‌اپ رسمی ربات را در تلگرام باز کنید.',retry:'بررسی دوباره اتصال',private:'دسترسی خصوصی · احراز هویت دومرحله‌ای'},
@@ -1632,6 +1678,19 @@ function renderTable(data){
 }
 const deliveryLabels={sent:'deliverySent',failed:'deliveryFailed',uncertain:'deliveryUncertain',rateLimited:'deliveryRateLimited',avgSentLatencyMs:'deliveryLatency'};
 function localDateInput(iso){const date=new Date(iso);if(!Number.isFinite(date.getTime()))return '';const pad=n=>String(n).padStart(2,'0');return date.getFullYear()+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+'T'+pad(date.getHours())+':'+pad(date.getMinutes());}
+function renderMemberHistory(observation){
+   const history=el('section','metric-section');history.append(el('h3','group-heading',M('memberHistoryTitle')),el('p','form-note',M('memberHistoryNote')));
+   if(!observation.history?.length)history.append(el('p','form-note',M(Array.isArray(observation.history)?'memberHistoryEmpty':'memberHistoryUnavailable')));
+   else{
+    if(observation.growth===null)history.append(el('p','form-note',M('memberHistoryInsufficient')));
+    else history.append(el('div','metric-label',M('memberHistoryGrowth')),el('div','metric-value',(observation.growth>0?'+':'')+numberText(observation.growth)),
+     el('p','form-note',M('memberHistoryStart')+': '+displayCell(observation.history[0].observedAt,'created_at')+' · '+M('memberHistoryEnd')+': '+displayCell(observation.history.at(-1).observedAt,'created_at')));
+    const scroll=el('div','table-scroll');scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label',M('memberHistoryTitle'));
+    const table=el('table'),thead=el('thead'),header=el('tr');for(const key of ['memberCountObserved','channel-members']){const th=el('th','',M(key));th.scope='col';header.append(th);}thead.append(header);table.append(thead);
+    const tbody=el('tbody');for(const point of observation.history.slice(-14).reverse()){const row=el('tr');row.append(el('td','',displayCell(point.observedAt,'created_at')),el('td','',numberText(point.count)));tbody.append(row);}table.append(tbody);scroll.append(table);history.append(scroll);
+   }
+ return history;
+}
 async function openMemberCount(){
  const identity=session,generation=requestCounter;
  const fresh=()=>identity===session&&current?.id==='analytics'&&generation===requestCounter;
@@ -1654,20 +1713,60 @@ async function openMemberCount(){
    const observation=await fetchMemberCount(id,identity,globalThis.fetch,AbortSignal.timeout(25000));
    if(!fresh()||!view.dialog.open)return;
    result.append(el('div','metric-label',M('channel-members')),el('div','metric-value',numberText(observation.count)),el('p','metric-description',M('memberCountObserved')+': '+displayCell(observation.observedAt,'created_at')));
-   const history=el('section','metric-section');history.append(el('h3','group-heading',M('memberHistoryTitle')),el('p','form-note',M('memberHistoryNote')));
-   if(!observation.history?.length)history.append(el('p','form-note',M('memberHistoryUnavailable')));
-   else{
-    if(observation.growth===null)history.append(el('p','form-note',M('memberHistoryInsufficient')));
-    else history.append(el('div','metric-label',M('memberHistoryGrowth')),el('div','metric-value',(observation.growth>0?'+':'')+numberText(observation.growth)),
-     el('p','form-note',M('memberHistoryStart')+': '+displayCell(observation.history[0].observedAt,'created_at')+' · '+M('memberHistoryEnd')+': '+displayCell(observation.history.at(-1).observedAt,'created_at')));
-    const scroll=el('div','table-scroll');scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label',M('memberHistoryTitle'));
-    const table=el('table'),thead=el('thead'),header=el('tr');for(const key of ['memberCountObserved','channel-members']){const th=el('th','',M(key));th.scope='col';header.append(th);}thead.append(header);table.append(thead);
-    const tbody=el('tbody');for(const point of observation.history.slice(-14).reverse()){const row=el('tr');row.append(el('td','',displayCell(point.observedAt,'created_at')),el('td','',numberText(point.count)));tbody.append(row);}table.append(tbody);scroll.append(table);history.append(scroll);
-   }
+   const history=renderMemberHistory(observation);
    result.append(history);result.hidden=false;view.notify('');
   }catch(err){if(fresh()&&view.dialog.open)view.notify(M(err.status===429?'memberCountRate':err.status===403?'memberCountDenied':'memberCountUnavailable'),true);}
   finally{if(view.dialog.open){view.setBusy(false);channel.disabled=false;view.save.disabled=!fresh();}}
  });
+}
+async function openMemberSampling(){
+ const identity=session,generation=requestCounter;
+ const fresh=()=>identity===session&&current?.id==='analytics'&&generation===requestCounter;
+ if(!fresh()||!customerRoles.includes(roleKey(identity?.user?.role))||document.querySelector('.action-drawer'))return;
+ const view=actionDialog('member-sampling');view.dialog.classList.add('member-sampling-drawer');view.form.insertBefore(el('p','form-note',M('samplingNote')),view.response);
+ view.save.textContent=M('samplingEnable');view.notify(M('request'));let rows;
+ try{rows=await fetchMemberSamplingChannels(identity,globalThis.fetch,AbortSignal.timeout(10000));}
+ catch{if(fresh()&&view.dialog.open)view.notify(T('network'),true);return;}
+ if(!fresh()||!view.dialog.open)return;
+ if(!rows.length){view.notify(M('memberCountNoChannel'));return;}
+ const channel=view.addField('samplingChannel','select',{required:true},[['',M('select')],...rows.map(r=>[r.id,(r.title||r.id)+' · '+r.id])]);
+ const panel=el('section','metric-section sampling-panel');panel.setAttribute('aria-live','polite');view.form.insertBefore(panel,view.response);
+ const refresh=el('button','secondary compact',M('samplingReload'));refresh.type='button';refresh.disabled=true;view.form.insertBefore(refresh,view.response);
+ const confirm=view.addField('samplingConfirm','checkbox',{checked:false});confirm.disabled=true;
+ let state=null,epoch=0,busy=false;
+ const selected=()=>rows.some(r=>r.id===channel.value);
+ function action(){
+  confirm.disabled=busy||!state||!state.enabled&&!state.eligible;
+  view.save.disabled=!fresh()||busy||!state||state.channelId!==channel.value||confirm.disabled||!confirm.checked;
+  view.save.textContent=M(state?.enabled?'samplingStop':'samplingEnable');
+  confirm.parentElement.children[0].textContent=M(state?(state.enabled?'samplingConfirmStop':'samplingConfirmEnable'):'samplingConfirm');
+ }
+ function draw(){
+  panel.replaceChildren();
+  if(state){const badge=el('p','record-status',M(state.enabled?'samplingActive':'samplingInactive'));badge.dataset.value=state.enabled?'active':'inactive';panel.append(badge);
+   panel.append(el('p','form-note',state.lastAttemptDay?M('samplingAttempt')+': '+state.lastAttemptDay+' · '+M(({observed:'samplingObserved',claimed:'samplingClaimed',unavailable:'samplingUnavailable'})[state.lastResult]):M('samplingNever')));
+   if(!state.eligible)panel.append(el('p','form-note',M('samplingNotEligible')));
+   panel.append(renderMemberHistory(state));}
+  action();
+ }
+ async function load(){
+  if(busy)return;const id=channel.value,stamp=++epoch;state=null;confirm.checked=false;refresh.disabled=true;draw();view.notify('');
+  if(!selected())return;
+  view.notify(M('request'));
+  try{const r=await fetchMemberSampling(id,identity,globalThis.fetch,AbortSignal.timeout(10000));if(!fresh()||!view.dialog.open||stamp!==epoch||channel.value!==id)return;state=r;draw();view.notify('');}
+  catch(err){if(fresh()&&view.dialog.open&&stamp===epoch)view.notify(M(err.status===403?'memberCountDenied':'memberCountUnavailable'),true);}
+  finally{if(fresh()&&view.dialog.open&&stamp===epoch)refresh.disabled=!selected()||busy;}
+ }
+ channel.addEventListener('change',load);refresh.addEventListener('click',()=>busy?undefined:load());confirm.addEventListener('change',action);draw();view.notify('');
+ view.form.addEventListener('submit',async e=>{
+  e.preventDefault();const s=state;if(!fresh()||!view.dialog.open||busy||!s||s.channelId!==channel.value||!confirm.checked||view.save.disabled)return;
+  busy=true;view.setBusy(true);channel.disabled=true;refresh.disabled=true;confirm.disabled=true;view.notify(M('saving'));
+  try{const updated=await setMemberSampling({channelId:s.channelId,enabled:!s.enabled,revision:s.revision,confirm:true},identity,globalThis.fetch,AbortSignal.timeout(25000));
+   if(!fresh()||!view.dialog.open||channel.value!==s.channelId)return;state=updated;confirm.checked=false;draw();view.notify(M('samplingSaved'));
+  }catch(err){if(fresh()&&view.dialog.open){state=null;confirm.checked=false;draw();view.notify(M(err.status===429?'memberCountRate':err.status===403?'memberCountDenied':'samplingConflict'),true);}}
+  finally{busy=false;if(view.dialog.open){view.setBusy(false);channel.disabled=false;refresh.disabled=!selected();action();}}
+ });
+ if(rows.length===1){channel.value=rows[0].id;await load();}
 }
 async function openAnalyticsFilter(data){
  const identity=session;if(!customerRoles.includes(roleKey(identity?.user?.role))||current?.id!=='analytics'||document.querySelector('.action-drawer'))return;
@@ -1751,7 +1850,7 @@ function renderFinanceReport(data){
  if(!data.ledger.items.length)ledger.append(el('p','form-note',M('financeLedgerEmpty')));else{const scroll=el('div','table-scroll');scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label',M('financeLedger'));const table=el('table'),thead=el('thead'),header=el('tr'),keys=['eventType','eventAt',...(admin?['tenantId']:[]),'orderId','planId','planVersionId','planName','amountXtr'];for(const key of keys){const th=el('th','',M(key));th.scope='col';header.append(th);}thead.append(header);table.append(thead);const tbody=el('tbody');for(const item of data.ledger.items){const tr=el('tr');for(const key of keys)tr.append(el('td','',key==='eventType'?M(item[key]):key==='amountXtr'?financeNumber(item[key],lang):displayCell(item[key],key)));tbody.append(tr);}table.append(tbody);scroll.append(table);ledger.append(scroll);}wrapper.append(ledger);return wrapper;
 }
 function renderDeliveryAnalytics(data){
- const wrapper=el('section','overview-card analytics-overview'),heading=el('div','overview-header'),title=el('div');title.append(el('h2','',M('deliveryTitle')),el('p','',M('deliveryNote')));heading.append(title);const filter=el('button','secondary compact',M('deliveryFilters'));filter.type='button';filter.addEventListener('click',()=>openAnalyticsFilter(data));heading.append(filter);const members=el('button','secondary compact',M('channel-members'));members.type='button';members.addEventListener('click',openMemberCount);heading.append(members);wrapper.append(heading);
+ const wrapper=el('section','overview-card analytics-overview'),heading=el('div','overview-header'),title=el('div');title.append(el('h2','',M('deliveryTitle')),el('p','',M('deliveryNote')));heading.append(title);const actions=el('div','analytics-actions');const filter=el('button','secondary compact',M('deliveryFilters'));filter.type='button';filter.addEventListener('click',()=>openAnalyticsFilter(data));actions.append(filter);const members=el('button','secondary compact',M('channel-members'));members.type='button';members.addEventListener('click',openMemberCount);actions.append(members);const daily=el('button','secondary compact',M('member-sampling'));daily.type='button';daily.addEventListener('click',openMemberSampling);actions.append(daily);heading.append(actions);wrapper.append(heading);
  if(!data.confirmed){wrapper.append(el('p','form-note',M('deliveryUnavailable')));return wrapper;}
  wrapper.append(el('p','form-note',M('deliveryPeriod')+': '+displayCell(data.from,'from')+' ← '+displayCell(data.to,'to')+' · '+displayCell(data.timezone,'timezone')));
  const metrics=el('div','metrics');for(const key of [...analyticsOutcomeKeys,'avgSentLatencyMs']){const card=el('article','metric');card.append(el('div','metric-label',M(deliveryLabels[key])),el('div','metric-value',data.totals[key]===null?'—':numberText(data.totals[key])+(key==='avgSentLatencyMs'?(lang==='fa'?' میلی‌ثانیه':' ms'):'')),el('p','metric-description',data.totals[key]===null?M('deliveryNoMetric'):M('deliveryTitle')));if(data.totals[key]===null)card.classList.add('metric-unavailable');metrics.append(card);}wrapper.append(metrics);
