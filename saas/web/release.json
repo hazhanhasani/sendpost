@@ -1,17 +1,17 @@
 {
-  "version": "0.1.12",
+  "version": "0.1.13",
   "changes": {
     "fa": [
-      "انتخاب مدل‌های متنی قیمت‌دار از فهرست رسمی ذخیره‌شده و تکمیل خودکار قیمت‌های ورودی و خروجی اضافه شد.",
-      "فهرست قدیمی یا متعلق به کلید قبلی پیشنهاد نمی‌شود؛ انتخاب مدل هیچ پردازش پولی یا فعال‌سازی خودکاری انجام نمی‌دهد."
+      "ایجاد، ویرایش و بایگانی پیش‌نویس متنی دستی در پنل مشتری و مینی‌اپ یکپارچه شد.",
+      "از تغییر هم‌زمان، محتوای تکراری، دسترسی بین حساب‌ها و دستکاری پیش‌نویس بررسی‌شده یا صف انتشار جلوگیری می‌شود."
     ],
     "ckb": [
-      "هەڵبژاردنی مۆدێلی دەقی نرخدار لە لیستی فەرمی تۆمارکراو و پڕکردنەوەی نرخ زیاد کرا.",
-      "لیستی کۆن یان لیستی کلیلی پێشوو پیشان نادرێت؛ هەڵبژاردن پردازش یان خەرجی چالاک ناکات."
+      "دروستکردن و دەستکاریکردن و تۆمارکردنی ڕەشنووسی دەقی دەستی لە پانێڵ و مینی ئەپدا یەکخرا.",
+      "گۆڕینی هاوکات و دووبارەبوونەوە و دەستگەیشتنی نادروست ڕێگری لێ دەکرێت."
     ],
     "en": [
-      "Choose priced chat models from the saved official catalog with input/output prices prefilled.",
-      "Expired or rotated-key observations are not suggested; selection does not enable models or run paid inference."
+      "Create, edit and archive unqueued manual text drafts in the customer dashboard and Mini App.",
+      "Protect against concurrent changes, duplicate content, cross-tenant access and tampering with reviewed or queued drafts."
     ]
   }
 }

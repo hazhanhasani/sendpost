@@ -153,3 +153,16 @@ test('successful receipt cannot reach future bot without durable recovery config
  let called=false;const server=createServer(createHandler({store:{},redis:{},ready:async()=>{},sessionKey:secret,origin:'https://example.test',bot:{handleUpdate:async()=>{called=true;return {status:'payment_recorded'}}},webhookSecret:'fixture-secret'}));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));try{const r=await fetch('http://127.0.0.1:'+server.address().port+'/subscription/telegram',{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':'fixture-secret'},body:JSON.stringify({update_id:1,message:{successful_payment:{fixture:true}}})});assert.equal(r.status,503);assert.equal(called,false)}finally{await new Promise(r=>server.close(r))}
 });
+
+test('draft management route requires authenticated CSRF and uses authenticated tenant only',async()=>{
+ const {readSession}=await import('../core/auth.js');const seen=[];
+ const server=createServer(createHandler({store:{getCustomer:async()=>user},redis:{incr:async()=>1,expire:async()=>true},ready:async()=>{},sessionKey:secret,origin:'https://example.test',customerActions:async(u,section,input)=>{seen.push({tenant:u.tenantId,actor:u.id,section,input});return {ok:true}}}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/subscription/api/draft-manage',token=createSession('42',secret),cookie='sp_session='+token;
+ const input={action:'edit',channelId:'-100123',postId:'d1',expectedBody:'Old',body:'New'},opts={method:'POST',headers:{cookie,origin:'https://example.test','content-type':'application/json'},body:JSON.stringify(input)};
+ try{
+  assert.equal((await fetch(url,{...opts,headers:{origin:'https://example.test','content-type':'application/json'}})).status,401);
+  assert.equal((await fetch(url,opts)).status,400);assert.equal(seen.length,0);
+  assert.equal((await fetch(url,{...opts,headers:{...opts.headers,'x-csrf-token':readSession(token,secret).csrf}})).status,200);
+  assert.deepEqual(seen,[{tenant:'tenant-a',actor:'42',section:'draft-manage',input}]);
+ }finally{await new Promise(r=>server.close(r))}
+});
