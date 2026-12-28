@@ -1,3 +1,4 @@
+import {reportText,reportPanel,canReports,openReports,handleReportAction} from './report-menu.js';
 import {aiDraftText,aiDraftPanel,canAIDrafts,openAIDrafts,handleAIDraftAction} from './ai-draft-menu.js';
 import {channelSettingsText,channelSettingsPanel,canChannelSettings,openChannelSettings,handleChannelSettingsAction} from './channel-settings-menu.js';
 import {sourceText,sourcePanel,handleSourceAction,canSourceMenu,openSources} from './source-menu.js';
@@ -34,12 +35,12 @@ const extraCopy={
  ckb:{dashboard:'پانێڵەکەم بکەرەوە',catalog:'پلانەکان',contact:'ناردنی تیکەت',write:'پەیامەکەت بنووسە. وشەی نهێنی و زانیاریی کارتی بانکی مەنووسە.',saved:'پەیامەکەت تۆمار کرا. وەڵام لە بەشی پشتگیریی پانێڵەکەت ببینە.',pending:'داواکاریی کەناڵەکەت تۆمار کرا. تا بەشداریکردن و پشکنینەوەی مۆڵەتەکان هیچ بڵاو ناکرێتەوە.',empty:'هێشتا هیچ کەناڵێک تۆمار نەکراوە.',noSales:'هێشتا کڕین و نوێکردنەوە بە ئەستێرە چالاک نییە. هیچ پارەیەک وەرناگیرێت.',startOver:'سەرەکی',noPlans:'هێشتا هیچ پلانێک بۆ کڕین بەردەست نییە.'},
  en:{dashboard:'Open my dashboard',catalog:'Plans',contact:'New ticket',write:'Write your support request in one message. Leave out passwords and card details.',saved:'Ticket saved. See Support in your dashboard for replies.',pending:'Channel request saved. Publishing requires an active subscription and a fresh permission check.',empty:'No channels yet.',noSales:'Stars purchases and renewals are currently unavailable. No charge will be made.',startOver:'Main menu',noPlans:'No plan is available for purchase yet.'}
 };
-const textOf = (s,k)=>aiDraftText(s,k)??channelSettingsText(s,k)??(k.startsWith('src')?sourceText(s,k):undefined)??manualText(s,k)??supportText(s,k)??calendarText(s,k)??draftText(s,k)??extraCopy[s.locale]?.[k]??copy[s.locale]?.[k]??profileText(s.locale,k)??copy.en[k]??k;
+const textOf = (s,k)=>reportText(s,k)??aiDraftText(s,k)??channelSettingsText(s,k)??(k.startsWith('src')?sourceText(s,k):undefined)??manualText(s,k)??supportText(s,k)??calendarText(s,k)??draftText(s,k)??extraCopy[s.locale]?.[k]??copy[s.locale]?.[k]??profileText(s.locale,k)??copy.en[k]??k;
 const localized = (s,item)=>labelFor(s.locale,item);
 const bounded = (value,max=120)=>typeof value==='string'?clipUtf16(value.trim().replace(/[\u0000-\u001f\u007f]/g,' '),max):'';
 const rows = (items,width=2)=>{const a=[];for(let i=0;i<items.length;i+=width)a.push(items.slice(i,i+width));return a};
 const sectionGroups = {subscription:['catalog','buy','renew','wallet','referrals'],content:['manage','profiles','ai','schedule','drafts','sources'],analytics:['reports'],settings:['channelSettings','uiLanguage']};
-const backStages={aiHome:'content',aiChannels:'aiHome',aiConfirm:'aiChannels',aiHistory:'aiHome',aiResult:'aiHome',chList:'settings',chDetail:'chList',chInput:'chDetail',chReview:'chInput',chPauseReview:'chDetail',srcList:'content',srcChannel:'srcList',srcKind:'srcChannel',srcInput:'srcKind',srcPreview:'srcInput',srcDetail:'srcList',srcRevokeReview:'srcDetail',srcRights:'srcDetail',srcEvidence:'srcRights',srcDays:'srcEvidence',srcAge:'srcDays',srcConsentReview:'srcAge',manualList:'section',manualReview:'manualList',manualInput:'manualReview',manualEditReview:'manualInput',manualDiscardReview:'manualReview',supportThread:'support',supportReplyInput:'supportThread',supportReplyReview:'supportReplyInput',calendar:'content',calendarReview:'calendar',reviewChannel:'channels',draftInput:'section',draftReview:'draftInput',write:'support',requested:'home',existingChannels:'subscription',register:'locale',topic:'home',channel:'topic',verify:'channel',contentLanguage:'verify',style:'contentLanguage',source:'style',types:'source',plans:'types',payment:'plans',preview:'payment',section:'home',subscription:'home',content:'home',analytics:'home',settings:'home',support:'home',account:'home',channels:'home',changeLocale:'settings',customLanguage:'contentLanguage',profileChannels:'content',profileEdit:'profileChannels',profileField:'profileEdit'};
+const backStages={reportList:'analytics',reportDetail:'reportList',aiHome:'content',aiChannels:'aiHome',aiConfirm:'aiChannels',aiHistory:'aiHome',aiResult:'aiHome',chList:'settings',chDetail:'chList',chInput:'chDetail',chReview:'chInput',chPauseReview:'chDetail',srcList:'content',srcChannel:'srcList',srcKind:'srcChannel',srcInput:'srcKind',srcPreview:'srcInput',srcDetail:'srcList',srcRevokeReview:'srcDetail',srcRights:'srcDetail',srcEvidence:'srcRights',srcDays:'srcEvidence',srcAge:'srcDays',srcConsentReview:'srcAge',manualList:'section',manualReview:'manualList',manualInput:'manualReview',manualEditReview:'manualInput',manualDiscardReview:'manualReview',supportThread:'support',supportReplyInput:'supportThread',supportReplyReview:'supportReplyInput',calendar:'content',calendarReview:'calendar',reviewChannel:'channels',draftInput:'section',draftReview:'draftInput',write:'support',requested:'home',existingChannels:'subscription',register:'locale',topic:'home',channel:'topic',verify:'channel',contentLanguage:'verify',style:'contentLanguage',source:'style',types:'source',plans:'types',payment:'plans',preview:'payment',section:'home',subscription:'home',content:'home',analytics:'home',settings:'home',support:'home',account:'home',channels:'home',changeLocale:'settings',customLanguage:'contentLanguage',profileChannels:'content',profileEdit:'profileChannels',profileField:'profileEdit'};
 function screen(s,notice=''){
  let title=s.stage, a=[], extra='';
  const b=(action,label=textOf(s,action))=>({text:bounded(label,80),callback_data:'sp:'+s.revision+':'+action});
@@ -71,6 +72,7 @@ function screen(s,notice=''){
   case 'requested':title='pending';extra=s.draft?.channelTitle??'';break;
   case 'reviewChannel':extra=[s.reviewing.title,s.reviewing.id,s.reviewing.summary].join('\n');a=[[b('connect')]];break;
   case 'draftInput':extra=s.composition.title;break;
+  case 'reportList':case 'reportDetail':({title,extra,a}=reportPanel(s,b));break;
   case 'aiHome':case 'aiChannels':case 'aiConfirm':case 'aiHistory':case 'aiResult':({title,extra,a}=aiDraftPanel(s,b));break;
   case 'chList':case 'chDetail':case 'chInput':case 'chReview':case 'chPauseReview':({title,extra,a}=channelSettingsPanel(s,b));break;
   case 'srcList':case 'srcChannel':case 'srcKind':case 'srcInput':case 'srcPreview':case 'srcDetail':case 'srcRevokeReview':case 'srcRights':case 'srcEvidence':case 'srcDays':case 'srcAge':case 'srcConsentReview':({title,extra,a}=sourcePanel(s,b));break;
@@ -135,7 +137,7 @@ export function createCustomerBot({store,telegram,billing,content,miniApp}){
  assertAdapter(telegram,['call']);assertAdapter(billing,['startCheckout','isEntitled','preCheckout','successfulPayment']);assertAdapter(content,['preview']);
  async function show(s,userId,notice='',newMessage=false){
    const data={chat_id:Number(userId),...screen(s,notice)};
-   if(miniApp&&['home','account','channels','content','support','section','analytics','settings','requested','calendar','supportThread','srcList','srcDetail','chList','chDetail','aiHome','aiHistory','aiResult'].includes(s.stage))
+   if(miniApp&&['home','account','channels','content','support','section','analytics','settings','requested','calendar','supportThread','srcList','srcDetail','chList','chDetail','aiHome','aiHistory','aiResult','reportList','reportDetail'].includes(s.stage))
      data.reply_markup.inline_keyboard.push([{text:textOf(s,'dashboard'),web_app:{url:miniApp}}]);
    if(!newMessage&&Number.isSafeInteger(s.messageId)){
      await telegram.call('editMessageText',{...data,message_id:s.messageId});
@@ -147,13 +149,14 @@ export function createCustomerBot({store,telegram,billing,content,miniApp}){
    s.planPage=0;s.stage='plans';
  }
  async function section(userId,section,s){
-   clearEditor(s);if(section==='ai'&&canAIDrafts(store))return openAIDrafts(s,store,userId);if(section==='channelSettings'&&canChannelSettings(store))return openChannelSettings(s,store,userId);if(section==='sources'&&canSourceMenu(store))return openSources(s,store,userId);if(section==='schedule'&&store.schedulePage&&store.scheduleReview&&store.cancelSchedule)return openCalendar(s,store,userId);s.stage='section';s.section=section;
+   clearEditor(s);if(section==='reports'&&canReports(store))return openReports(s,store,userId);if(section==='ai'&&canAIDrafts(store))return openAIDrafts(s,store,userId);if(section==='channelSettings'&&canChannelSettings(store))return openChannelSettings(s,store,userId);if(section==='sources'&&canSourceMenu(store))return openSources(s,store,userId);if(section==='schedule'&&store.schedulePage&&store.scheduleReview&&store.cancelSchedule)return openCalendar(s,store,userId);s.stage='section';s.section=section;
    if(section==='manage'&&store.composeOptions)s.composeOptions=await store.composeOptions(userId);
    if(section==='drafts')s.manualAvailable=canManualDrafts(store);
    s.sectionText=typeof store.getSection==='function'?clipUtf16(String(await store.getSection({userId,section})||''),3000)||textOf(s,'unavailable'):textOf(s,'unavailable');
  }
  function assertStage(s,step){return s.stage===step}
  async function handleAction(s,action,message,userId,updateId){
+   const reportAction=await handleReportAction({s,store,id:userId,action,check:id=>verifiedChannel(telegram,id,userId)});if(reportAction!==null)return reportAction;
    const aiAction=await handleAIDraftAction({s,store,id:userId,action,check:id=>verifiedChannel(telegram,id,userId)});if(aiAction!==null)return aiAction;
    const settingsAction=await handleChannelSettingsAction({s,store,id:userId,action,message,check:id=>verifiedChannel(telegram,id,userId)});if(settingsAction!==null)return settingsAction;
    const sourceAction=await handleSourceAction({s,store,id:userId,action,message,check:id=>verifiedChannel(telegram,id,userId)});if(sourceAction!==null)return sourceAction;
@@ -372,6 +375,8 @@ export function createCustomerBot({store,telegram,billing,content,miniApp}){
    if(await store.saveSession(userId,s,before)!==true)return {status:'conflict'};
    let notice='';
    if(!start&&m?.text==='/menu'&&await store.getCustomer?.(userId)){clearEditor(s);s.stage='home'}
+   else if(start&&s.stage==='reportDetail')notice=await handleReportAction({s,store,id:userId,action:'report-refresh',check:id=>verifiedChannel(telegram,id,userId)})??'unavailable';
+   else if(start&&s.stage==='reportList'&&canReports(store))notice=await openReports(s,store,userId,s.reportOffset??0);
    else if(!start){
      const resume=structuredClone(s);
      try{notice=await handleAction(s,action,m,userId,update.update_id)}
