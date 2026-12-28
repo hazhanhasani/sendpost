@@ -35,6 +35,7 @@ async function approvalRow(c,input,locked=true){
 // Existing manual internal service semantics remain unchanged.
 async function refreshAuthorized(c,input,row){
  if(input.expectedRevision!==undefined&&row.revision!==input.expectedRevision)return false;
+ if(input.expectedGrant!==undefined&&(!input.expectedGrant||['kind','uri','rights','revision','expiresAt','maxAgeHours'].some(k=>row[k]!==input.expectedGrant[k])))return false;
  if(input.runtimeRevision!==undefined&&(!input.scheduled||!['rss','website'].includes(row.kind)||!['license_verified','owner_provided','permission_granted'].includes(row.rights)||row.uri.includes('?')||!await sourceRuntimeRevision(c,input.time,input.runtimeRevision)))return false;
  if(!input.scheduled&&!input.requireSubscription)return true;
  if(input.scheduled&&!await one(c,"SELECT name FROM saas_feature_flags WHERE name='source_refresh' AND enabled FOR SHARE"))return false;
@@ -130,6 +131,7 @@ export function createSourceRepository(pool){
    const row=await approvalRow(c,input);
    if(!row||row.revision!==input.revision||!await refreshAuthorized(c,input,row)||!Array.isArray(input.samples)||input.samples.length>20||
       (input.actorId!=null?!directKinds.has(row.kind):!networkKinds.has(row.kind))||input.samples.some(s=>!safeSample(s,row)))return null;
+   if(input.requireFresh===true&&input.samples.some(s=>s.freshness!=='fresh'||!s.attribution||!Number.isFinite(Date.parse(s.publishedAt))||Date.parse(s.publishedAt)<input.time-row.maxAgeHours*3600000||Date.parse(s.publishedAt)>input.time))return null;
    let inserted=0,duplicates=0,skipped=0;
    // Bounded per-source retention; consent withdrawal removes all content.
    await c.query('DELETE FROM saas_source_samples WHERE tenant_id=$1 AND channel_id=$2 AND source_id=$3 AND observed_at<$4',[input.tenantId,input.channelId,input.sourceId,new Date(input.time-30*86400000)]);

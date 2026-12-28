@@ -1,17 +1,17 @@
 {
-  "version": "0.1.29",
+  "version": "0.1.30",
   "changes": {
     "fa": [
-      "نمایش سابقه واقعی اعضا و تنظیم ثبت روزانه در پنل مشتری و مینی‌اپ، بدون استعلام جدید تلگرام.",
-      "فعال‌سازی با تأیید و بررسی دسترسی؛ امکان توقف حتی پس از قطع دسترسی یا پایان اشتراک."
+      "ثبت نمونهٔ متنی منابع تأییدشده مستقیماً از ربات مشتریان، با تاریخ واقعی انتشار و انتساب.",
+      "پیش‌نمایش، کنترل دسترسی و جلوگیری از ثبت تکراری؛ بدون دانلود یا انتشار خودکار."
     ],
     "ckb": [
-      "پیشاندانی مێژووی ڕاستەقینەی ئەندامان و ڕێکخستنی تۆماری ڕۆژانە لە پانێڵ و مینی ئەپ، بێ داواکاریی نوێ لە تێلێگرام.",
-      "چالاککردن بە پشتڕاستکردنەوە و پشکنینی ماف؛ ڕاگرتن تەنانەت دوای لەدەستدانی ماف یان بەشداریکردن."
+      "تۆمارکردنی نموونەی دەقی سەرچاوە پەسەندکراوەکان لە ڕۆبۆت، بە کاتی ڕاستەقینە و ناوی خاوەنی بەرهەم.",
+      "پێشبینی، پشکنینی دەسەڵات و ڕێگرتن لە تۆماری دووبارە؛ بێ داگرتن یان بڵاوکردنەوەی خۆکار."
     ],
     "en": [
-      "Stored member history and daily recording controls in the customer dashboard and Mini App, without a new Telegram lookup.",
-      "Explicit confirmation and access check for enabling; stop remains available after channel access or subscription expires."
+      "Submit text samples for approved sources directly in the customer bot, with an actual publication time and attribution.",
+      "Preview, permission checks and duplicate protection; no automatic download or publication."
     ]
   }
 }

@@ -4,6 +4,7 @@ import {reportId,reportOffset} from './report-menu.js';
 import {createBotDraftRequests} from './ai-draft-requests.js';
 import {createChannelSettings} from '../core/channel-settings.js';
 import {createSourceRepository} from '../sources/postgres.js';
+import {sourceSampleGrant,sourceSampleRequest} from './source-sample-menu.js';
 import {createSourceService} from '../sources/service.js';
 import {sourcePageSize,sourceMaxOffset,validSourceOffset,validSourceChoice,displaySourceReference,sourceConsentSnapshot,sourceConsentRequest} from './source-menu.js';
 import {normalizeSupportTicket,normalizeSupportThread,supportReplyText,validSupportOffset,validTicketId,supportPageSize,supportMaxOffset} from './support-menu.js';
@@ -36,7 +37,7 @@ export function createCustomerMenu(db,{checkoutEnabled=false,aiDraftEnabled=fals
  const sourceColumns=`s.id AS "sourceId",s.channel_id AS "channelId",s.kind,s.uri,c.title,s.permission,s.enabled,COALESCE(p.revision,0) AS revision,p.rights,p.expires_at AS "expiresAt",p.max_age_hours AS "maxAgeHours",
   CASE WHEN s.permission='approved' THEN CASE WHEN s.enabled AND p.review_state='approved' AND p.revoked_at IS NULL AND p.expires_at>now() AND p.kind=s.kind AND p.uri_snapshot=s.uri THEN 'approved' ELSE 'inactive' END ELSE s.permission END AS state`;
  const sourceJoin=' FROM saas_sources s JOIN saas_channels c ON c.tenant_id=s.tenant_id AND c.id=s.channel_id LEFT JOIN saas_source_permissions p ON p.tenant_id=s.tenant_id AND p.channel_id=s.channel_id AND p.source_id=s.id';
- const sourceView=r=>({sourceId:r.sourceId,channelId:r.channelId,title:safe(r.title),kind:r.kind,reference:displaySourceReference(r.kind,r.uri),state:r.state,consentSnapshot:sourceConsentSnapshot(r),rights:r.rights??null,expiresAt:r.expiresAt?new Date(r.expiresAt).toISOString():null,maxAgeHours:r.maxAgeHours??null});
+ const sourceView=r=>({sourceId:r.sourceId,channelId:r.channelId,title:safe(r.title),kind:r.kind,reference:displaySourceReference(r.kind,r.uri),state:r.state,consentSnapshot:sourceConsentSnapshot(r),rights:r.rights??null,expiresAt:r.expiresAt?new Date(r.expiresAt).toISOString():null,maxAgeHours:r.maxAgeHours??null,sampleGrant:sourceSampleGrant({...r,expiresAt:r.expiresAt?new Date(r.expiresAt).toISOString():null})});
 
  async function scope(userId){
   const u=await base.getCustomer(userId);
@@ -139,6 +140,15 @@ export function createCustomerMenu(db,{checkoutEnabled=false,aiDraftEnabled=fals
    if(!request)return {ok:false,code:'invalid_source_context'};
    const result=await sourceService.approve({...request,tenantId:u.tenantId,actorId:u.id,requireSubscription:true});
    return result?{ok:true}:{ok:false,code:'source_operation_denied'};
+  },
+  async ingestSourceSample(id,selected,draft){
+   const {u}=await scope(id),request=sourceSampleRequest(selected,draft);
+   if(!request)return {ok:false,code:'invalid_source_context'};
+   const plan=await activeChannels(db,u.tenantId,true);
+   if(!plan?.rows.some(row=>row.id===request.channelId&&row.verified))return {ok:false,code:'source_operation_denied'};
+   const result=await sourceService.ingestSupplied({...request,tenantId:u.tenantId,actorId:u.id});
+   if(result.status==='ingested'&&result.inserted===1)await db.query("INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,'source.sample.supplied',$3)",[u.tenantId,u.id,request.sourceId]);
+   return result.status==='ingested'?{ok:true,inserted:result.inserted,duplicates:result.duplicates,skipped:result.skipped??0}:{ok:false,code:'source_operation_denied'};
   },
   async revokeSource(id,request){const {u}=await scope(id);return createCustomerActions(pool,undefined,sourceService)(u,'source-revoke',request);},
   async manualDraftPage(id,offset=0){

@@ -77,11 +77,12 @@ export function createSourceService(repo,{transport,clock=()=>Date.now()}={}){
   async ingestSupplied(input){
    if(!scopeValid(input)||!validActor(input.actorId))fail('invalid_source_context');
    if(String(input.contentType??'').split(';',1)[0].trim().toLowerCase()!=='text/plain')fail('source_content_type_denied');
-   const time=now(),row=await dbCall(()=>repo.getApprovedSupplied({tenantId:input.tenantId,channelId:input.channelId,sourceId:input.sourceId,actorId:input.actorId,time,expectedRevision:input.expectedRevision,requireSubscription:input.requireSubscription}));
+   const time=now(),row=await dbCall(()=>repo.getApprovedSupplied({tenantId:input.tenantId,channelId:input.channelId,sourceId:input.sourceId,actorId:input.actorId,time,expectedRevision:input.expectedRevision,expectedGrant:input.expectedGrant,requireSubscription:input.requireSubscription}));
    if(!active(row,input,time)||!directKinds.has(row.kind)||row.rights==='public_reference')return {status:'not_approved'};
    const item=parseSupplied({text:input.text,contentType:input.contentType,publishedAt:input.publishedAt,attribution:input.attribution,reference:row.uri,time,maxAgeHours:row.maxAgeHours});
+   if(input.requireFresh===true&&(item.freshness!=='fresh'||!item.attribution||Date.parse(item.publishedAt)>time))return {status:'not_approved'};
    const {tenantId,channelId,sourceId,actorId}=input;
-   return persist({tenantId,channelId,sourceId,expectedRevision:input.expectedRevision,requireSubscription:input.requireSubscription},row,[item],now(),actorId);
+   return persist({tenantId,channelId,sourceId,expectedRevision:input.expectedRevision,expectedGrant:input.expectedGrant,requireSubscription:input.requireSubscription,requireFresh:input.requireFresh},row,[item],now(),actorId);
   },
   async listFresh(input){
    if(!scopeValid(input))fail('invalid_source_context');
