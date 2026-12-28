@@ -792,7 +792,7 @@ test('morning photo failure retains accurate calendar text and never spends on a
  const f=fixture({now:morning,imageFail:true});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
  await f.worker.scheduled({scheduledTime:morning},f.env);
  assert.equal(f.publicCalls().length,1);assert.ok(f.publicCalls()[0].url.endsWith('/sendMessage'));
- assert.match(f.publicCalls()[0].payload.text,/بەفرانبار/);
+ assert.match(f.publicCalls()[0].payload.text,/بەفرانبار/);assert.equal(f.publicCalls()[0].payload.parse_mode,'HTML');assert.equal(f.publicCalls()[0].payload.entities,undefined);
  assert.equal(f.calls.filter(c=>c.url.endsWith('/images/generations')).length,1);
  assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,0);
 });
@@ -801,13 +801,12 @@ test('formal calendar includes a distinct two-line original verse and native Tel
  const morning=dailySlots(Date.UTC(2026,11,26,6))[0];
  const f=fixture({now:morning});f.db.prepare('UPDATE settings SET auto_publish=1,auto_image=1').run();
  await f.worker.scheduled({scheduledTime:morning},f.env);
- const p=f.publicCalls()[0].payload,caption=p.caption,entities=p.caption_entities;
- assert.match(caption,/☀️ بەیانی باش و ڕۆژتان خۆش/);
+ const p=f.publicCalls()[0].payload,caption=p.caption;
+ assert.equal(p.parse_mode,'HTML');assert.equal(p.caption_entities,undefined);
+ assert.ok(caption.includes('<b>☀️ بەیانی باش و ڕۆژتان خۆش</b>'));
  assert.match(caption,/ساڵنامەی کوردی/);assert.match(caption,/ساڵنامەی هەتاوی/);assert.match(caption,/ساڵنامەی زایینی/);
- const verse=caption.split('✒️ بەیتێکی شیعر\n')[1].split('\n\n')[0];assert.equal(verse.split('\n').length,2);
- assert.ok(entities.some(e=>e.type==='blockquote'&&caption.slice(e.offset,e.offset+e.length)===verse));
- assert.ok(entities.some(e=>e.type==='bold'&&caption.slice(e.offset,e.offset+e.length)==='☀️ بەیانی باش و ڕۆژتان خۆش'));
- assert.ok(entities.some(e=>e.type==='text_link'&&caption.slice(e.offset,e.offset+e.length)==='@AweneyJiyan'));
+ const verse=caption.match(/<b>✒️ بەیتێکی شیعر<\/b>\n<blockquote><b>([^<]+)<\/b><\/blockquote>/u)?.[1];assert.ok(verse);assert.equal(verse.split('\n').length,2);
+ assert.ok(caption.endsWith('🌿 ئاوێنەی ژیان | <a href="https://t.me/AweneyJiyan">@AweneyJiyan</a>'));
  assert.equal(f.calls.filter(c=>c.url.endsWith('/v1/chat/completions')).length,0);
  const mod=await import('../src/index.js');
  const readVerse=t=>mod.morningCalendar(t).split('✒️ بەیتێکی شیعر\n')[1];
@@ -1286,4 +1285,14 @@ test('unknown reviewer HTTP 5xx honors retry-after but never performs a third ca
  assert.equal(f.db.prepare('select count(*) n from posts').get().n,0);
  assert.match(f.calls.at(-1).payload.text,/HTTP 503/);
  assert.equal(f.publicCalls().length,0);
+});
+
+test('December 28 morning copy and HTML preserve the full title, two lines and exact signature without offset calculations',async()=>{
+ const mod=await import('../src/index.js'),body=mod.morningCalendar(Date.UTC(2026,11,28,6));
+ assert.match(body,/بۆ هەمووتان ڕۆژێکی خۆش، تەندروستی و سەرکەوتن دەخوازین/u);
+ assert.match(body,/بە هیواوە دەست بە ڕۆژێکی نوێ دەکەین،\nخۆشییە بچووکەکانی ژیان لەبیر ناکەین\./u);
+ const html=mod.morningHTML(body);
+ assert.ok(html.includes('<b>✒️ بەیتێکی شیعر</b>\n<blockquote><b>بە هیواوە دەست بە ڕۆژێکی نوێ دەکەین،\nخۆشییە بچووکەکانی ژیان لەبیر ناکەین.</b></blockquote>'));
+ assert.ok(html.endsWith('🌿 ئاوێنەی ژیان | <a href="https://t.me/AweneyJiyan">@AweneyJiyan</a>'));
+ assert.ok(!mod.morningHTML('<b>unsafe & text</b>').includes('<b>unsafe'));
 });

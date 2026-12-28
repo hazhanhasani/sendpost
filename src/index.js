@@ -63,7 +63,7 @@ const kurdishMonths=['خاکەلێوە','گوڵان','جۆزەردان','پوو�
 const kurdishWeekdays=['یەکشەممە','دووشەممە','سێشەممە','چوارشەممە','پێنجشەممە','هەینی','شەممە'];
 const morningWishes=[
  'هیوای بەیانییەکی ئارام و ڕۆژێکی پڕ لە خۆشی بۆ ئێوەی بەڕێز دەخوازین.',
- 'ڕۆژێکی خۆش، تەندروستی و سەرکەوتن بۆ هەمووتان بە ئاوات دەخوازین.',
+ 'بۆ هەمووتان ڕۆژێکی خۆش، تەندروستی و سەرکەوتن دەخوازین.',
  'بە هیوای ڕۆژێکی پڕ لە ئارامی، شادی و هەواڵی خۆش بۆ ئێوە.',
  'هیوامان وایە ئەم بەیانییە دەستپێکی ڕۆژێکی جوان بۆ هەمووتان بێت.',
  'بە هیوای ڕۆژێکی ئارام و دڵێکی پڕ لە هیوا بۆ ئێوەی بەڕێز.',
@@ -78,7 +78,7 @@ const morningVerses=[
  'خۆر لەسەر قەدی چیا دەدرەوشێتەوە،\nلەگەڵ ڕۆژدا هیواش دەگەڕێتەوە.',
  'شەو هەرچەندە درێژ بێت، بەیانی دێت،\nدڵ هەرچەندە خەمبار بێت، هیوا دەڕوێت.',
  'دەنگی باران لەسەر پەنجەرە خۆشە،\nبەیانی لەگەڵ ئازیزان خۆشترە.',
- 'بە هیوای ڕۆژێکی نوێ دەست پێ دەکەین،\nخۆشییە سادەکانی ژیان لەبیر ناکەین.',
+ 'بە هیواوە دەست بە ڕۆژێکی نوێ دەکەین،\nخۆشییە بچووکەکانی ژیان لەبیر ناکەین.',
  'گوڵەکان بە هەوای بەیانی دەجووڵێن،\nخۆر لە ئاسمانی پاکدا دەدرەوشێتەوە.',
  'لە سەرەتای ڕۆژدا دڵمان پڕ بێت لە هیوا،\nلە کۆتایی ڕۆژدا دڵمان ئارام بێت.',
  'دەنگی ئازیزان دڵ خۆش دەکات،\nپێکەنینیان ڕۆژمان جوان دەکات.',
@@ -235,24 +235,21 @@ function editorialEntities(text, base=0) {
  return entities;
 }
 const channelSignature='🌿 ئاوێنەی ژیان | @AweneyJiyan';
-function morningEntities(body){
- const blocks=body.split('\n\n');
- if(blocks.length!==4||!blocks[3].startsWith('✒️ بەیتێکی شیعر\n'))return editorialEntities(body);
- const datesStart=blocks[0].length+blocks[1].length+4;
- const poemStart=datesStart+blocks[2].length+2;
- const titleLength=blocks[3].indexOf('\n');
- const verseStart=poemStart+titleLength+1;
- const verseLength=body.length-verseStart;
- return [{type:'bold',offset:0,length:blocks[0].length},
-  {type:'bold',offset:datesStart,length:blocks[2].length},
-  {type:'bold',offset:poemStart,length:titleLength},
-  {type:'blockquote',offset:verseStart,length:verseLength},
-  {type:'bold',offset:verseStart,length:verseLength}];
+const telegramEscape=value=>String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+// Let Telegram parse the markup itself: its text normalization can otherwise shift
+// explicit entity offsets across Sorani words and emoji. Escape all plain text.
+export function morningHTML(body,{signature=true}={}){
+ const blocks=body.split('\n\n'),title='✒️ بەیتێکی شیعر';
+ const verse=blocks[3]?.startsWith(title+'\n')?blocks[3].slice(title.length+1):null;
+ const valid=blocks.length===4&&verse&&verse.split('\n').length===2;
+ const html=valid?['<b>'+telegramEscape(blocks[0])+'</b>',telegramEscape(blocks[1]),'<b>'+telegramEscape(blocks[2])+'</b>','<b>'+telegramEscape(title)+'</b>\n<blockquote><b>'+telegramEscape(verse)+'</b></blockquote>'].join('\n\n'):telegramEscape(body);
+ return html+(signature?'\n\n🌿 ئاوێنەی ژیان | <a href="https://t.me/AweneyJiyan">@AweneyJiyan</a>':'');
 }
 function signedPost(body,category=null){
+ if(category==='morning')return {text:morningHTML(body),parseMode:'HTML'};
  const text=body+'\n\n'+channelSignature;
  const quoted=category==='rewrite'?body.split(/\n\n(?=✍️ سەرچاوە:|📖 کتێب:)/u)[0]:body;
- const entities=[...(category==='morning'?morningEntities(body):editorialEntities(quoted)),{type:'text_link',offset:text.length-'@AweneyJiyan'.length,length:'@AweneyJiyan'.length,url:'https://t.me/AweneyJiyan'}];
+ const entities=[...editorialEntities(quoted),{type:'text_link',offset:text.length-'@AweneyJiyan'.length,length:'@AweneyJiyan'.length,url:'https://t.me/AweneyJiyan'}];
  return {text,entities};
 }
 const cleanHandle = input => {
@@ -580,25 +577,24 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
    let rows=role==='editor'?editorRows:menuRows, inlineRows=null, photo=null;
    if(typeof text==='object'){rows=text.rows??rows;inlineRows=text.inlineRows??null;photo=safeAudioId(text.photo_file_id)?text.photo_file_id:null;text=text.text;}
    const draft=text.match(/^📝 ڕەشنووس #(\d+) · [^\n]*\n\n/u);
-   let entities=[];
+   let entities=[],parseMode=null;
    if(draft){
     const id=Number(draft[1]), suffix='\n\n/approve '+id+'\n/reject '+id;
     if(text.endsWith(suffix)){
      text=text.slice(0,-suffix.length);
      const preview=text.slice(draft[0].length);
      const body=preview.split(/\n\n(?=✍️ سەرچاوە:|📖 کتێب:)/u)[0];
-     entities=draft[0].includes('ڕۆژژمێر')
-      ?morningEntities(body).map(x=>({...x,offset:x.offset+draft[0].length}))
-      :editorialEntities(body,draft[0].length);
+     if(draft[0].includes('ڕۆژژمێر')){text=telegramEscape(draft[0])+morningHTML(body,{signature:false});parseMode='HTML';}
+     else entities=editorialEntities(body,draft[0].length);
      rows=[...(draft[0].includes('ڕۆژژمێر')?approveRows(id):draftRows(id)),[home]];
     }
    }
    const markup=inlineRows?{inline_keyboard:inlineRows}:keyboard(rows);
    if(photo){
-    try{await telegram(e,'sendPhoto',{chat_id:recipient,photo,caption:text,caption_entities:entities,reply_markup:markup});return;}
+    try{await telegram(e,'sendPhoto',{chat_id:recipient,photo,caption:text,...(parseMode?{parse_mode:parseMode}:{caption_entities:entities}),reply_markup:markup});return;}
     catch{ /* Private preview only: preserve the draft if the photo is temporarily unavailable. */ }
    }
-   await telegram(e,'sendMessage',{chat_id:recipient,text:photo?text+'\n⚠️ پیشاندانی وێنە سەرکەوتوو نەبوو.':text,entities,reply_markup:markup,link_preview_options:{is_disabled:true}});
+   await telegram(e,'sendMessage',{chat_id:recipient,text:photo?text+'\n⚠️ پیشاندانی وێنە سەرکەوتوو نەبوو.':text,...(parseMode?{parse_mode:parseMode}:{entities}),reply_markup:markup,link_preview_options:{is_disabled:true}});
   } catch { /* Never retry an ambiguous send; no raw error logging. */ }
  }
  async function reserve(e,slot,time){
@@ -765,10 +761,10 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
   if(bytes.length!==info.file_size)throw Error('photo_size');
   return brandBytes(e,bytes);
  }
- async function sendPhotoBytes(e,recipient,bytes,caption,entities,rows=null,inlineRows=null){
+ async function sendPhotoBytes(e,recipient,bytes,caption,entities,rows=null,inlineRows=null,parseMode=null){
   const form=new FormData();
   form.append('chat_id',String(recipient));form.append('photo',new Blob([bytes],{type:'image/jpeg'}),'aweney-jiyan.jpg');
-  form.append('caption',caption);form.append('caption_entities',JSON.stringify(entities));
+  form.append('caption',caption);if(parseMode)form.append('parse_mode',parseMode);else form.append('caption_entities',JSON.stringify(entities));
   if(inlineRows)form.append('reply_markup',JSON.stringify({inline_keyboard:inlineRows}));
   else if(rows)form.append('reply_markup',JSON.stringify(keyboard(rows)));
   const r=await fetcher('https://api.telegram.org/bot'+e.TELEGRAM_BOT_TOKEN+'/sendPhoto',{method:'POST',body:form,signal:AbortSignal.timeout(60000)});
@@ -1107,14 +1103,14 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
    const result=picture?.album
     ?await sendAlbumBytes(e,e.TELEGRAM_CHANNEL_ID,picture.album,signed.text,signed.entities)
     :picture
-    ?await sendPhotoBytes(e,e.TELEGRAM_CHANNEL_ID,picture.bytes,signed.text,signed.entities)
+    ?await sendPhotoBytes(e,e.TELEGRAM_CHANNEL_ID,picture.bytes,signed.text,signed.entities,null,null,signed.parseMode)
     :suppliedBrand
-    ?await sendPhotoBytes(e,e.TELEGRAM_CHANNEL_ID,suppliedBrand,signed.text,signed.entities)
+    ?await sendPhotoBytes(e,e.TELEGRAM_CHANNEL_ID,suppliedBrand,signed.text,signed.entities,null,null,signed.parseMode)
     :audioPayload
     ?await publishAudio(e,audioPayload)
     :p.photo_file_id
-    ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:p.photo_file_id,caption:signed.text,caption_entities:signed.entities})
-    :await telegram(e,'sendMessage',{chat_id:e.TELEGRAM_CHANNEL_ID,text:signed.text,entities:signed.entities,link_preview_options:{is_disabled:true}});
+    ?await telegram(e,'sendPhoto',{chat_id:e.TELEGRAM_CHANNEL_ID,photo:p.photo_file_id,caption:signed.text,...(signed.parseMode?{parse_mode:signed.parseMode}:{caption_entities:signed.entities})})
+    :await telegram(e,'sendMessage',{chat_id:e.TELEGRAM_CHANNEL_ID,text:signed.text,...(signed.parseMode?{parse_mode:signed.parseMode}:{entities:signed.entities}),link_preview_options:{is_disabled:true}});
 
    if(!Number.isSafeInteger(result?.message_id)||result.message_id<=0)throw Error('ambiguous');
    await run(e,"UPDATE posts SET state='sent',updated=?,message_id=? WHERE id=? AND state='sending'",now(),result.message_id,id);
