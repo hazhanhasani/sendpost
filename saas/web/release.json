@@ -1,17 +1,17 @@
 {
-  "version": "0.1.19",
+  "version": "0.1.20",
   "changes": {
     "fa": [
-      "ویرایش و بایگانی پیش‌نویس متنی دستی مستقیماً از ربات مشتریان با پیش‌نمایش، تأیید جداگانه و حفظ سابقه.",
-      "رفع خطای نمایش متن‌های دارای ایموجی طولانی؛ پیش‌نویس‌های دارای منبع یا در صف همچنان محافظت می‌شوند."
+      "سابقه واقعی تعداد اعضای کانال: آخرین استعلام موفق هر روز تا ۹۰ روز ذخیره می‌شود.",
+      "نمایش تغییر خالص بین روزهای ثبت‌شده و ۱۴ نمونه اخیر؛ هیچ روز یا آماری تخمین زده نمی‌شود."
     ],
     "ckb": [
-      "دەستکاری و ئەرشیفکردنی ڕەشنووسی دەقی دەستی بە ڕاستەوخۆ لە بۆتی کڕیاران، لەگەڵ پێشبینی و پشتڕاستکردنەوە و پاراستنی مێژوو.",
-      "چارەسەرکردنی هەڵەی پیشاندانی دەقی درێژ بە ئیمۆجی؛ ڕەشنووسە سەرچاوەدار و ناو ڕیزەکان پارێزراون."
+      "مێژووی ڕاستەقینەی ژمارەی ئەندامانی کەناڵ: دوا نموونەی سەرکەوتووی هەر ڕۆژ تا ٩٠ ڕۆژ دەپارێزرێت.",
+      "پیشاندانی گۆڕانی خالص لە ڕۆژە تۆمارکراوەکان و ١٤ نموونەی دوایی؛ هیچ ئامارێک خەمڵاندن ناکرێت."
     ],
     "en": [
-      "Edit or archive manual text drafts in the customer Telegram bot with preview, explicit confirmation and retained history.",
-      "Fix long emoji text rendering; keep sourced, reviewed and queued drafts protected."
+      "Retain the latest successful channel membership observation for each of the past 90 UTC days.",
+      "Show net change between observed days and the 14 latest samples, without estimating missing dates or engagement."
     ]
   }
 }
