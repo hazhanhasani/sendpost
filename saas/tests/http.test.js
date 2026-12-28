@@ -186,3 +186,20 @@ test('calendar cancellation requires a real session, CSRF, same-tenant binding a
   assert.deepEqual(seen,[{...x,tenantId:user.tenantId,actorId:user.id}]);
  }finally{await new Promise(r=>server.close(r))}
 });
+test('live member count requires authenticated exact CSRF POST and keeps private workspace restricted',async()=>{
+ const {readSession}=await import('../core/auth.js');let seen=[];
+ const memberAnalytics={observe:async(u,x)=>{seen.push({u,x});return {ok:true,scope:'telegram_member_count',channelId:x.channelId,count:0,observedAt:'2026-12-28T09:00:00.000Z'}}};
+ const token=createSession('42',secret),cookie='sp_session='+token;
+ const server=createServer(createHandler({store:{getCustomer:async()=>user},redis:{incr:async()=>1,expire:async()=>true},ready:async()=>{},sessionKey:secret,origin:'https://example.test',memberAnalytics,privateWeb:{session:async()=>({userId:'42',tenantId:'tenant-a',csrf:readSession(token,secret).csrf})}}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/subscription/api/channel-members';
+ const headers={cookie,origin:'https://example.test','content-type':'application/json','x-csrf-token':readSession(token,secret).csrf},opts={method:'POST',headers,body:JSON.stringify({channelId:'-100123'})};
+ try{
+  assert.equal((await fetch(url,{...opts,headers:{...headers,cookie:''}})).status,401);
+  assert.equal((await fetch(url,{headers:{cookie}})).status,405);
+  assert.equal((await fetch(url,{...opts,headers:{...headers,'x-csrf-token':'bad'}})).status,400);
+  assert.equal((await fetch(url+'?tenantId=foreign',opts)).status,400);
+  assert.equal((await fetch(url,{...opts,headers:{...headers,cookie:'__Host-sp_web=fixture'}})).status,403);
+  assert.equal(seen.length,0);
+  const response=await fetch(url,opts);assert.equal(response.status,200);assert.equal((await response.json()).count,0);assert.deepEqual(seen,[{u:user,x:{channelId:'-100123'}}]);assert.equal(response.headers.get('cache-control'),'no-store');
+ }finally{await new Promise(r=>server.close(r))}
+});

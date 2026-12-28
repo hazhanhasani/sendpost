@@ -48,7 +48,7 @@ for(const name of readdirSync(new URL('../web/',import.meta.url)).filter(n=>/\.(
  releaseHash.update(name).update(readFileSync(new URL('../web/'+name,import.meta.url)));
 }
 const webRevision=releaseHash.digest('hex');
-export function createHandler({starsRuntime,mediaRuntime,aiAdmission,publicationAdmission,economics,accountWeb,operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge,bluepalService}){
+export function createHandler({starsRuntime,mediaRuntime,aiAdmission,publicationAdmission,economics,accountWeb,operations,privateWeb,store,ready,redis,bot,sessionKey,botToken,webhookSecret,origin,billing,customerActions,adminAuth,adminApi,adminEnrollment,refundService,receiptRecovery,profileService,supportService,draftSubsystem,sourceRefresh,analytics,memberAnalytics,financeReporting,scheduleSubsystem,notificationService,mediaBridge,bluepalService}){
  return async function(req,res){
   try{
    const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
@@ -234,6 +234,13 @@ export function createHandler({starsRuntime,mediaRuntime,aiAdmission,publication
     if(webToken&&!sections.includes(bridgeSection))return send(res,403,{error:'private_workspace_only'});
    }
    if(bridgeSection==='bluepal')return send(res,403,{error:'standalone_web_only'});
+   if(bridgeSection==='channel-members'){
+    if(method!=='POST')return send(res,405,{error:'method_not_allowed'});
+    requireCsrf(session.csrf,req.headers['x-csrf-token']);exactQuery(url.searchParams,[]);
+    if(!memberAnalytics)return send(res,503,{error:'member_count_unavailable'});
+    const r=await memberAnalytics.observe(u,await body(req,1024));
+    return send(res,r.ok?200:r.code==='permission_denied'?403:r.code==='rate_limit'?429:r.code==='invalid_request'?400:503,r);
+   }
    if(isMediaBridgeRoute(bridgeSection)){
     if(method==='POST')requireCsrf(session.csrf,req.headers['x-csrf-token']);
     if(!mediaBridge&&!mediaRuntime)return send(res,503,{error:'media_unavailable'});

@@ -445,6 +445,13 @@ function isAnalyticsQuery(endpoint){
  try{const params=new URLSearchParams(endpoint.slice((PATH+'analytics?').length));if(new Set(params.keys()).size!==[...params.keys()].length)return false;analyticsFilterPayload(Object.fromEntries(params));return true;}catch{return false;}
 }
 const analyticsCount=v=>boundedInt(v,0)?v:null;
+export async function fetchMemberCount(channelId,identity,fetcher=globalThis.fetch,signal){
+ if(!validChannelId(channelId)||!customerRoles.includes(roleKey(identity?.user?.role))||typeof identity?.csrfToken!=='string'||!identity.csrfToken)throw Error('forbidden');
+ const r=await api(PATH+'channel-members',{method:'POST',body:{channelId},csrfToken:identity.csrfToken,signal},fetcher);
+ if(r?.ok!==true||r.scope!=='telegram_member_count'||r.channelId!==channelId||!Number.isSafeInteger(r.count)||r.count<0||!isoTime(r.observedAt))throw Error('unconfirmed_member_count');
+ return {channelId,count:r.count,observedAt:r.observedAt};
+}
+
 export function normalizeDeliveryAnalytics(payload){
  if(payload?.ok!==true||payload.scope!=='confirmed_delivery_records'||payload.engagementAvailable!==false||!isoTime(payload.from)||!isoTime(payload.to)||!validTimezone(payload.timezone))return {confirmed:false,metrics:[],columns:[],items:[]};
  const totals=Object.fromEntries(analyticsOutcomeKeys.map(k=>[k,analyticsCount(payload.totals?.[k])]));totals.avgSentLatencyMs=nonnegative(payload.totals?.avgSentLatencyMs)?payload.totals.avgSentLatencyMs:null;
@@ -839,7 +846,12 @@ const scheduleCancelCopy={
  fa:{mode:'حالت انتشار',manual:'دستی',automatic:'خودکار','schedule-cancel':'لغو پست در صف',cancelJobChoice:'انتخاب پست در صف',cancelJobConfirm:'لغو انتشار این پست را تأیید می‌کنم',cancelJobNote:'فقط پست‌های در صف که هنوز ارسال نشده‌اند قابل لغو هستند. پست در حال ارسال، ارسال‌شده یا با نتیجه نامشخص از اینجا لغو نمی‌شود. متن و سابقه حفظ می‌شوند.',cancelJobSaved:'پست در صف لغو شد؛ این عملیات پیامی ارسال نکرد.',cancelJobConflict:'لغو تأیید نشد. صفحه را تازه کنید و آخرین وضعیت انتشار را ببینید.',cancelJobEmpty:'در حال حاضر پست قابل لغوی در صف نیست.'},
  ckb:{mode:'شێوازی بڵاوکردنەوە',manual:'دەستی',automatic:'خۆکار','schedule-cancel':'هەڵوەشاندنەوەی پۆستی ناو ڕیز',cancelJobChoice:'پۆستێکی ناو ڕیز هەڵبژێرە',cancelJobConfirm:'هەڵوەشاندنەوەی بڵاوکردنەوەی ئەم پۆستە پشتڕاست دەکەمەوە',cancelJobNote:'تەنها پۆستی ناو ڕیز کە هێشتا نەنێردراوە هەڵدەوەشێندرێتەوە. پۆستی لە ناردندایە یان نێردراو یان نادیار لێرە هەڵناوەشێتەوە. دەق و مێژوو دەپارێزرێن.',cancelJobSaved:'پۆستی ناو ڕیز هەڵوەشایەوە؛ هیچ پەیامێک نەنێردرا.',cancelJobConflict:'هەڵوەشاندنەوە پشتڕاست نەکراوە؛ پەڕەکە نوێ بکەرەوە.',cancelJobEmpty:'ئێستا هیچ پۆستێک لە ڕیزدا نییە کە بتوانرێت هەڵبوەشێندرێتەوە.'}
 };
-const M=k=>scheduleCancelCopy[lang][k]??draftManageCopy[lang][k]??manualCopy[lang][k]??publicBotCopy[lang][k]??bluepalPlanCopy[lang][k]??providerInspectionCopy[lang][k]??noticeCopy[lang][k]??ownerSetupCopy[lang][k]??plannerCopy[lang][k]??financeReportCopy[lang][k]??deliveryCopy[lang][k]??setupReadinessCopy[lang][k]??sourceYieldCopy[lang][k]??proposalCopy[lang][k]??monitorCopy[lang][k]??adminControlCopy[lang][k]??readinessCopy[lang][k]??supportCopy[lang][k]??sampleCopy[lang][k]??commerceCopy[lang][k]??profileCopy[lang][k]??aiSourceCopy[lang][k]??reviewCopy[lang][k]??adminCopy[lang][k]??mutationCopy[lang][k]??authCopy[lang][k]??k;
+const memberCountCopy={
+ en:{'channel-members':'Current channel member count',memberCountNote:'Read the current aggregate directly from Telegram. Requires current channel administrator access for you and the customer bot. This is not a measure of views, reactions or growth history.',memberCountRead:'Read member count',memberCountObserved:'Observed at',memberCountNoChannel:'No verified channel is available.',memberCountDenied:'Channel management access could not be verified.',memberCountRate:'Please wait at least 30 seconds before another lookup.',memberCountUnavailable:'Telegram member count is unavailable. No count has been estimated.'},
+ fa:{'channel-members':'تعداد اعضای کانال',memberCountNote:'تعداد فعلی اعضا مستقیماً از تلگرام دریافت می‌شود. دسترسی مدیریت شما و ربات باید برقرار باشد. این عدد، بازدید، واکنش یا سابقه رشد نیست.',memberCountRead:'دریافت تعداد اعضا',memberCountObserved:'زمان دریافت',memberCountNoChannel:'کانال تأییدشده‌ای در دسترس نیست.',memberCountDenied:'دسترسی مدیریت کانال تأیید نشد.',memberCountRate:'برای استعلام دوباره حداقل ۳۰ ثانیه صبر کنید.',memberCountUnavailable:'تعداد اعضا از تلگرام دریافت نشد؛ عددی تخمین زده نشده است.'},
+ ckb:{'channel-members':'ژمارەی ئەندامانی کەناڵ',memberCountNote:'ژمارەی ئێستای ئەندامان ڕاستەوخۆ لە تێلێگرام وەردەگیرێت. دەبێت تۆ و بۆتەکە مافی بەڕێوەبردنی کەناڵتان هەبێت. ئەمە ژمارەی بینین، کاردانەوە یان مێژووی گەشە نییە.',memberCountRead:'وەرگرتنی ژمارەی ئەندامان',memberCountObserved:'کاتی وەرگرتن',memberCountNoChannel:'هیچ کەناڵێکی پشتڕاستکراو بەردەست نییە.',memberCountDenied:'مافی بەڕێوەبردنی کەناڵ پشتڕاست نەکرایەوە.',memberCountRate:'لانیکەم ٣٠ چرکە چاوەڕێ بکە.',memberCountUnavailable:'ژمارەی ئەندامان لە تێلێگرام وەرنەگیرا؛ هیچ ژمارەیەک خەملێنراو نییە.'}
+};
+const M=k=>memberCountCopy[lang][k]??scheduleCancelCopy[lang][k]??draftManageCopy[lang][k]??manualCopy[lang][k]??publicBotCopy[lang][k]??bluepalPlanCopy[lang][k]??providerInspectionCopy[lang][k]??noticeCopy[lang][k]??ownerSetupCopy[lang][k]??plannerCopy[lang][k]??financeReportCopy[lang][k]??deliveryCopy[lang][k]??setupReadinessCopy[lang][k]??sourceYieldCopy[lang][k]??proposalCopy[lang][k]??monitorCopy[lang][k]??adminControlCopy[lang][k]??readinessCopy[lang][k]??supportCopy[lang][k]??sampleCopy[lang][k]??commerceCopy[lang][k]??profileCopy[lang][k]??aiSourceCopy[lang][k]??reviewCopy[lang][k]??adminCopy[lang][k]??mutationCopy[lang][k]??authCopy[lang][k]??k;
 const publicCopy={
  en:{title:'Sign in to your workspace',intro:'Administrators can use their enrolled credentials and authenticator code.',art:'Your intelligent channel administrator',artSub:'One workspace for channel management.',customer:'Channel owner?',customerDetail:'Open the official customer bot Mini App in Telegram to access your account.',retry:'Check connection again',private:'Private access · two-factor authentication'},
  fa:{title:'ورود به سرویس اشتراکی',intro:'مدیران ثبت‌شده با نام کاربری، رمز عبور و کد احراز هویت وارد شوند.',art:'مدیریت هوشمند کانال',artSub:'فضای کاری اختصاصی برای مدیریت کانال‌های شما',customer:'مالک کانال هستید؟',customerDetail:'برای دسترسی به حساب مشتریان، مینی‌اپ رسمی ربات را در تلگرام باز کنید.',retry:'بررسی دوباره اتصال',private:'دسترسی خصوصی · احراز هویت دومرحله‌ای'},
@@ -1602,6 +1614,33 @@ function renderTable(data){
 }
 const deliveryLabels={sent:'deliverySent',failed:'deliveryFailed',uncertain:'deliveryUncertain',rateLimited:'deliveryRateLimited',avgSentLatencyMs:'deliveryLatency'};
 function localDateInput(iso){const date=new Date(iso);if(!Number.isFinite(date.getTime()))return '';const pad=n=>String(n).padStart(2,'0');return date.getFullYear()+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+'T'+pad(date.getHours())+':'+pad(date.getMinutes());}
+async function openMemberCount(){
+ const identity=session,generation=requestCounter;
+ const fresh=()=>identity===session&&current?.id==='analytics'&&generation===requestCounter;
+ if(!fresh()||!customerRoles.includes(roleKey(identity?.user?.role))||document.querySelector('.action-drawer'))return;
+ const view=actionDialog('channel-members');view.save.textContent=M('memberCountRead');
+ view.form.insertBefore(el('p','form-note',M('memberCountNote')),view.response);view.notify(M('request'));
+ let rows;
+ try{rows=normalizePayload(await api(PATH+'channels')).items.filter(r=>r?.verified===true&&validChannelId(r.id));}
+ catch{if(view.dialog.open&&fresh())view.notify(T('network'),true);return;}
+ if(!view.dialog.open||!fresh())return;
+ if(!rows.length){view.notify(M('memberCountNoChannel'));return;}
+ const channel=view.addField('channelId','select',{required:true},[['',M('select')],...rows.map(r=>[r.id,(r.title??r.id)+' · '+r.id])]);
+ const result=el('div','metric');result.setAttribute('aria-live','polite');result.hidden=true;view.form.insertBefore(result,view.response);
+ const update=()=>{result.hidden=true;result.replaceChildren();view.notify('');view.save.disabled=!rows.some(r=>r.id===channel.value);};
+ channel.addEventListener('change',update);update();
+ view.form.addEventListener('submit',async e=>{
+  e.preventDefault();const id=channel.value;if(!fresh()||!view.dialog.open||view.save.disabled||!rows.some(r=>r.id===id))return;
+  view.setBusy(true);channel.disabled=true;result.hidden=true;result.replaceChildren();view.notify(M('request'));
+  try{
+   const observation=await fetchMemberCount(id,identity,globalThis.fetch,AbortSignal.timeout(25000));
+   if(!fresh()||!view.dialog.open)return;
+   result.append(el('div','metric-label',M('channel-members')),el('div','metric-value',numberText(observation.count)),el('p','metric-description',M('memberCountObserved')+': '+displayCell(observation.observedAt,'created_at')));
+   result.hidden=false;view.notify('');
+  }catch(err){if(fresh()&&view.dialog.open)view.notify(M(err.status===429?'memberCountRate':err.status===403?'memberCountDenied':'memberCountUnavailable'),true);}
+  finally{if(view.dialog.open){view.setBusy(false);channel.disabled=false;view.save.disabled=!fresh();}}
+ });
+}
 async function openAnalyticsFilter(data){
  const identity=session;if(!customerRoles.includes(roleKey(identity?.user?.role))||current?.id!=='analytics'||document.querySelector('.action-drawer'))return;
  const view=actionDialog('analytics');view.form.method='get';view.form.action=PATH+'analytics';view.save.textContent=M('deliveryOpenReport');
@@ -1684,7 +1723,7 @@ function renderFinanceReport(data){
  if(!data.ledger.items.length)ledger.append(el('p','form-note',M('financeLedgerEmpty')));else{const scroll=el('div','table-scroll');scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label',M('financeLedger'));const table=el('table'),thead=el('thead'),header=el('tr'),keys=['eventType','eventAt',...(admin?['tenantId']:[]),'orderId','planId','planVersionId','planName','amountXtr'];for(const key of keys){const th=el('th','',M(key));th.scope='col';header.append(th);}thead.append(header);table.append(thead);const tbody=el('tbody');for(const item of data.ledger.items){const tr=el('tr');for(const key of keys)tr.append(el('td','',key==='eventType'?M(item[key]):key==='amountXtr'?financeNumber(item[key],lang):displayCell(item[key],key)));tbody.append(tr);}table.append(tbody);scroll.append(table);ledger.append(scroll);}wrapper.append(ledger);return wrapper;
 }
 function renderDeliveryAnalytics(data){
- const wrapper=el('section','overview-card analytics-overview'),heading=el('div','overview-header'),title=el('div');title.append(el('h2','',M('deliveryTitle')),el('p','',M('deliveryNote')));heading.append(title);const filter=el('button','secondary compact',M('deliveryFilters'));filter.type='button';filter.addEventListener('click',()=>openAnalyticsFilter(data));heading.append(filter);wrapper.append(heading);
+ const wrapper=el('section','overview-card analytics-overview'),heading=el('div','overview-header'),title=el('div');title.append(el('h2','',M('deliveryTitle')),el('p','',M('deliveryNote')));heading.append(title);const filter=el('button','secondary compact',M('deliveryFilters'));filter.type='button';filter.addEventListener('click',()=>openAnalyticsFilter(data));heading.append(filter);const members=el('button','secondary compact',M('channel-members'));members.type='button';members.addEventListener('click',openMemberCount);heading.append(members);wrapper.append(heading);
  if(!data.confirmed){wrapper.append(el('p','form-note',M('deliveryUnavailable')));return wrapper;}
  wrapper.append(el('p','form-note',M('deliveryPeriod')+': '+displayCell(data.from,'from')+' ← '+displayCell(data.to,'to')+' · '+displayCell(data.timezone,'timezone')));
  const metrics=el('div','metrics');for(const key of [...analyticsOutcomeKeys,'avgSentLatencyMs']){const card=el('article','metric');card.append(el('div','metric-label',M(deliveryLabels[key])),el('div','metric-value',data.totals[key]===null?'—':numberText(data.totals[key])+(key==='avgSentLatencyMs'?(lang==='fa'?' میلی‌ثانیه':' ms'):'')),el('p','metric-description',data.totals[key]===null?M('deliveryNoMetric'):M('deliveryTitle')));if(data.totals[key]===null)card.classList.add('metric-unavailable');metrics.append(card);}wrapper.append(metrics);

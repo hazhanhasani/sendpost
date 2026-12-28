@@ -32,3 +32,48 @@ export function createAnalyticsRepository(pool){return {async report(s){
   return {totals:{...counts(r),avgSentLatencyMs:r.avg_latency===null?null:safeNum(r.avg_latency)},byHour:hours.map(x=>({hour:x.hour,...counts(x)})),byKind:kinds.map(x=>({kind:x.kind,...counts(x)}))}
  })
 }}}
+
+// An explicit, live aggregate observation. No member identities or historical
+// engagement data are stored, and the editorial bot is never used.
+export function createMemberAnalyticsRepository(pool){
+ return {async authorized({tenantId,actorId,channelId}){
+  return tenantTransaction(pool,tenantId,async db=>(await db.query(
+   `SELECT 1 FROM saas_channels c JOIN saas_members m ON m.tenant_id=c.tenant_id
+    JOIN saas_users u ON u.id=m.user_id JOIN saas_tenants t ON t.id=c.tenant_id
+    WHERE c.tenant_id=$1 AND c.id=$2 AND c.verified AND m.user_id=$3
+      AND m.role IN ('customer','channel_manager') AND NOT u.disabled AND NOT t.disabled`,
+   [tenantId,channelId,actorId])).rows.length===1);
+ }};
+}
+const sameBinding=(row,cfg)=>Boolean(row&&cfg&&row.bot_id===cfg.botId&&row.config_revision===cfg.revision&&row.release_epoch===cfg.releaseEpoch);
+const channelAdmin=(member,id,isBot)=>member?.user?.id===id&&member.user.is_bot===isBot&&['administrator','creator'].includes(member.status);
+export function createMemberAnalyticsService({repository,connection,redis,clock=Date.now}){
+ return {async observe(user,input){
+  if(!user||!safeId(user.tenantId)||!safeActor(user.id)||!Number.isSafeInteger(Number(user.id))||Number(user.id)>4503599627370495||
+    !['customer','channel_manager'].includes(user.role)||!input||typeof input!=='object'||Array.isArray(input)||
+    Object.keys(input).length!==1||!Object.hasOwn(input,'channelId')||!safeChannel(input.channelId)||!Number.isSafeInteger(Number(input.channelId)))return fail('invalid_request');
+  const scope={tenantId:user.tenantId,actorId:user.id,channelId:input.channelId};
+  try{
+   if(!await repository.authorized(scope))return fail('permission_denied');
+   // One lookup per tenant per 30 sec, shared across processes and channels.
+   // Expiry remains even on failure; never retry Telegram automatically.
+   if(await redis.set('saas:member-count:'+scope.tenantId,'1',{NX:true,EX:30})!=='OK')return fail('rate_limit');
+   const cfg=await connection?.active();
+   if(!cfg||!safeActor(cfg.botId)||!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
+   const chat_id=Number(scope.channelId),botId=Number(cfg.botId),actorId=Number(scope.actorId);
+   if(botId===actorId)return fail('permission_denied');
+   const chat=await cfg.call('getChat',{chat_id});
+   if(chat?.id!==chat_id||chat.type!=='channel')return fail('permission_denied');
+   const botMember=await cfg.call('getChatMember',{chat_id,user_id:botId});
+   if(!channelAdmin(botMember,botId,true)||botMember.status==='administrator'&&botMember.can_post_messages!==true)return fail('permission_denied');
+   const actorMember=await cfg.call('getChatMember',{chat_id,user_id:actorId});
+   if(!channelAdmin(actorMember,actorId,false))return fail('permission_denied');
+   if(!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
+   const count=await cfg.call('getChatMemberCount',{chat_id});
+   if(!Number.isSafeInteger(count)||count<0)return fail('member_count_unavailable');
+   if(!await repository.authorized(scope))return fail('permission_denied');
+   if(!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
+   return {ok:true,scope:'telegram_member_count',channelId:scope.channelId,count,observedAt:new Date(clock()).toISOString()};
+  }catch(e){return fail(e?.status===429?'rate_limit':e?.status===403||e?.status===400?'permission_denied':'member_count_unavailable')}
+ }};
+}
