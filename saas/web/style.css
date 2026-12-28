@@ -249,3 +249,5 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 .release-detail-card li::before{content:'✓';margin-inline-end:9px;color:var(--mint);font-weight:700}
 .release-detail-card button{min-height:44px;width:100%}
 @media(max-width:480px){.release-detail-card{padding:20px}.release-detail-card h2{font-size:20px}}
+
+.schedule-cancel-card{display:grid;gap:12px;margin-bottom:16px}.schedule-cancel-card .secondary{justify-self:start;white-space:normal}.schedule-cancel-card>p:last-child{margin:0;color:var(--muted)}

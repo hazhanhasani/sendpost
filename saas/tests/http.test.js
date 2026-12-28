@@ -166,3 +166,23 @@ test('draft management route requires authenticated CSRF and uses authenticated 
   assert.deepEqual(seen,[{tenant:'tenant-a',actor:'42',section:'draft-manage',input}]);
  }finally{await new Promise(r=>server.close(r))}
 });
+test('calendar cancellation requires a real session, CSRF, same-tenant binding and exact request even in maintenance',async()=>{
+ const {readSession}=await import('../core/auth.js'),{createCustomerActions}=await import('../core/customer-actions.js');
+ const seen=[],queue={cancel:async x=>{seen.push(x);return {ok:true,jobId:x.jobId,state:'cancelled',duplicate:false}}};
+ const store={getCustomer:async()=>user,tenantQuery:async(tenant,sql,params)=>{assert.equal(tenant,user.tenantId);assert.deepEqual(params,[user.tenantId]);assert.match(sql,/saas_queue_jobs/);return {rows:[]}}};
+ const server=createServer(createHandler({store,redis:{incr:async()=>1,expire:async()=>true},ready:async()=>{},sessionKey:secret,origin:'https://example.test',operations:{maintenance:async()=>true},customerActions:createCustomerActions(null,queue)}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port+'/subscription/api/',token=createSession('42',secret),cookie='sp_session='+token;
+ const x={jobId:'a'.repeat(64),postId:'p1',channelId:'-100123',confirm:true};
+ const opts={method:'POST',headers:{cookie,origin:'https://example.test','content-type':'application/json','x-csrf-token':readSession(token,secret).csrf},body:JSON.stringify(x)};
+ try{
+  assert.equal((await fetch(base+'schedule-cancel',{...opts,headers:{origin:'https://example.test','content-type':'application/json'}})).status,401);
+  assert.equal((await fetch(base+'schedule-cancel',{...opts,headers:{cookie,origin:'https://example.test','content-type':'application/json'}})).status,400);
+  assert.equal((await fetch(base+'schedule-cancel',{...opts,body:JSON.stringify({...x,tenantId:'foreign'})})).status,400);
+  assert.equal((await fetch(base+'schedule-cancel?tenantId=foreign',opts)).status,400);
+  assert.equal((await fetch(base+'schedule?tenantId=foreign',{headers:{cookie}})).status,400);
+  const list=await fetch(base+'schedule',{headers:{cookie}});assert.equal(list.status,200);
+  assert.equal((await fetch(base+'schedule',{...opts})).status,503); // new queue still disabled in maintenance
+  const result=await fetch(base+'schedule-cancel',opts);assert.equal(result.status,200);assert.equal((await result.json()).state,'cancelled');
+  assert.deepEqual(seen,[{...x,tenantId:user.tenantId,actorId:user.id}]);
+ }finally{await new Promise(r=>server.close(r))}
+});

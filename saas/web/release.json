@@ -1,14 +1,17 @@
 {
-  "version": "0.1.14",
+  "version": "0.1.15",
   "changes": {
     "fa": [
-      "فرم ورود و راه‌اندازی مدیر، کد شش‌رقمی فارسی، کردی و انگلیسی را بدون تغییر امنیت احراز هویت می‌پذیرد."
+      "لغو پست‌های متنی در صف انتشار از تقویم مشتری و مینی‌اپ، حتی در حالت نگهداری سرویس.",
+      "اگر ارسال آغاز شده یا نتیجه نامشخص باشد، لغو انجام نمی‌شود؛ متن، سابقه و سهمیه محفوظ می‌مانند."
     ],
     "ckb": [
-      "فۆڕمی چوونەژوورەوە و ڕێکخستنی بەڕێوەبەر کۆدی شەش ژمارەیی کوردی، فارسی و ئینگلیزی وەردەگرێت؛ ئاسایشی پشتڕاستکردنەوە ناگۆڕێت."
+      "هەڵوەشاندنەوەی پۆستی دەقی ناو ڕیز لە ڕۆژژمێری کڕیار و مینی ئەپ، تەنانەت لە کاتی ڕاگرتنی خزمەتگوزاری.",
+      "پێش ناردن دۆخی پۆست دەپشکنرێت؛ دەق و مێژوو و سنووری بەکارهێنان دەپارێزرێن."
     ],
     "en": [
-      "Administrator sign-in and enrollment accept Persian, Kurdish and ASCII six-digit codes without changing authentication security."
+      "Cancel queued text posts from the customer calendar and Mini App, including during maintenance.",
+      "Atomically verify unsent status while retaining post content, delivery history and quota accounting."
     ]
   }
 }

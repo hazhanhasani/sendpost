@@ -63,7 +63,7 @@ async function cancelJob(c,t,j,p,code){
  await c.query("UPDATE saas_jobs SET state='cancelled',lease_until=NULL,last_error_code=$3 WHERE tenant_id=$1 AND id=$2 AND state='queued'",[t,j,code]);
  await c.query("UPDATE saas_posts SET state='cancelled' WHERE tenant_id=$1 AND id=$2 AND state='queued'",[t,p]);
 }
-const existingJob=(c,t,job,strict=false)=>one(c,`SELECT j.id,j.post_id,j.state,j.scheduled_at,j.attempts,j.lease_until,q.mode,q.approved_by,q.body_sha256,
+const existingJob=(c,t,job,strict=false)=>one(c,`SELECT j.id,j.post_id,j.state,j.scheduled_at,j.attempts,j.lease_until,j.last_error_code,q.mode,q.approved_by,q.body_sha256,
  q.original_scheduled_at,q.expires_at,q.active_lease_token${strict?",q.publication_revision, (to_jsonb(q)->>'automatic_revision')::integer AS automatic_revision":""}
  FROM saas_jobs j JOIN saas_queue_jobs q ON q.tenant_id=j.tenant_id AND q.job_id=j.id
  WHERE j.tenant_id=$1 AND j.id=$2 FOR UPDATE OF j,q`,[t,job]);
@@ -158,6 +158,28 @@ export function createQueueRepository(pool,{now=()=>Date.now(),leaseMs=120000,ma
     await c.query("UPDATE saas_posts SET state='queued',scheduled_at=$3 WHERE tenant_id=$1 AND id=$2",[t,pid,iso(scheduled)]);
     return {ok:true,jobId:id,state:'queued',duplicate:false};
    })
+  },
+  // Cancellation serializes with claim/authorize/settle, never changes usage and
+  // cannot retract an in-flight or confirmed/ambiguous Telegram send.
+  async cancel(arg){
+   const {tenantId:t,actorId,jobId:id,postId:pid,channelId:cid,confirm}=arg??{};
+   if(confirm!==true||!safeId(t)||!safeActor(actorId)||!safeId(pid)||!safeChannel(cid)||id!==jobIdentity(t,pid))return rejected('invalid_queue_request');
+   return tx(t,async c=>{
+    await lock(c,t);
+    if(!await one(c,'SELECT id FROM saas_tenants WHERE id=$1 AND NOT disabled FOR SHARE',[t])||!await actorAllowed(c,t,actorId,true))return rejected('permission_denied');
+    const j=await existingJob(c,t,id,strict);
+    if(!j||j.post_id!==pid)return rejected('job_unavailable');
+    const p=await postRow(c,t,pid);
+    if(!p||p.channel_id!==cid||p.kind!=='text')return rejected('job_unavailable');
+    if(j.state==='cancelled'&&p.state==='cancelled'&&j.last_error_code==='customer_cancelled')return {ok:true,jobId:id,state:'cancelled',duplicate:true};
+    if(j.state!=='queued'||p.state!=='queued'||j.lease_until!==null||
+      await one(c,"SELECT 1 FROM saas_queue_attempts WHERE tenant_id=$1 AND job_id=$2 AND outcome<>'rate_limit' LIMIT 1",[t,id]))return rejected('job_unavailable');
+    const job=await c.query("UPDATE saas_jobs SET state='cancelled',last_error_code='customer_cancelled' WHERE tenant_id=$1 AND id=$2 AND state='queued' RETURNING id",[t,id]);
+    const post=await c.query("UPDATE saas_posts SET state='cancelled' WHERE tenant_id=$1 AND id=$2 AND state='queued' RETURNING id",[t,pid]);
+    if(job.rows.length!==1||post.rows.length!==1)throw Error('queue_post_inconsistent');
+    await c.query("INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,'customer.schedule.cancel',$3)",[t,actorId,id]);
+    return {ok:true,jobId:id,state:'cancelled',duplicate:false};
+   });
   },
   async automaticCandidates(t){if(!automaticPublication||!safeId(t))return [];return tx(t,async c=>{
    const rows=(await c.query(`SELECT p.id,p.channel_id,p.body,p.source_metadata FROM saas_posts p JOIN saas_auto_publication_reviews r ON r.tenant_id=p.tenant_id AND r.post_id=p.id WHERE p.tenant_id=$1 AND p.state='draft' AND r.reviewed_at>=$2 ORDER BY r.reviewed_at LIMIT 20`,[t,iso(now()-32*60000)])).rows;

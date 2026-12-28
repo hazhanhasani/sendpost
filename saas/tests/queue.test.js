@@ -33,7 +33,7 @@ test('real PostgreSQL queue schema, RLS, local-day caps, stale lease and rejecte
    await db.query("INSERT INTO billing_payments(charge_id,order_id,tenant_id,payer_id,amount,currency,paid_at) VALUES($1,$2,$3,$4,1,'XTR',$5)",['charge-'+i,order,t,String(i),start]);
    await db.query("INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES($1,$2,$3,'plan','version',$4,$5,$6)",[sub,order,t,limit,start,end]);
   }
-  await db.exec("INSERT INTO saas_channels(tenant_id,id,title,verified,paused,publication_mode,time_zone) VALUES('tenant-a','-1003','second',true,false,'approval','UTC'); CREATE ROLE queue_runtime NOSUPERUSER NOBYPASSRLS; GRANT USAGE ON SCHEMA public TO queue_runtime; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO queue_runtime; SET ROLE queue_runtime");
+  await db.exec("INSERT INTO saas_channels(tenant_id,id,title,verified,paused,publication_mode,time_zone) VALUES('tenant-a','-1003','second',true,false,'approval','UTC'); CREATE ROLE queue_runtime NOSUPERUSER NOBYPASSRLS; GRANT USAGE ON SCHEMA public TO queue_runtime; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO queue_runtime; GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO queue_runtime; SET ROLE queue_runtime");
   const q=createQueueRepository(pool,{now:()=>now,leaseMs:1000,maxAttempts:3});
   await addPost('tenant-a','-1001','p1');
   await addPost('tenant-a','-1003','p2');
@@ -50,6 +50,8 @@ test('real PostgreSQL queue schema, RLS, local-day caps, stale lease and rejecte
   assert.deepEqual(await q.due('tenant-a'),[a.jobId]);
   const claim=await q.claim('tenant-a',a.jobId);assert.ok(claim?.leaseToken);assert.equal(claim.channelId,'-1001');
   assert.equal(await q.claim('tenant-a',a.jobId),null);
+  const cancelInput={tenantId:'tenant-a',actorId:'1',jobId:a.jobId,postId:'p1',channelId:'-1001',confirm:true};
+  assert.equal((await q.cancel(cancelInput)).ok,false); // claimed, cannot promise cancellation
   assert.equal(await q.authorizeSend('tenant-a',a.jobId,claim.leaseToken),true);
   assert.equal(await q.authorizeSend('tenant-a',a.jobId,claim.leaseToken),false);
   const b=await q.enqueue({...req,postId:'p2',channelId:'-1003'});assert.equal(b.ok,true);
@@ -58,6 +60,7 @@ test('real PostgreSQL queue schema, RLS, local-day caps, stale lease and rejecte
   now+=2000;assert.equal(await q.reapExpired('tenant-a'),1);assert.equal(await q.finish('tenant-a',a.jobId,{state:'sent',messageId:1,leaseToken:claim.leaseToken}),false);
   assert.equal(await q.claim('tenant-a',a.jobId),null);
   assert.equal(await q.claim('tenant-a',b.jobId),null); // uncertain consumes local-day cap
+  assert.equal((await q.cancel(cancelInput)).ok,false); // uncertain, do not erase outcome
   const used=await rows('tenant-a','SELECT published,pending,uncertain FROM saas_usage');assert.deepEqual(used,[{published:0,pending:0,uncertain:1}]);
   now=Date.parse('2026-12-27T00:00:00Z');assert.equal(await q.claim('tenant-a',b.jobId),null); // UTC channel quiet, even though quota day rolled
   now=Date.parse('2026-12-27T14:00:00Z');
@@ -96,5 +99,43 @@ test('real PostgreSQL queue schema, RLS, local-day caps, stale lease and rejecte
   now=Date.parse('2026-12-30T00:00:00Z');
   assert.equal(await q.claim('tenant-b',after.jobId),null); // expired
   assert.equal((await db.query('SELECT * FROM saas_queue_jobs')).rows.length,0); // RLS unscoped
+  // Cancellation works without a current subscription, including while publication is disabled.
+  now=Date.parse('2027-01-01T01:00:00Z');
+  const cancelExpired={tenantId:'tenant-a',actorId:'1',jobId:e.jobId,postId:'p5',channelId:'-1001',confirm:true};
+  const quota=await rows('tenant-a','SELECT day,published,pending,uncertain FROM saas_usage ORDER BY day');
+  const {scheduleListSql}=await import('../core/http.js');
+  const beforeCancel=await rows('tenant-a',scheduleListSql,['tenant-a']);
+  assert.equal(beforeCancel.find(r=>r.id===e.jobId)?.cancellable,true);
+  assert.ok(beforeCancel.every(r=>r.channel_id!=='-1002'));
+  assert.equal(beforeCancel.find(r=>r.id===a.jobId)?.cancellable,false);
+  await db.query("UPDATE saas_feature_flags SET enabled=false WHERE name='customer_publish'");
+  for(const patch of [{actorId:'2'},{tenantId:'tenant-b',actorId:'2'},{postId:'p4'},{channelId:'-1003'},{confirm:false}])assert.equal((await q.cancel({...cancelExpired,...patch})).ok,false);
+  assert.deepEqual(await q.cancel(cancelExpired),{ok:true,jobId:e.jobId,state:'cancelled',duplicate:false});
+  assert.deepEqual(await q.cancel(cancelExpired),{ok:true,jobId:e.jobId,state:'cancelled',duplicate:true});
+  assert.deepEqual(await rows('tenant-a','SELECT state,last_error_code FROM saas_jobs WHERE id=$1',[e.jobId]),[{state:'cancelled',last_error_code:'customer_cancelled'}]);
+  assert.deepEqual(await rows('tenant-a','SELECT state,body FROM saas_posts WHERE id=$1',['p5']),[{state:'cancelled',body:'A fresh draft p5'}]);
+  assert.deepEqual(await rows('tenant-a','SELECT day,published,pending,uncertain FROM saas_usage ORDER BY day'),quota);
+  assert.equal(await q.claim('tenant-a',e.jobId),null);
+  assert.equal((await rows('tenant-a',scheduleListSql,['tenant-a'])).find(r=>r.id===e.jobId)?.cancellable,false);
+  assert.equal((await rows('tenant-a',"SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.schedule.cancel' AND target_id=$1",[e.jobId]))[0].n,1);
+  // A definite Telegram rate rejection leaves a retry queued; it may be cancelled without altering the settled attempt.
+  now=Date.parse('2026-12-29T14:00:00Z');
+  await db.query("UPDATE saas_feature_flags SET enabled=true WHERE name='customer_publish'");
+  await addPost('tenant-a','-1001','p8');
+  const retry=await q.enqueue({...req,postId:'p8',scheduledAt:new Date(now).toISOString()});assert.ok(retry.ok);
+  const leased=await q.claim('tenant-a',retry.jobId);assert.ok(leased);assert.equal(await q.authorizeSend('tenant-a',retry.jobId,leased.leaseToken),true);
+  assert.equal(await q.finish('tenant-a',retry.jobId,{leaseToken:leased.leaseToken,state:'rate_limit',rejected:true,retryAfterSeconds:30}),true);
+  const retryQuota=await rows('tenant-a','SELECT day,published,pending,uncertain FROM saas_usage ORDER BY day');
+  assert.equal((await q.cancel({...cancelExpired,jobId:retry.jobId,postId:'p8'})).ok,true);
+  now+=31000;assert.equal(await q.claim('tenant-a',retry.jobId),null);
+  assert.deepEqual(await rows('tenant-a','SELECT outcome,retry_after_seconds FROM saas_queue_attempts WHERE job_id=$1',[retry.jobId]),[{outcome:'rate_limit',retry_after_seconds:30}]);
+  assert.deepEqual(await rows('tenant-a','SELECT day,published,pending,uncertain FROM saas_usage ORDER BY day'),retryQuota);
+  // Automatic queued jobs are also cancellable, but may never be re-enabled by a cancellation.
+  await scope('tenant-a',()=>db.query("UPDATE saas_channels SET publication_mode='automatic' WHERE tenant_id='tenant-a' AND id='-1001'"));
+  await addPost('tenant-a','-1001','p9','Approved automatic draft','approved');
+  const auto=await q.enqueue({...req,postId:'p9',mode:'automatic',actorId:null,scheduledAt:new Date(now).toISOString()});assert.ok(auto.ok);
+  assert.equal((await q.cancel({...cancelExpired,jobId:auto.jobId,postId:'p9'})).ok,true);
+  assert.equal(await q.claim('tenant-a',auto.jobId),null);
+  assert.equal((await q.cancel({...cancelExpired,jobId:p3.jobId,tenantId:'tenant-b',actorId:'2',postId:'p3',channelId:'-1002'})).ok,false); // sent unchanged
  }finally{await db.close()}
 });

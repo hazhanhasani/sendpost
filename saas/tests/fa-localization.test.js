@@ -7,6 +7,7 @@ test('technical table labels, role and enums are translated without changing ide
  assert.equal(faRole('super_admin'),'مدیر ارشد');
  assert.equal(faValue('roles','writer,editor'),'نویسنده، ویراستار');
  assert.equal(faValue('publication_mode','approval'),'پس از تأیید');
+ assert.equal(faField('mode'),'حالت انتشار');assert.equal(faValue('mode','manual'),'دستی');assert.equal(faValue('mode','automatic'),'خودکار');
  assert.equal(faValue('state','pending_verification'),'در انتظار بررسی');
  assert.equal(faValue('name','schedule_planning','admin-system'),'برنامه‌ریزی تقویم');
  assert.equal(faValue('id','gpt-6-luna'),null);
