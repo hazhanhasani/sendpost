@@ -1,4 +1,5 @@
 import {tenantTransaction} from '../core/store.js';
+import {activeChannels} from '../core/entitled-channels.js';
 import {normalizeSourceUrl} from './transport.js';
 import {sourceRuntimeRevision,admitSourceFetch} from './runtime.js';
 
@@ -60,12 +61,21 @@ export function createSourceRepository(pool){
   async approve(input){return tx(input,async c=>{
    if(input.consent!==true||!rightsKinds.has(input.rights)||!bounded(input.evidence)||!Number.isSafeInteger(input.maxAgeHours)||input.maxAgeHours<1||input.maxAgeHours>720||
       !Number.isFinite(Date.parse(input.expiresAt))||Date.parse(input.expiresAt)<=input.time||Date.parse(input.expiresAt)>input.time+90*86400000||!await member(c,input))return null;
+   if(input.requireSubscription===true){
+    const plan=await activeChannels(c,input.tenantId,true);
+    if(!plan?.rows.some(row=>row.id===input.channelId&&row.verified))return null;
+   }
    const source=await sourceRow(c,input);
    if(!source||typeof source.uri!=='string'||(!networkKinds.has(source.kind)&&!directKinds.has(source.kind)))return null;
+   const expected=input.expected;
+   if(expected!==undefined&&(!expected||expected.kind!==source.kind||expected.uri!==source.uri||expected.permission!==source.permission||expected.enabled!==source.enabled))return null;
    if(networkKinds.has(source.kind))normalizeSourceUrl(source.uri);
    else if(!safeReviewUri(source.kind,source.uri)||input.rights==='public_reference')return null;
    // Re-consent revokes any previous reviewed version and its content.
    const previous=await one(c,'SELECT revision FROM saas_source_permissions WHERE tenant_id=$1 AND channel_id=$2 AND source_id=$3 FOR UPDATE',[input.tenantId,input.channelId,input.sourceId]);
+   // The bot binds confirmation to the exact source and current consent
+   // revision. Never erase newer consent/samples on a stale preview.
+   if(expected!==undefined&&expected.revision!==(previous?.revision??0))return null;
    const revision=(previous?.revision??0)+1;
    await c.query('DELETE FROM saas_source_samples WHERE tenant_id=$1 AND channel_id=$2 AND source_id=$3',[input.tenantId,input.channelId,input.sourceId]);
    await c.query('INSERT INTO saas_source_permissions(tenant_id,channel_id,source_id,kind,uri_snapshot,rights,consent_evidence,consented_by,consented_at,expires_at,max_age_hours,revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) '+

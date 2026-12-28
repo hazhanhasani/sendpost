@@ -42,3 +42,10 @@ test('Postgres stale version or absent approval cannot commit samples',async()=>
  assert.equal(await f.repo.commitSamples({...scope,revision:1,actorId:null,time,samples:[]}),null);assert.ok(!f.q.some(x=>x.sql.includes('INSERT INTO saas_source_samples')));
  assert.ok(f.q.some(x=>x.sql.includes("p.review_state='approved'")&&x.sql.includes('p.uri_snapshot=s.uri')&&x.sql.includes('p.expires_at>$4')));
 });
+
+test('stale source rights preview cannot delete any samples or replace a newer grant',async()=>{
+ for(const expected of [{kind:raw.kind,uri:'https://publisher.com/changed',permission:raw.permission,enabled:false,revision:0},{kind:raw.kind,uri:raw.uri,permission:raw.permission,enabled:false,revision:1}]){
+  const f=fixture();assert.equal(await f.repo.approve({...consent,expected}),null);
+  assert.ok(!f.q.some(x=>x.sql.includes('DELETE FROM saas_source_samples')||x.sql.includes('INSERT INTO saas_source_permissions')));
+ }
+});
