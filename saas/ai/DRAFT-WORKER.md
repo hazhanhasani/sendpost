@@ -17,3 +17,17 @@ Emoji policy: none=0, minimal≤2, balanced≤4, expressive≤8 grapheme tokens 
 
 ## Verification
 `node --test saas/tests/ai-draft-worker.test.js saas/tests/ai-drafts.test.js saas/tests/ai.test.js saas/tests/commercial-credentials.test.js`. For actual PostgreSQL WASM tests set `DRAFT_WORKER_TEST_PGLITE_MODULE`, `DRAFT_TEST_PGLITE_MODULE`, `CREDENTIAL_TEST_PGLITE_MODULE` to installed PGlite module entrypoint. **25/25 tests passed**, no skipped, including actual schema/RLS commercial-key mock transport for two tenants, bounded fair ticks, canonical rendered body, single-use credentials, changed profile rev, source withdrawal, independent review failure, and abandoned reservation charging without replay. Real multi-process PostgreSQL network concurrency/load test, worker/server/API wiring and actual provider activation are deferred gates. No production changes or real inference.
+
+### Telegram customer menu
+The customer bot can open AI generation from Content, select an eligible
+channel, inspect the current language/topic/style and confirm one request.
+Only the reviewed draft request is queued; no publishing, billing or provider
+call happens in the webhook. The same tenant transaction commits request,
+audit, Telegram update journal, session and reply outbox. The confirm path
+locks the tenant before shared membership locks and checks the previewed
+subscription, profile and AI runtime revisions again. The worker applies
+the existing consent, source, model and spend restrictions. Request history
+and completed text are visible only to the requesting authenticated actor,
+even after expiry or runtime suspension. The menu exposes no new-generation
+button when admission, a purchased entitlement or an eligible channel is
+unavailable. The adapter has no transport or credential resolver.

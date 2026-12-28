@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {createQueueRepository} from '../queue/postgres.js';
-import {tenantTransaction} from '../core/store.js';
+import {tenantTransaction,transaction} from '../core/store.js';
+import {lockBotDraftTenant} from '../bot/ai-draft-requests.js';
 import {createChannelSettings} from '../core/channel-settings.js';
 
 const url=process.env.SAAS_TEST_DATABASE_URL;
@@ -25,6 +26,19 @@ test('real PostgreSQL cancellation races against claims with exactly one winner 
   restricted=new Pool({connectionString:url,options:'-c search_path='+schema+' -c role='+role,max:4});
   assert.equal((await restricted.query('SELECT current_user AS role')).rows[0].role,role);
   await restricted.query("UPDATE saas_feature_flags SET enabled=true WHERE name='customer_publish'");
+  // Two real concurrent managers confirming AI requests in the same tenant.
+  // Both take the tenant lock before shared membership locks, as the webhook does.
+  await admin.query("INSERT INTO saas_users(id,display_name) VALUES('44','Manager'); INSERT INTO saas_members(tenant_id,user_id,role) VALUES('race','44','channel_manager')");
+  let second;
+  const confirmLock=async(c,actor)=>{await lockBotDraftTenant(c,actor);await c.query("SELECT t.id FROM saas_users u JOIN saas_members m ON m.user_id=u.id JOIN saas_tenants t ON t.id=m.tenant_id WHERE u.id=$1 FOR SHARE OF u,t,m",[actor]);await c.query("SELECT id FROM saas_tenants WHERE id='race' FOR UPDATE");return true;};
+  await transaction(restricted,async c=>{
+   assert.equal(await confirmLock(c,'42'),true);
+   second=transaction(restricted,x=>confirmLock(x,'44'));
+   assert.equal(await Promise.race([second.then(()=> 'acquired'),new Promise(r=>setTimeout(()=>r('waiting'),50))]),'waiting');
+   // Independent tenant is not serialized by the first tenant's lock.
+   await transaction(restricted,x=>lockBotDraftTenant(x,'43'));
+  });
+  assert.equal(await second,true);
   const queue=createQueueRepository(restricted,{now:()=>now});let cancelled=0;
   for(let i=0;i<6;i++){
    const postId='race-'+i;

@@ -1,3 +1,4 @@
+import {createBotDraftRequests} from './ai-draft-requests.js';
 import {createChannelSettings} from '../core/channel-settings.js';
 import {createSourceRepository} from '../sources/postgres.js';
 import {createSourceService} from '../sources/service.js';
@@ -22,9 +23,10 @@ const translations={
 const utc=x=>new Date(x).toISOString().slice(0,16).replace('T',' ')+' UTC';
 const lines=items=>items.filter(Boolean).join('\n');
 const safe=s=>clipUtf16(String(s).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' '),150);
-export function createCustomerMenu(db,{checkoutEnabled=false}={}){
+export function createCustomerMenu(db,{checkoutEnabled=false,aiDraftEnabled=false}={}){
  const pool={scoped:db,query:db.query.bind(db)};
  const base=createStore(pool),support=createSupportService(createSupportRepository(pool)),channelSettings=createChannelSettings(pool);
+ const aiDrafts=createBotDraftRequests(pool,{enabled:aiDraftEnabled});
  const sourceService=createSourceService(createSourceRepository(pool),{transport:{get:async()=>{throw Error('source_ingestion_disabled')}}});
  const sourceColumns=`s.id AS "sourceId",s.channel_id AS "channelId",s.kind,s.uri,c.title,
   CASE WHEN s.permission='approved' THEN CASE WHEN s.enabled AND p.review_state='approved' AND p.revoked_at IS NULL AND p.expires_at>now() AND p.kind=s.kind AND p.uri_snapshot=s.uri THEN 'approved' ELSE 'inactive' END ELSE s.permission END AS state`;
@@ -69,6 +71,10 @@ export function createCustomerMenu(db,{checkoutEnabled=false}={}){
   async connectRequest(id,choice,verified){
    const {u}=await scope(id);return acceptRequest(db,u,choice,verified);
   },
+  async aiDraftOptions(id){const {u}=await scope(id);return aiDrafts.options(u);},
+  async aiDraftPage(id,offset){const {u}=await scope(id);return aiDrafts.page(u,offset);},
+  async aiDraftReview(id,requestId){const {u}=await scope(id);return aiDrafts.review(u,requestId);},
+  async prepareAIDraft(id,selected,requestId){const {u}=await scope(id);return aiDrafts.prepare(u,selected,requestId);},
   async composeOptions(id){
    const {u}=await scope(id),plan=await activeChannels(db,u.tenantId);
    if(!plan?.limits.postTypes.includes('text'))return [];
