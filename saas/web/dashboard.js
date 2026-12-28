@@ -1647,7 +1647,7 @@ function renderData(data){$('panel').replaceChildren();$('panel').setAttribute('
   const identity=session,generation=requestCounter;
   const fresh=()=>identity===session&&requestCounter===generation&&current?.id==='admin-ai-runtime';
   const send=body=>{if(!fresh())throw Error('forbidden');return api(PATH+'admin/ai-runtime',{method:'POST',body,csrfToken:identity.csrfToken})};
-  $('search').hidden=true;$('mutation').hidden=true;$('panel').append(renderAIRuntime(data,{lang,identity,send,fresh,reload:()=>{if(fresh())loadView()}}));return;
+  $('search').hidden=true;$('mutation').hidden=true;$('panel').append(renderAIRuntime(data,{lang,identity,send,fresh,navigate:id=>{if(fresh()&&getView(identity.user.role,id))select(id,true)},reload:()=>{if(fresh())loadView()}}));return;
  }
  if(['admin-scheduled-drafts','scheduled-drafts','automatic-publication'].includes(current?.id)){$('search').hidden=true;$('mutation').hidden=true;$('panel').append(renderScheduledDraftControl(data));return;}
  if(current?.id==='admin-schedule-runtime'){$('search').hidden=true;$('mutation').hidden=true;$('panel').append(renderPlanningRuntime(data));return;}

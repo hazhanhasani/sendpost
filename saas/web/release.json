@@ -1,20 +1,17 @@
 {
-  "version": "0.1.10",
+  "version": "0.1.11",
   "changes": {
     "fa": [
-      "عنوان ستون‌ها، نام متغیرهای عمومی و وضعیت‌های مدیریتی در زبان فارسی بومی‌سازی شدند.",
-      "نقش‌های کاربری، گزارش آمادگی سرویس و پیام‌های فنی به فارسی نمایش داده می‌شوند.",
-      "تاریخ‌های قابل‌نمایش در جدول‌ها و گزارش‌ها با قالب فارسی و ساعت تهران ارائه می‌شوند."
+      "راهنمای سه‌مرحله‌ای هوش مصنوعی با وضعیت واقعی کلید، فهرست مدل‌ها و مدل‌های نویسنده و ویراستار اضافه شد.",
+      "ورود سقف هزینه با ارقام فارسی و عربی و پیام‌های دقیق خطای فرم پشتیبانی می‌شود."
     ],
     "ckb": [
-      "ناونیشانی خانەکانی خشتە و دۆخەکانی بەڕێوەبردن بۆ فارسی ناوخۆیی کران.",
-      "ڕۆڵەکان و ڕاپۆرتی ئامادەیی خزمەتگوزاری بۆ فارسی پیشان دەدرێن.",
-      "بەروارەکانی خشتە و ڕاپۆرت بە شێوازی فارسی و کاتی تاران پیشان دەدرێن."
+      "ڕێنمایی سێ هەنگاوی زیرەکی دەستکرد بە دۆخی ڕاستەقینەی کلیل و لیست و مۆدێلەکان زیاد کرا.",
+      "ژمارە فارسی و عەرەبی بۆ سنووری خەرجی و پەیامی وردی هەڵە پشتگیری دەکرێن."
     ],
     "en": [
-      "Persian localization now covers technical table labels, role and status values.",
-      "Readiness reports and selected technical summaries display Persian descriptions.",
-      "Displayed table and report timestamps use Persian formatting and Tehran time in Persian mode."
+      "Added a three-step AI setup checklist with real credential, catalog and writer/editor status and direct settings links.",
+      "Budget inputs accept Persian and Arabic numerals with specific validation messages."
     ]
   }
 }
