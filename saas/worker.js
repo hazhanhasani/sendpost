@@ -1,3 +1,4 @@
+import {createDailyMemberWorker} from './analytics/daily-members.js';
 import {createNotificationService,createNotificationRepository} from './notifications/service.js';
 import {createScheduleSubsystem} from './scheduling/service.js';
 import {createWorkerHeartbeat} from './monitoring/index.js';
@@ -21,6 +22,7 @@ await redis.connect();
 const publicationMaster=/^[a-f0-9]{64}$/.test(env.SAAS_MASTER_KEY||'')?Buffer.from(env.SAAS_MASTER_KEY,'hex'):null;
 const publicationConfiguration=publicationMaster&&env.SAAS_LEGACY_BOT_ID?createBotConfiguration(createBotConfigurationRepository(pool),{masterKey:publicationMaster,legacyBotId:env.SAAS_LEGACY_BOT_ID}):null;
 const publicationConnection=publicationConfiguration&&env.CUSTOMER_WEBHOOK_SECRET&&env.SAAS_PUBLIC_ORIGIN?createConnection({pool,configuration:publicationConfiguration,masterKey:publicationMaster,legacyBotId:env.SAAS_LEGACY_BOT_ID,webhookSecret:env.CUSTOMER_WEBHOOK_SECRET,origin:env.SAAS_PUBLIC_ORIGIN}):null;
+const dailyMembers=createDailyMemberWorker({pool,connection:publicationConnection,redis,tenantPage:async(after,limit)=>(await pool.query("SELECT id FROM saas_tenants WHERE NOT disabled AND ($1::text IS NULL OR id>$1) ORDER BY id LIMIT $2",[after,limit])).rows.map(x=>x.id),onError:code=>console.error(code)});
 const publicationAdmission=createManualPublicationAdmission({pool,connection:publicationConnection});
 const automaticAdmission=createManualPublicationAdmission({pool,connection:publicationConnection,automatic:true});
 const queue=createQueueRepository(pool,{manualPublication:publicationAdmission,automaticPublication:automaticAdmission,connectionCurrent:publicationConnection?.current});
@@ -39,8 +41,9 @@ const noticeTimer=setInterval(()=>{if(!done&&!noticeTick)noticeTick=notification
 let calendarTick=null;const calendarTimer=setInterval(()=>{if(!done&&!calendarTick)calendarTick=calendar.worker.tick().then(r=>{if(r.failed)console.error('schedule_planning_partial_failure')}).catch(()=>console.error('schedule_planning_failed')).finally(()=>{calendarTick=null})},60000).unref();
 let scheduledDraftTick=null;const scheduledDraftTimer=setInterval(()=>{if(!done&&!scheduledDraftTick&&draftMaster)scheduledDraftTick=calendar.scheduled.worker.tick(drafts.scheduler.prepareSlot).then(r=>{if(r.failed)console.error('scheduled_draft_partial_failure')}).catch(()=>console.error('scheduled_draft_failed')).finally(()=>{scheduledDraftTick=null})},60000).unref();
 let publicationTick=null;const publicationTimer=setInterval(()=>{if(!done&&!publicationTick)publicationTick=runner.tick().catch(()=>console.error('publication_tick_failed')).finally(()=>{publicationTick=null})},10000).unref();
+let memberTick=null;const memberTimer=setInterval(()=>{if(!done&&!memberTick)memberTick=dailyMembers.tick().catch(()=>console.error('daily_member_sampling_tick_failed')).finally(()=>{memberTick=null})},60000).unref();
 const hb=env.SAAS_WORKER_HEARTBEAT||'/tmp/worker-heartbeat';
 async function pulse(){await pool.query('SELECT 1 FROM saas_migrations LIMIT 1');await redis.ping();await writeFile(hb+'.tmp',String(Date.now()),{mode:0o600});await rename(hb+'.tmp',hb);await heartbeat.beat()}
-async function stop(){if(done)return;done=true;clearInterval(publicationTimer);clearInterval(draftTimer);clearInterval(sourceTimer);clearInterval(noticeTimer);clearInterval(calendarTimer);clearInterval(scheduledDraftTimer);await Promise.allSettled([publicationTick,draftTick,sourceTick,noticeTick,calendarTick,scheduledDraftTick].filter(Boolean));await Promise.allSettled([pool.end(),redis.quit()])}
+async function stop(){if(done)return;done=true;clearInterval(publicationTimer);clearInterval(draftTimer);clearInterval(sourceTimer);clearInterval(noticeTimer);clearInterval(calendarTimer);clearInterval(scheduledDraftTimer);clearInterval(memberTimer);await Promise.allSettled([memberTick,publicationTick,draftTick,sourceTick,noticeTick,calendarTick,scheduledDraftTick].filter(Boolean));await Promise.allSettled([pool.end(),redis.quit()])}
 process.once('SIGTERM',stop);process.once('SIGINT',stop);
 while(!done){try{await pulse()}catch{console.error('worker_readiness_failed')}await new Promise(r=>setTimeout(r,10000))}

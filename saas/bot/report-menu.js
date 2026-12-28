@@ -1,3 +1,4 @@
+import {samplingPanel,samplingText,canSampling,clearSampling,openSampling,handleSamplingAction} from './sampling-menu.js';
 import {clipUtf16} from './manual-draft-menu.js';
 export const reportId=x=>typeof x==='string'&&/^-100\d{1,13}$/.test(x)&&Number.isSafeInteger(Number(x));
 export const reportOffset=x=>Number.isSafeInteger(x)&&x>=0&&x<=96&&x%8===0;
@@ -8,17 +9,18 @@ const copy={
  ar:{reportList:'📊 تقارير القنوات',reportDetail:'📊 أداء القناة',reportEmpty:'لا توجد قنوات مؤكدة.',reportChoose:'اختر قناة لعرض تقريرها.',reportOverview:'كل القنوات؛ المجاميع المسجلة',reportDrafts:'المسودات',reportRefresh:'🔄 تحديث',reportPrev:'‹ السابق',reportNext:'التالي ›',report7:'٧ أيام',report30:'٣٠ يوماً',reportSent:'المنشورات الناجحة',reportFailed:'المحاولات الفاشلة',reportUncertain:'النتائج غير المؤكدة',reportRate:'قيود تيليجرام',reportHours:'ساعات أكثر عمليات النشر نجاحاً (UTC)',reportKinds:'النشر الناجح بحسب النوع',reportMembers:'آخر أعداد الأعضاء المسجلة (UTC؛ ليست مباشرة)',reportGrowth:'التغير بين أول وآخر قياس معروض',reportMissing:'لا توجد بيانات مسجلة.',reportEngagement:'المشاهدات والتفاعلات غير متاحة؛ عدد المنشورات لا يقيس الشعبية أو أفضل وقت للنشر.',reportChanged:'تعذر تأكيد صلاحية القناة؛ لم يُعرض التقرير.'}
 };
 const kinds={fa:{text:'متن',image:'تصویر',album:'آلبوم',video:'ویدئو',poll:'نظرسنجی',file:'فایل',mixed:'ترکیبی',audio:'صوت',other:'سایر'},ckb:{text:'دەق',image:'وێنە',album:'ئەلبووم',video:'ڤیدیۆ',poll:'ڕاپرسی',file:'فایل',mixed:'تێکەڵ',audio:'دەنگ',other:'هیتر'},ar:{text:'نص',image:'صورة',album:'ألبوم',video:'فيديو',poll:'استطلاع',file:'ملف',mixed:'مختلط',audio:'صوت',other:'أخرى'}};
-export const reportText=(s,k)=>(copy[s.locale]??copy.en)[k];
+export const reportText=(s,k)=>samplingText(s,k)??(copy[s.locale]??copy.en)[k];
 export const canReports=store=>typeof store.reportChannels==='function'&&typeof store.reportChannel==='function';
-export function clearReports(s){for(const k of ['reportOptions','reportOverview','reportOffset','reportHasNext','reportSelected','reportData','reportDays'])delete s[k];}
+export function clearReports(s){clearSampling(s);for(const k of ['reportOptions','reportOverview','reportOffset','reportHasNext','reportSelected','reportData','reportDays'])delete s[k];}
 export async function openReports(s,store,id,offset=0){
  clearReports(s);const p=await store.reportChannels(id,offset);
- s.stage='reportList';s.reportOffset=offset;s.reportOptions=p.items;s.reportHasNext=p.hasNext;s.reportOverview=p.overview;return '';
+ s.stage='reportList';s.reportOffset=offset;s.reportOptions=p.items;s.reportHasNext=p.hasNext;s.reportOverview=p.overview;s.reportDailyAvailable=canSampling(store);return '';
 }
 export function reportPanel(s,b){
  const label=k=>reportText(s,k),offset=s.reportOffset??0;
+ if(['reportDaily','reportDailyReview'].includes(s.stage))return samplingPanel(s,b);
  if(s.stage==='reportList'){
-  const items=s.reportOptions??[],a=items.map((r,i)=>[b('report-item:'+i,clipUtf16(r.title,60))]),nav=[];
+  const items=s.reportOptions??[],a=items.map((r,i)=>[...(r.verified!==false?[b('report-item:'+i,clipUtf16(r.title,60))]:[]),...(s.reportDailyAvailable?[b('report-daily:'+i,r.verified===false?label('reportDailyShort')+' · '+clipUtf16(r.title,48):label('reportDailyShort'))]:[])]),nav=[];
   if(offset>0)nav.push(b('report-prev',label('reportPrev')));if(s.reportHasNext)nav.push(b('report-next',label('reportNext')));if(nav.length)a.push(nav);a.push([b('report-list-refresh',label('reportRefresh'))]);
   const overview=s.reportOverview,fmt=n=>new Intl.NumberFormat(s.locale,{useGrouping:false}).format(n);
   return {title:'reportList',extra:[overview?label('reportOverview')+'\n'+label('reportSent')+': '+fmt(overview.sent)+' · '+label('reportDrafts')+': '+fmt(overview.drafts):'',items.length?label('reportChoose'):label('reportEmpty')].filter(Boolean).join('\n\n'),a};
@@ -35,9 +37,10 @@ export function reportPanel(s,b){
  return {title:'reportDetail',extra,a:[[b('report-7',label('report7')),b('report-30',label('report30'))],[b('report-refresh',label('reportRefresh'))]]};
 }
 export async function handleReportAction({s,store,id,action,check}){
- if(!['reportList','reportDetail'].includes(s.stage))return null;
+ if(!['reportList','reportDetail','reportDaily','reportDailyReview'].includes(s.stage))return null;
  if(!canReports(store)){clearReports(s);s.stage='analytics';return 'unavailable';}
  const offset=s.reportOffset??0;
+ const samplingAction=await handleSamplingAction({s,store,id,action,check,back:()=>openReports(s,store,id,offset)});if(samplingAction!==null)return samplingAction;
  async function review(channelId,days){
   delete s.reportData;delete s.reportSelected;
   if(!reportId(channelId)||(await check(channelId))?.id!==channelId){await openReports(s,store,id,offset);return 'reportChanged';}
@@ -50,6 +53,7 @@ export async function handleReportAction({s,store,id,action,check}){
   if(action==='report-list-refresh')return openReports(s,store,id,offset);
   if(action==='report-prev'&&offset>0)return openReports(s,store,id,offset-8);
   if(action==='report-next'&&s.reportHasNext)return openReports(s,store,id,offset+8);
+  if(/^report-daily:[0-7]$/.test(action??'')&&canSampling(store)){const chosen=s.reportOptions?.[Number(action.slice(13))];return reportId(chosen?.channelId)?openSampling(s,store,id,chosen.channelId):'badInput';}
   if(/^report-item:[0-7]$/.test(action??'')){const chosen=s.reportOptions?.[Number(action.slice(12))];return reportId(chosen?.channelId)?review(chosen.channelId,7):'badInput';}
   return 'badInput';
  }

@@ -1,3 +1,4 @@
+import {createDailyMemberSampling} from '../analytics/daily-members.js';
 import {createAnalyticsRepository,createAnalyticsService,createMemberAnalyticsRepository} from '../analytics/index.js';
 import {reportId,reportOffset} from './report-menu.js';
 import {createBotDraftRequests} from './ai-draft-requests.js';
@@ -28,6 +29,7 @@ const safe=s=>clipUtf16(String(s).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2
 export function createCustomerMenu(db,{checkoutEnabled=false,aiDraftEnabled=false}={}){
  const pool={scoped:db,query:db.query.bind(db)};
  const base=createStore(pool),support=createSupportService(createSupportRepository(pool)),channelSettings=createChannelSettings(pool);
+ const dailySampling=createDailyMemberSampling(pool);
  const analytics=createAnalyticsService(createAnalyticsRepository(pool)),memberAnalytics=createMemberAnalyticsRepository(pool);
  const aiDrafts=createBotDraftRequests(pool,{enabled:aiDraftEnabled});
  const sourceService=createSourceService(createSourceRepository(pool),{transport:{get:async()=>{throw Error('source_ingestion_disabled')}}});
@@ -77,10 +79,15 @@ export function createCustomerMenu(db,{checkoutEnabled=false,aiDraftEnabled=fals
   async reportChannels(id,offset=0){
    if(!reportOffset(offset))return {items:[],hasNext:false};
    const {actor}=await scope(id);
-   const rows=(await db.query('SELECT id AS "channelId",title FROM saas_channels WHERE tenant_id=$1 AND verified ORDER BY created_at,id LIMIT 9 OFFSET $2',[actor.tenantId,offset])).rows;
+   const rows=(await db.query('SELECT c.id AS "channelId",c.title,c.verified FROM saas_channels c LEFT JOIN saas_channel_member_sampling s ON s.tenant_id=c.tenant_id AND s.channel_id=c.id WHERE c.tenant_id=$1 AND (c.verified OR s.enabled) ORDER BY c.created_at,c.id LIMIT 9 OFFSET $2',[actor.tenantId,offset])).rows;
    const overview=(await db.query("SELECT count(*) FILTER(WHERE state='sent')::text AS sent,count(*) FILTER(WHERE state='draft')::text AS drafts FROM saas_posts WHERE tenant_id=$1",[actor.tenantId])).rows[0];
    return {items:rows.slice(0,8).filter(r=>reportId(r.channelId)).map(r=>({...r,title:safe(r.title)})),hasNext:rows.length>8&&offset<96,overview};
   },
+  async dailySamplingSettings(id,channelId){
+   const {u}=await scope(id),r=await dailySampling.settings(u,channelId);
+   return r?{...r,title:safe(r.title)}:null;
+  },
+  async setDailySampling(id,request){const {u}=await scope(id);return dailySampling.set(u,request);},
   async reportChannel(id,channelId,days){
    if(!reportId(channelId)||![7,30].includes(days))return null;
    const {u,actor}=await scope(id);
