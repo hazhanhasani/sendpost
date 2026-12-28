@@ -293,6 +293,34 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  assert.deepEqual((await query('SELECT permission,enabled FROM saas_sources WHERE id=$1',[source.id])).rows[0],{permission:'revoked',enabled:false});
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='source.revoke' AND target_id=$1",[source.id])).rows[0].n,1);
  assert.equal((await query('SELECT count(*)::int AS n FROM saas_source_samples')).rows[0].n,0);
+ // Real channel settings through the Telegram webhook: edits preserve the
+ // publication mode and pause state; a stop remains available after expiry.
+ await click('back');await click('back');await click('settings');await click('section:channelSettings');
+ await click('ch-item:0');assert.match(posted.at(-1).text,/Asia\/Tehran/);
+ await click('ch-quiet');await send(message('۲۳:۰۰ ۰۸:۰۰'));
+ assert.match(posted.at(-1).text,/23:00.*08:00/s);
+ const channelSettings=async()=> (await query('SELECT paused,publication_mode,time_zone,quiet_start,quiet_end FROM saas_channels WHERE tenant_id=$1',[tenant])).rows[0];
+ assert.equal((await channelSettings()).quiet_end,'00:00');
+ await click('ch-save');assert.equal((await channelSettings()).quiet_end,'00:00'); // expired
+ await query("UPDATE billing_subscriptions SET revoked_at=NULL WHERE tenant_id=$1",[tenant]);
+ await click('ch-quiet');await send(message('23:00 08:00'));
+ canPost=false;await click('ch-save');canPost=true;
+ assert.equal((await channelSettings()).quiet_end,'00:00');
+ await query("UPDATE saas_channels SET quiet_end='01:00' WHERE tenant_id=$1",[tenant]); // concurrent web edit
+ await click('ch-save');assert.equal((await channelSettings()).quiet_end,'01:00');
+ await click('ch-quiet');await send(message('23:00 08:00'));await click('ch-save');
+ assert.deepEqual(await channelSettings(),{paused:false,publication_mode:'approval',time_zone:'Asia/Tehran',quiet_start:'23:00',quiet_end:'08:00'});
+ await click('ch-zone');await send(message('UTC'));await click('ch-save');
+ assert.equal((await channelSettings()).time_zone,'UTC');
+ await click('ch-pause');assert.equal((await channelSettings()).paused,false);
+ await query("UPDATE billing_subscriptions SET revoked_at=now() WHERE tenant_id=$1",[tenant]);
+ await db.exec('BEGIN');try{
+  const result=await createCustomerMenu({query}).pauseChannel('700',localDraft.channel_id);assert.equal(result.ok,true);
+ }finally{await db.exec('ROLLBACK');}
+ assert.equal((await channelSettings()).paused,false);
+ await click('ch-confirm-pause');
+ assert.deepEqual(await channelSettings(),{paused:true,publication_mode:'approval',time_zone:'UTC',quiet_start:'23:00',quiet_end:'08:00'});
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.channel.pause'")).rows[0].n,1);
  assert.ok(posted.every(x=>x.chat_id===700));
  id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
  await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('support-ticket:')));await click('back');
@@ -302,6 +330,7 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  await click('back');await click('section:drafts');await click('manual-open');
  assert.equal(choices().length,0);assert.ok(!posted.at(-1).text.includes('protected-source-draft'));
  await click('back');await click('back');await click('section:sources');assert.equal(await createCustomerMenu({query}).sourceReview('800',{sourceId:source.id,channelId:localDraft.channel_id}),null);assert.ok(!posted.at(-1).text.includes('news.example.org'));assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes(':src-item:')));
+ await click('back');await click('back');await click('settings');await click('section:channelSettings');assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes(':ch-item:')));
  await click('back');await click('back');
  assert.equal((await query('SELECT count(DISTINCT tenant_id)::int AS n FROM saas_members')).rows[0].n,2);
  assert.equal((await query("SELECT referred_by FROM saas_bot_invites WHERE user_id='800'")).rows[0].referred_by,'700');
