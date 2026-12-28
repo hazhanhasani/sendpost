@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 class Element{constructor(tag='div'){this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.attributes={};this.handlers={};this.style={};this.className='';this.value='';this.checked=false;this.disabled=false;this.hidden=false;this.type='';this.open=false;this.textContent='';this.classList={add:(...n)=>{this.className=[...new Set(this.className.split(/\s+/).filter(Boolean).concat(n))].join(' ')},remove:(...n)=>{this.className=this.className.split(/\s+/).filter(x=>!n.includes(x)).join(' ')},contains:n=>this.className.split(/\s+/).includes(n),toggle:(n,f)=>{const change=f??!this.classList.contains(n);if(change)this.classList.add(n);else this.classList.remove(n);return change}};}
+get validity(){const n=Number(this.value);return {valid:this.value!==''&&Number.isFinite(n)&&(!this.min||n>=Number(this.min))&&(!this.max||n<=Number(this.max))&&(this.step!=='1'||Number.isInteger(n))}}
 get lastChild(){return this.children.at(-1)} get valueAsNumber(){return this.value===''?NaN:Number(this.value)}
 append(...nodes){for(const node of nodes){node.parentElement=this;this.children.push(node);if(this.tagName==='SELECT'&&this.children.length===1)this.value=node.value;}}
 insertBefore(node,ref){node.parentElement=this;const p=this.children.indexOf(ref);if(p<0)this.children.push(node);else this.children.splice(p,0,node);}
@@ -17,6 +18,7 @@ async function start(role,{holdSession=false,sessionStatus=200,releaseData=null,
  if(releaseData){globalThis.location={pathname:'/subscription/',hash:'',reload(){}};globalThis.setInterval=fn=>{intervals.push(fn);return 1;};}
  globalThis.fetch=async(url,opts={})=>{if(url==='/subscription/version.json'&&releaseData)return new Response(JSON.stringify(releaseData));const route=url.replace('/subscription/api/','');if(route==='session'){if(holdSession)await sessionGate;if(sessionStatus!==200)return new Response('{}',{status:sessionStatus});}if(opts.method==='POST'){posts.push({route,body:JSON.parse(opts.body),csrf:opts.headers['X-CSRF-Token']});if(route==='schedule-cancel')return new Response(JSON.stringify({ok:true,state:'cancelled',jobId:JSON.parse(opts.body).jobId,duplicate:false}));if(route==='admin/schedule-runtime')return new Response(JSON.stringify({ok:true,proposalOnly:true,enabled:JSON.parse(opts.body).enabled,runtimeConfigured:JSON.parse(opts.body).enabled,flagEnabled:JSON.parse(opts.body).enabled,maintenance:false,revision:JSON.parse(opts.body).expectedRevision+1,lastBatchAt:null}));if(route==='admin/provider-catalog')return new Response(JSON.stringify({ok:true,providerId:'freemodel',revision:4,observedAt:new Date().toISOString(),catalogVerified:true,inferenceVerified:false,models:[{id:'fixture-model',type:'chat',contextWindow:32000,inputMicrousdPerMillionTokens:0,outputMicrousdPerMillionTokens:null,capabilities:['tools'],token:'never-show'}]}));if(route==='source-supplied')return new Response('{"ok":true,"inserted":1,"duplicates":0,"skipped":0}');if(route==='admin/support'&&JSON.parse(opts.body).action==='messages')return new Response(JSON.stringify({ok:true,items:[{id:'m1',author_kind:'customer',body:'Help fixture',created_at:new Date().toISOString()}]}));return new Response('{"ok":true}',{status:200});}
  if(route==='admin/provider-catalog')return new Response(JSON.stringify({ok:true,providerId:'freemodel',revision:4,observedAt:new Date().toISOString(),catalogVerified:true,inferenceVerified:false,models:[{id:'fresh-model',type:'chat',contextWindow:32000,inputMicrousdPerMillionTokens:45000,outputMicrousdPerMillionTokens:90000,capabilities:[]},{id:'missing-price',type:'chat',contextWindow:32000,inputMicrousdPerMillionTokens:45000,outputMicrousdPerMillionTokens:null},{id:'image-only',type:'image',contextWindow:32000,inputMicrousdPerMillionTokens:45000,outputMicrousdPerMillionTokens:90000}]}));
+ if(route==='admin/economics')return new Response(JSON.stringify({ok:true,inputs:{revision:1,hourly_toman:4500,server_percent:100,usd_toman:310000,reserve_percent:4,support_toman:0,minimum_ai_cents:0},plans:[{name:'Basic',days:30,price:119000,ai:'31000',reserve:'4760',contribution:'83240',server:'3240000',minimumCustomers:'39'},{name:'Weekly',days:7,price:49000,ai:'11000',reserve:'1960',contribution:'36040',server:'756000',minimumCustomers:'21'}]}));
  if(route==='schedule')return new Response(JSON.stringify({items:[{id:'a'.repeat(64),post_id:'p1',channel_id:'-100111',title:'Fixture channel',body:'Scheduled text',state:'queued',scheduled_at:new Date(Date.now()+3600000).toISOString(),cancellable:true},{id:'b'.repeat(64),post_id:'p2',channel_id:'-100111',title:'Fixture channel',body:'Sending text',state:'sending',scheduled_at:new Date().toISOString(),cancellable:false}],columns:['id','post_id','channel_id','scheduled_at','state'].map(key=>({key}))}));
  if(route==='drafts')return new Response(JSON.stringify({items:[{id:'d1',channel_id:'-100111',kind:'text',state:'draft',body:'Original draft',editable:true},{id:'protected',channel_id:'-100111',kind:'text',state:'draft',body:'AI reviewed draft',editable:false}],columns:[{key:'id'},{key:'body'}]}));
  const ticket={id:'ticket-fixture',subject:'Fixture support',state:'open',created_at:new Date().toISOString(),updated_at:new Date().toISOString(),closed_at:null};
@@ -288,4 +290,17 @@ test('DOM fixture: calendar allows cancellation independently of publication adm
  confirm.checked=true;await confirm.fire('change');await form.fire('submit');await tick();
  assert.deepEqual(c.posts.at(-1),{route:'schedule-cancel',body:{jobId:'a'.repeat(64),postId:'p1',channelId:'-100111',confirm:true},csrf:'fixture-csrf'});
  assert.ok(c.ids.get('mutation-result').textContent.includes('لغو شد'));
+ }finally{finish();}});
+
+test('DOM fixture: a hypothetical mixed sale updates only local owner calculator, never checkout',async()=>{try{
+ const c=await start('super_admin');await c.select('admin-economics');const panel=c.ids.get('panel'),count=field(panel,'mix-count-0'),floor=field(panel,'mix-reserve-floor');
+ const format=x=>new Intl.NumberFormat('fa-IR').format(BigInt(x));
+ assert.equal(walk(panel).filter(n=>n.name?.startsWith('mix-count-')).length,1);
+ assert.ok(walk(panel).some(n=>n.textContent.includes('کارمزد حساب شما تأیید نشده است')));
+ assert.equal(floor.value,'9000');count.value='50';await count.fire('input');
+ assert.ok(walk(panel).some(n=>n.textContent===format(710000n)));
+ floor.value='0';await floor.fire('input');assert.ok(walk(panel).some(n=>n.textContent===format(922000n)));
+ count.value='-1';await count.fire('input');
+ assert.ok(walk(panel).some(n=>n.textContent.includes('۰ تا ۱۰٬۰۰۰ مشتری')));
+ assert.equal(c.posts.length,0);
  }finally{finish();}});

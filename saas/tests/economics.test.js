@@ -16,3 +16,27 @@ test('charge hourly VPS once, respect shared package floor and round break-even 
 test('cost editor rejects an unverified owner object before opening the database',async()=>{
  const r=await createEconomics(null)({role:'super_admin'},inputs);assert.equal(r.status,403);
 });
+
+test('mixed 30-day scenario uses one allocated VPS and one shared AI minimum, not a fictional actual fee',async()=>{
+ const {estimateMix}=await import('../web/economics.js');
+ const plans=[
+  estimatePlan(row,inputs),
+  estimatePlan({...row,name:'Plus',amount_toman:249000,micro:250000},inputs)
+ ];
+ assert.deepEqual(estimateMix(plans,[2,3],inputs,9000),{customers:5,revenue:'947000',reserve:'47880',support:'0',ai:'447000',fullServer:'720000',server:'720000',balance:'-267880'});
+ assert.equal(estimateMix(plans,[0,0],{...inputs,server_percent:25},9000).balance,'-627000');
+ assert.equal(estimateMix(plans,[2,3],{...inputs,minimum_ai_cents:0},9000).ai,'285000');
+ assert.equal(estimateMix(plans,[2,3],{...inputs,minimum_ai_cents:0},0).reserve,'37880');
+ for(const counts of [[-1,2],[1,1.1],[10001,1],[1],['2',3]])assert.equal(estimateMix(plans,counts,inputs,9000),null);
+ assert.equal(estimateMix([{...plans[0],days:7},plans[1]],[2,3],inputs,9000),null);
+ assert.equal(estimateMix(plans,[2,3],inputs,-1),null);
+});
+
+test('launch proposal never reports unrelated gateway fee as verified',async()=>{
+ const {launchPlanProposals}=await import('../billing/launch-plans.js');
+ const [basic,...others]=launchPlanProposals();
+ assert.equal(basic.estimatedBluePalFeeBeforeTaxToman,null);
+ assert.equal(basic.additionalReserveToman,9000);
+ assert.equal(basic.estimatedContributionToman,59000);
+ assert.ok(others.every(x=>x.estimatedBluePalFeeBeforeTaxToman===null&&x.additionalReserveToman>=9000));
+});

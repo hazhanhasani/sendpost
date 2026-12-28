@@ -14,15 +14,16 @@ export function launchPlanProposals(){
   const cap={dailyTokens:Math.ceil(tokens/10),monthlyTokens:tokens,dailyMicrousd:Math.ceil(micro/10),monthlyMicrousd:micro,concurrency:i<2?1:2};
   const imageMicrousd=proposedImages*1800;
   const textToman=Math.ceil(micro*FX/1_000_000),futureImageToman=Math.ceil(imageMicrousd*FX/1_000_000);
-  const feeToman=Math.min(Math.ceil(toman*12/1000),15000),additionalReserveToman=Math.ceil(toman*4/100)-feeToman;
-  const estimatedContributionToman=toman-textToman-host-feeToman-additionalReserveToman;
+  // Current blupal.top tariff statements conflict; this is a planning buffer, not a quoted fee.
+  const feeToman=null,additionalReserveToman=Math.max(Math.ceil(toman*4/100),9000);
+  const estimatedContributionToman=toman-textToman-host-additionalReserveToman;
   return {plan:{planId:id,name,starsEnabled:false,amount:null,durationDays:30,active:false,limits:{
     channels,posts,postTypes:i===0?['text','image']:['text','image','album'],
     ai:{allowedModelIds:i<2?['gpt-6-luna','claude-haiku-5.5']:['gpt-6-luna','claude-haiku-5.5','gpt-6.2-astra'],
       tenant:{...cap},channel:{...cap},model:{...cap},maxOutputTokens:512,maxAttempts:3,maxChars:2000,requiresSources:false},
     media:{maxFileBytes:8*1024*1024,maxTenantBytes:media*8*1024*1024,maxTenantAssets:media}
    }},amountToman:toman,monthlyTextMicrousd:micro,textToman,hostingSupportAllowanceToman:host,
-   estimatedBluePalFeeBeforeTaxToman:feeToman,additionalReserveToman,estimatedContributionToman,estimatedContributionTwoMonthlyBucketsToman:estimatedContributionToman-textToman,
+   estimatedBluePalFeeBeforeTaxToman:feeToman,additionalReserveToman,estimatedContributionToman,
    proposedFutureImages:{count:proposedImages,monthlyMicrousd:imageMicrousd,estimatedToman:futureImageToman,enabled:false},
    estimatedContributionIfImagesLaterEnabledToman:estimatedContributionToman-futureImageToman};
  });
