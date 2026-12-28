@@ -21,7 +21,7 @@ function fixture({scope=true,actorStatus='creator',botStatus='administrator',cou
 }
 test('real member count including zero is separate from view and reaction metrics',async()=>{
  const f=fixture();assert.deepEqual(await f.service.observe(user,{channelId}),{ok:true,scope:'telegram_member_count',channelId,count:0,observedAt:new Date(now).toISOString(),history:[{day:'2026-12-28',count:0,observedAt:new Date(now).toISOString()}]});
- assert.deepEqual(f.calls.map(x=>x[0]),['getChat','getChatMember','getChatMember','getChatMemberCount']);assert.equal(f.checks,2);assert.equal(f.recorded.length,1);assert.equal(f.keys[0][2].NX,true);assert.ok(f.keys[0][2].EX>=30);
+ assert.deepEqual(f.calls.map(x=>x[0]),['getChat','getChatMember','getChatMember','getChatMemberCount']);assert.equal(f.checks,3);assert.equal(f.recorded.length,1);assert.equal(f.keys[0][2].NX,true);assert.ok(f.keys[0][2].EX>=30);
  assert.ok(f.calls.every(([,p])=>p.chat_id===Number(channelId)));
 });
 test('unverified or foreign scope, extra input, tenant or role cannot access Telegram',async()=>{

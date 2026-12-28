@@ -41,10 +41,10 @@ const memberScopeSql=`SELECT 1 FROM saas_channels c JOIN saas_members m ON m.ten
       AND m.role IN ('customer','channel_manager') AND NOT u.disabled AND NOT t.disabled`;
 const validObservation=x=>typeof x?.observedAt==='string'&&Number.isFinite(instant(x.observedAt))&&
  new Date(x.observedAt).toISOString()===x.observedAt&&Number.isSafeInteger(x.count)&&x.count>=0;
-export function createMemberAnalyticsRepository(pool){
+export function createMemberAnalyticsRepository(pool,{guard=async()=>true}={}){
  const permitted=async(db,s,locked=false)=>(await db.query(memberScopeSql+(locked?' FOR UPDATE OF c FOR SHARE OF m,u':''),[s.tenantId,s.channelId,s.actorId])).rows.length===1;
  return {
-  async authorized(s){return tenantTransaction(pool,s.tenantId,db=>permitted(db,s));},
+  async authorized(s){return tenantTransaction(pool,s.tenantId,async db=>await permitted(db,s)&&await guard(db,s,false));},
   async history(s){
    if(!safeId(s.tenantId)||!safeActor(s.actorId)||!safeChannel(s.channelId))return null;
    return tenantTransaction(pool,s.tenantId,async db=>{
@@ -60,7 +60,7 @@ export function createMemberAnalyticsRepository(pool){
    return tenantTransaction(pool,s.tenantId,async db=>{
     // Recheck the membership and channel under row locks at the write boundary.
     const tenant=await db.query('SELECT 1 FROM saas_tenants WHERE id=$1 AND NOT disabled FOR SHARE',[s.tenantId]);
-    if(!tenant.rows.length||!await permitted(db,s,true))return null;
+    if(!tenant.rows.length||!await guard(db,s,true,observation)||!await permitted(db,s,true))return null;
     const day=observation.observedAt.slice(0,10),args=[s.tenantId,s.channelId];
     await db.query(`INSERT INTO saas_channel_member_observations(tenant_id,channel_id,day,observed_at,member_count)
       VALUES($1,$2,$3::date,$4::timestamptz,$5)
@@ -102,6 +102,7 @@ export function createMemberAnalyticsService({repository,connection,redis,clock=
    const actorMember=await cfg.call('getChatMember',{chat_id,user_id:actorId});
    if(!channelAdmin(actorMember,actorId,false))return fail('permission_denied');
    if(!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
+   if(!await repository.authorized(scope))return fail('permission_denied');
    const count=await cfg.call('getChatMemberCount',{chat_id});
    if(!Number.isSafeInteger(count)||count<0)return fail('member_count_unavailable');
    const observedAt=new Date(clock()).toISOString();
@@ -111,6 +112,6 @@ export function createMemberAnalyticsService({repository,connection,redis,clock=
    if(history===null)return fail('permission_denied');
    if(!Array.isArray(history)||history.length>90||!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
    return {ok:true,scope:'telegram_member_count',channelId:scope.channelId,count,observedAt,history};
-  }catch(e){return fail(e?.status===429?'rate_limit':e?.status===403||e?.status===400?'permission_denied':'member_count_unavailable')}
+  }catch(e){const code=e?.status===429?'rate_limit':e?.status===403||e?.status===400?'permission_denied':'member_count_unavailable';return code==='rate_limit'&&Number.isSafeInteger(e.confirmedRetryAfter)&&e.confirmedRetryAfter>=1&&e.confirmedRetryAfter<=86400?{...fail(code),retryAfter:e.confirmedRetryAfter}:fail(code)}
  }};
 }

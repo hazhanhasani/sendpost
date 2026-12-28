@@ -1,17 +1,17 @@
 {
-  "version": "0.1.27",
+  "version": "0.1.28",
   "changes": {
     "fa": [
-      "گزارش عملکرد هر کانال در ربات با بازهٔ ۷ و ۳۰ روز، ساعات ارسال موفق و نوع پست.",
-      "نمایش شمارش‌های واقعی ثبت‌شده اعضا و تغییر تعداد؛ تفکیک آمار انتشار از بازدید و واکنش."
+      "ثبت روزانهٔ اختیاری تعداد اعضای هر کانال در بخش آمار ربات، با تأیید و امکان توقف.",
+      "ثبت حداکثر یک تلاش در روز UTC، بررسی اشتراک و دسترسی، حفظ نمونه‌های واقعی و جلوگیری از ثبت پس از توقف."
     ],
     "ckb": [
-      "ڕاپۆرتی کارایی هەر کەناڵێک لە ڕۆبۆت بۆ ٧ و ٣٠ ڕۆژ، کاتی ناردنی سەرکەوتوو و جۆری پۆست.",
-      "پیشاندانی ژمارە تۆمارکراوەکانی ئەندامان و گۆڕانی ژمارە؛ جیاکردنەوەی ئاماری ناردن لە بینین و کاردانەوە."
+      "تۆمارکردنی ڕۆژانەی ئارەزوومەندانەی ژمارەی ئەندامانی کەناڵ لە بەشی ئاماری ڕۆبۆت، بە پشتڕاستکردنەوە و ڕاگرتن.",
+      "زۆرترین یەک هەوڵ لە ڕۆژێکدا (UTC)، پشکنینی بەشداریکردن و ماف، پاراستنی نموونە ڕاستەقینەکان."
     ],
     "en": [
-      "Per-channel 7-day and 30-day delivery reports in the bot, with confirmed send hours and post types.",
-      "Recorded member counts and growth, clearly distinguished from views and reactions."
+      "Optional daily member counts per channel in the bot’s reports, with explicit confirmation and a stop control.",
+      "At most one claimed attempt per UTC day, entitlement and permission rechecks, and no new observation saved after stopping."
     ]
   }
 }
