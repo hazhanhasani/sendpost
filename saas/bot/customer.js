@@ -1,3 +1,5 @@
+import {createQueueRepository} from '../queue/postgres.js';
+import {calendarEntry,calendarPreview,calendarPageSize,calendarMaxOffset,validCalendarChoice,validCalendarOffset,scheduleCancelPageSql,scheduleCancelReviewSql} from '../queue/calendar.js';
 import {arabicRecords} from './arabic.js';
 import {acceptRequest,activeChannels} from '../core/entitled-channels.js';
 import {createCustomerActions} from '../core/customer-actions.js';
@@ -64,6 +66,23 @@ export function createCustomerMenu(db,{checkoutEnabled=false}={}){
    const {u}=await scope(id);
    return createCustomerActions(pool)(u,'drafts',{channelId,body});
   },
+  async schedulePage(id,offset=0){
+   if(!validCalendarOffset(offset))throw Error('invalid_calendar_page');
+   const {actor}=await scope(id);
+   const raw=(await db.query(scheduleCancelPageSql,[actor.tenantId,offset])).rows;
+   return {items:raw.slice(0,calendarPageSize).map(r=>{const row=calendarEntry(r);return row?{...row,preview:safe(r.preview).slice(0,100)}:null}).filter(Boolean),hasNext:raw.length>calendarPageSize&&offset<calendarMaxOffset};
+  },
+  async scheduleReview(id,choice){
+   if(!validCalendarChoice(choice))return null;
+   const {actor}=await scope(id);
+   const row=(await db.query(scheduleCancelReviewSql,[actor.tenantId,choice.jobId,choice.postId,choice.channelId])).rows[0];
+   return calendarPreview(row);
+  },
+  async cancelSchedule(id,choice){
+   if(!validCalendarChoice(choice))return {ok:false,code:'invalid_queue_request'};
+   const {u}=await scope(id);
+   return createCustomerActions(pool,createQueueRepository(pool))(u,'schedule-cancel',{jobId:choice.jobId,postId:choice.postId,channelId:choice.channelId,confirm:true});
+  },
   async saveRequest(id,d){
    const {u,query}=await scope(id);
    if(u.role!=='customer'||!/^\-100\d{1,13}$/.test(d.channelId))return false;
@@ -121,7 +140,7 @@ export function createCustomerMenu(db,{checkoutEnabled=false}={}){
    const [sql,format]=views[section==='manage'?'drafts':section]??[];
    if(!sql)return '';
    const rows=await query(sql);
-   return lines([...rows.map(format),rows.length?'':t[7],section==='schedule'?t[19]:'',t[16]]);
+   return lines([...rows.map(format),rows.length?'':t[7],t[16]]);
   }
  };
 }

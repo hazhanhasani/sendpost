@@ -2,6 +2,7 @@ import {automaticJobProof} from './automatic-publication.js';
 import {randomUUID,createHash} from 'node:crypto';
 import {verifyDraftSources} from '../ai/drafts.js';
 import {localDay,slotAllowed} from '../core/policy.js';
+import {tenantTransaction} from '../core/store.js';
 
 const safeId=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
 const safeChannel=x=>typeof x==='string'&&/^-[1-9][0-9]{0,19}$/.test(x);
@@ -164,7 +165,8 @@ export function createQueueRepository(pool,{now=()=>Date.now(),leaseMs=120000,ma
   async cancel(arg){
    const {tenantId:t,actorId,jobId:id,postId:pid,channelId:cid,confirm}=arg??{};
    if(confirm!==true||!safeId(t)||!safeActor(actorId)||!safeId(pid)||!safeChannel(cid)||id!==jobIdentity(t,pid))return rejected('invalid_queue_request');
-   return tx(t,async c=>{
+   // Public bot callbacks already own a transaction; reuse it so the audit, journal and saved reply commit together.
+   return tenantTransaction(pool,t,async c=>{
     await lock(c,t);
     if(!await one(c,'SELECT id FROM saas_tenants WHERE id=$1 AND NOT disabled FOR SHARE',[t])||!await actorAllowed(c,t,actorId,true))return rejected('permission_denied');
     const j=await existingJob(c,t,id,strict);
