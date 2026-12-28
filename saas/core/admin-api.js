@@ -177,6 +177,11 @@ export function createAdminApi(store,repo,botConfiguration,promptService,sourceS
   }
   if(section==='provider-catalog'){
    if(!canAdmin(principal,'system.write')||principal.role!=='super_admin')return {status:403,body:{error:'permission_denied'}};
+   if(method==='GET'){
+    if(!credentialService?.readCatalog)return {status:503,body:{error:'catalog_unavailable'}};
+    try{const r=await credentialService.readCatalog({principal,providerId:'freemodel'});return {status:200,body:{ok:true,...r}}}
+    catch(e){return {status:e?.code==='permission_denied'?403:409,body:{error:e?.code==='permission_denied'?'permission_denied':'catalog_unavailable'}}}
+   }
    if(method!=='POST')return {status:405,body:{error:'method_not_allowed'}};
    if(!exact(body,['providerId','expectedRevision','confirm'])||body.providerId!=='freemodel'||body.confirm!==true||!validPositive(body.expectedRevision,2147483647))return {status:400,body:{error:'explicit_confirmation_required'}};
    if(!credentialService?.inspectCatalog)return {status:503,body:{error:'catalog_unavailable'}};

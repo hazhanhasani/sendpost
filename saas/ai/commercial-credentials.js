@@ -116,6 +116,28 @@ export function createCommercialCredentialAdmin(pool,{masterKey,now=()=>Date.now
     return {providerId,revision:expectedRevision,observedAt:iso(now()),catalogVerified:true,inferenceVerified:false,models};
    }catch(e){throw sanitize(e)}
   },
+  // Read only the sanitized observation already stored; never contact provider or decrypt key.
+  async readCatalog({principal,providerId}={}){
+   try{
+    assertPrincipal(principal);if(!providerAllowed(providerId))deny('invalid_provider');
+    return await tx(pool,async c=>{await requireOwner(c,principal);await lockProvider(c,providerId);
+     const row=await one(c,`SELECT q.revision,q.state,k.credential_revision,k.observed_at,k.models
+      FROM saas_commercial_ai_credentials q LEFT JOIN saas_commercial_ai_catalog k ON k.provider_id=q.provider_id WHERE q.provider_id=$1 FOR SHARE OF q`,[providerId]);
+     const observed=row?.observed_at?+new Date(row.observed_at):NaN,t=now(),rev=row?.revision??0;
+     const empty={providerId,revision:rev,observedAt:null,catalogVerified:false,inferenceVerified:false,models:[]};
+     if(row?.state!=='configured'||row.credential_revision!==rev||!Number.isFinite(observed)||observed>t||t-observed>86400000||!Array.isArray(row.models)||row.models.length>200)return empty;
+     const seen=new Set(),models=[];
+     for(const m of row.models){
+      if(!safeId(m?.id)||seen.has(m.id))return empty;seen.add(m.id);
+      models.push({id:m.id,type:modelTypes.has(m.type)?m.type:'other',contextWindow:integer(m.contextWindow,1,100000000)?m.contextWindow:null,
+       inputMicrousdPerMillionTokens:integer(m.inputMicrousdPerMillionTokens,0,1e12)?m.inputMicrousdPerMillionTokens:null,
+       outputMicrousdPerMillionTokens:integer(m.outputMicrousdPerMillionTokens,0,1e12)?m.outputMicrousdPerMillionTokens:null,
+       capabilities:Array.isArray(m.capabilities)?[...new Set(m.capabilities.filter(x=>catalogueCaps.has(x)))]:[]});
+     }
+     return {...empty,observedAt:iso(observed),catalogVerified:true,models};
+    });
+   }catch(e){throw sanitize(e)}
+  },
   async status({principal,providerId}={}){
    try{assertPrincipal(principal);if(!providerAllowed(providerId))deny('invalid_provider');
     return await tx(pool,async c=>{await requireOwner(c,principal);return metadata(providerId,await one(c,'SELECT '+metadataColumns+' FROM saas_commercial_ai_credentials WHERE provider_id=$1',[providerId]))});

@@ -63,14 +63,15 @@ test('readiness, financial reporting and schedule control reject fabricated prin
  for(const section of ['readiness','finance-report','finance-report-csv','schedule-config','schedule-preview','schedule-runtime'])assert.equal((await api({principal:fake,section,method:'GET'})).status,403);
 });
 test('provider catalog is owner-only explicitly confirmed POST with current revision; secret errors are sanitized',async()=>{
- const seen=[];const service={inspectCatalog:async x=>{seen.push(x);return {providerId:x.providerId,revision:x.expectedRevision,catalogVerified:true,inferenceVerified:false,models:[]}}};
+ const seen=[];let reads=0;const service={readCatalog:async x=>{reads++;assert.equal(x.providerId,'freemodel');return {providerId:'freemodel',revision:2,catalogVerified:true,inferenceVerified:false,models:[]}},inspectCatalog:async x=>{seen.push(x);return {providerId:x.providerId,revision:x.expectedRevision,catalogVerified:true,inferenceVerified:false,models:[]}}};
  const api=createAdminApi({}, {}, null,null,null,service);
  const {createAdminAuth}=await import('../admin/auth.js');
  const auth=createAdminAuth({transaction:fn=>fn({getSession:async()=>({admin_id:'fixture',username:'owner',role:'super_admin'})})},{masterKey:Buffer.alloc(32,7)});
  const principal=await auth.authenticate('a'.repeat(43));
  const req={principal,section:'provider-catalog',method:'POST',body:{providerId:'freemodel',expectedRevision:2,confirm:true}};
  assert.equal((await api({...req,principal:{role:'administrator',id:'fixture'}})).status,403);
- assert.equal((await api({...req,method:'GET'})).status,405);
+ assert.equal((await api({...req,method:'GET',principal:{role:'administrator',id:'fixture'}})).status,403);assert.equal(reads,0);
+ const cached=await api({...req,method:'GET',body:undefined});assert.equal(cached.status,200);assert.equal(cached.body.catalogVerified,true);assert.equal(reads,1);
  assert.equal((await api({...req,body:{...req.body,confirm:false}})).status,400);
  assert.equal((await api({...req,body:{...req.body,secret:'never'}})).status,400);assert.equal(seen.length,0);
  const result=await api(req);assert.equal(result.status,200);assert.equal(result.body.inferenceVerified,false);assert.deepEqual(seen[0],{principal:req.principal,...req.body});

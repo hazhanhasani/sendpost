@@ -1,17 +1,17 @@
 {
-  "version": "0.1.11",
+  "version": "0.1.12",
   "changes": {
     "fa": [
-      "راهنمای سه‌مرحله‌ای هوش مصنوعی با وضعیت واقعی کلید، فهرست مدل‌ها و مدل‌های نویسنده و ویراستار اضافه شد.",
-      "ورود سقف هزینه با ارقام فارسی و عربی و پیام‌های دقیق خطای فرم پشتیبانی می‌شود."
+      "انتخاب مدل‌های متنی قیمت‌دار از فهرست رسمی ذخیره‌شده و تکمیل خودکار قیمت‌های ورودی و خروجی اضافه شد.",
+      "فهرست قدیمی یا متعلق به کلید قبلی پیشنهاد نمی‌شود؛ انتخاب مدل هیچ پردازش پولی یا فعال‌سازی خودکاری انجام نمی‌دهد."
     ],
     "ckb": [
-      "ڕێنمایی سێ هەنگاوی زیرەکی دەستکرد بە دۆخی ڕاستەقینەی کلیل و لیست و مۆدێلەکان زیاد کرا.",
-      "ژمارە فارسی و عەرەبی بۆ سنووری خەرجی و پەیامی وردی هەڵە پشتگیری دەکرێن."
+      "هەڵبژاردنی مۆدێلی دەقی نرخدار لە لیستی فەرمی تۆمارکراو و پڕکردنەوەی نرخ زیاد کرا.",
+      "لیستی کۆن یان لیستی کلیلی پێشوو پیشان نادرێت؛ هەڵبژاردن پردازش یان خەرجی چالاک ناکات."
     ],
     "en": [
-      "Added a three-step AI setup checklist with real credential, catalog and writer/editor status and direct settings links.",
-      "Budget inputs accept Persian and Arabic numerals with specific validation messages."
+      "Choose priced chat models from the saved official catalog with input/output prices prefilled.",
+      "Expired or rotated-key observations are not suggested; selection does not enable models or run paid inference."
     ]
   }
 }
