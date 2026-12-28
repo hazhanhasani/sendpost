@@ -1,17 +1,17 @@
 {
-  "version": "0.1.22",
+  "version": "0.1.23",
   "changes": {
     "fa": [
-      "مدیریت منابع در ربات مشتریان: مشاهده و ثبت منابع عمومی وب، RSS، تلگرام و API با پیش‌نمایش و بدون دریافت ناخواسته محتوا.",
-      "توقف منبع با تأیید مشتری، حتی پس از پایان اشتراک؛ جلوگیری از ثبت تکراری منابع و حفظ ایزولاسیون مشتریان."
+      "کنترل مستقیم تنظیمات کانال در ربات: منطقه زمانی و ساعات سکوت با پیش‌نمایش، ارقام فارسی و بررسی تغییرات هم‌زمان.",
+      "توقف انتشار کانال حتی پس از پایان اشتراک؛ صف، حالت انتشار و اشتراک حفظ می‌شوند."
     ],
     "ckb": [
-      "بەڕێوەبردنی سەرچاوە لە بۆتی کڕیاران: بینین و تۆمارکردنی ماڵپەڕ، RSS، تێلێگرام و API بە پێشبینی و بێ وەرگرتنی ناخوازیاری ناوەڕۆک.",
-      "ڕاگرتنی سەرچاوە بە پشتڕاستکردنەوەی کڕیار، تەنانەت دوای بەسەرچوونی بەشداریکردن؛ ڕێگریکردن لە تۆمارکردنی دووبارە."
+      "بەڕێوەبردنی ڕێکخستنەکانی کەناڵ لە بۆت: ناوچەی کات و کاتی بێدەنگی بە پێشبینی و ژمارەی کوردی.",
+      "ڕاگرتنی بڵاوکردنەوە تەنانەت دوای بەسەرچوونی بەشداریکردن؛ ڕیز و دۆخی بڵاوکردنەوە دەپارێزرێن."
     ],
     "en": [
-      "Manage public website, RSS, Telegram and API references in the customer bot with a private preview and no unintended fetching.",
-      "Stop a source with explicit confirmation even after subscription expiry; prevent duplicate registration and preserve tenant isolation."
+      "Manage channel time zone and quiet hours directly in the customer bot with preview, localized numerals and stale-change protection.",
+      "Pause publishing even after subscription expiry; preserve queue, publication mode and subscription."
     ]
   }
 }

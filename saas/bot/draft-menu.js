@@ -1,3 +1,4 @@
+import {clearChannelSettings} from './channel-settings-menu.js';
 import {clearSources} from './source-menu.js';
 import {clearManualDrafts} from './manual-draft-menu.js';
 import {clearSupport} from './support-menu.js';
@@ -30,7 +31,7 @@ const copy={
 };
 export const draftText=(s,k)=>copy[s.locale]?.[k];
 export function clearEditor(s){
- clearCalendar(s);clearSupport(s);clearManualDrafts(s);clearSources(s);
+ clearCalendar(s);clearSupport(s);clearManualDrafts(s);clearSources(s);clearChannelSettings(s);
  delete s.composition;delete s.composeOptions;delete s.requests;delete s.reviewing;
 }
 export async function showChannels(store,s,id,format){

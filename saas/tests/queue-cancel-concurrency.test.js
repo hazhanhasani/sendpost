@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {createQueueRepository} from '../queue/postgres.js';
 import {tenantTransaction} from '../core/store.js';
+import {createChannelSettings} from '../core/channel-settings.js';
 
 const url=process.env.SAAS_TEST_DATABASE_URL;
 test('real PostgreSQL cancellation races against claims with exactly one winner and no lost quota',{skip:!url},async()=>{
@@ -39,6 +40,25 @@ test('real PostgreSQL cancellation races against claims with exactly one winner 
    const states=await tenantTransaction(restricted,tenant,c=>c.query('SELECT j.state,p.state AS post_state,p.body FROM saas_jobs j JOIN saas_posts p ON p.tenant_id=j.tenant_id AND p.id=j.post_id WHERE j.tenant_id=$1 AND j.id=$2',[tenant,item.jobId]));
    const state=stopped.ok?'cancelled':'failed';assert.deepEqual(states.rows,[{state,post_state:state,body:'Synthetic '+i}]);
   }
+  // The actual publication authorization must recheck the channel row after a stop.
+  const settings=createChannelSettings(restricted),u={id:actor,tenantId:tenant};
+  await tenantTransaction(restricted,tenant,c=>c.query("INSERT INTO saas_posts(tenant_id,channel_id,id,body,fingerprint) VALUES($1,$2,'stop-before-send','Synthetic stop','stop-before-send')",[tenant,channel]));
+  const item=await queue.enqueue({tenantId:tenant,actorId:actor,channelId:channel,postId:'stop-before-send',mode:'manual',scheduledAt:new Date(now).toISOString(),expiresAt:end});assert.ok(item.ok);
+  const claimed=await queue.claim(tenant,item.jobId);assert.ok(claimed?.leaseToken);
+  assert.equal((await settings.pause({id:'43',tenantId:'other'},channel)).ok,false);
+  // Hold the real pause transaction's row lock while another connection reaches
+  // authorizeSend. It cannot authorize using the old unpaused state.
+  let pending;
+  await tenantTransaction(restricted,tenant,async c=>{
+   assert.equal((await createChannelSettings({scoped:c}).pause(u,channel)).ok,true);
+   pending=queue.authorizeSend(tenant,item.jobId,claimed.leaseToken);
+   const marker=await Promise.race([pending.then(()=> 'authorized-before-commit'),new Promise(r=>setTimeout(()=>r('waiting'),50))]);
+   assert.equal(marker,'waiting');
+  });
+  assert.equal(await pending,false);
+  assert.equal((await settings.pause(u,channel)).unchanged,true);
+  assert.equal(await queue.finish(tenant,item.jobId,{leaseToken:claimed.leaseToken,state:'failed',errorCode:'channel_permission'}),true);
+  assert.equal((await tenantTransaction(restricted,tenant,c=>c.query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.channel.pause'"))).rows[0].n,1);
   const totals=await tenantTransaction(restricted,tenant,c=>c.query('SELECT COALESCE(SUM(pending),0)::int AS pending,COALESCE(SUM(published),0)::int AS published,COALESCE(SUM(uncertain),0)::int AS uncertain FROM saas_usage WHERE tenant_id=$1',[tenant]));
   assert.deepEqual(totals.rows,[{pending:0,published:0,uncertain:0}]);
   const audit=await tenantTransaction(restricted,tenant,c=>c.query("SELECT count(*)::int AS n FROM saas_audit WHERE tenant_id=$1 AND action='customer.schedule.cancel'",[tenant]));

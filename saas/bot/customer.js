@@ -1,3 +1,4 @@
+import {createChannelSettings} from '../core/channel-settings.js';
 import {createSourceRepository} from '../sources/postgres.js';
 import {createSourceService} from '../sources/service.js';
 import {sourcePageSize,sourceMaxOffset,validSourceOffset,validSourceChoice,displaySourceReference} from './source-menu.js';
@@ -23,7 +24,7 @@ const lines=items=>items.filter(Boolean).join('\n');
 const safe=s=>clipUtf16(String(s).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,' '),150);
 export function createCustomerMenu(db,{checkoutEnabled=false}={}){
  const pool={scoped:db,query:db.query.bind(db)};
- const base=createStore(pool),support=createSupportService(createSupportRepository(pool));
+ const base=createStore(pool),support=createSupportService(createSupportRepository(pool)),channelSettings=createChannelSettings(pool);
  const sourceService=createSourceService(createSourceRepository(pool),{transport:{get:async()=>{throw Error('source_ingestion_disabled')}}});
  const sourceColumns=`s.id AS "sourceId",s.channel_id AS "channelId",s.kind,s.uri,c.title,
   CASE WHEN s.permission='approved' THEN CASE WHEN s.enabled AND p.review_state='approved' AND p.revoked_at IS NULL AND p.expires_at>now() AND p.kind=s.kind AND p.uri_snapshot=s.uri THEN 'approved' ELSE 'inactive' END ELSE s.permission END AS state`;
@@ -77,6 +78,10 @@ export function createCustomerMenu(db,{checkoutEnabled=false}={}){
    const {u}=await scope(id);
    return createCustomerActions(pool)(u,'drafts',{channelId,body});
   },
+  async channelSettingsPage(id,offset=0){const {u}=await scope(id),r=await channelSettings.page(u,offset);return {...r,items:r.items.map(x=>({...x,title:safe(x.title)}))};},
+  async channelSettingsReview(id,channelId){const {u}=await scope(id),r=await channelSettings.review(u,channelId);return r?{...r,title:safe(r.title)}:null;},
+  async pauseChannel(id,channelId){const {u}=await scope(id);return channelSettings.pause(u,channelId);},
+  async editChannelTime(id,request){const {u}=await scope(id);return channelSettings.edit(u,request);},
   async sourcePage(id,offset=0){
    if(!validSourceOffset(offset))throw Error('invalid_source_page');
    const {actor}=await scope(id);
