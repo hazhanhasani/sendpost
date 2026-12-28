@@ -38,10 +38,16 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.rows.length||r.affectedRows||0}};
  const pool={query,connect:async()=>({query,release(){}})},redis={eval:async()=>1,incr:async()=>1,expire:async()=>1};
  await query("INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES($1,'owner','super_admin','unused','unused',true)",[owner]);
- let url='',posted=[],calls=[],failOnce=false,canPost=true;
+ let url='',posted=[],calls=[],failOnce=false,canPost=true,healthFaults={};
  const fetcher=async(path,options)=>{
   const op=path.split('/').pop(),body=JSON.parse(options.body);calls.push(op);
   assert.equal(options.redirect,'error');
+  const fault=healthFaults[op]?.shift();
+  if(fault==='transport')throw Error('fixture transient disconnect');
+  if(fault==='server')return Response.json({ok:false,error_code:503},{status:503});
+  if(fault==='rate')return Response.json({ok:false,error_code:429,parameters:{retry_after:240}},{status:429});
+  if(fault==='auth')return Response.json({ok:false,error_code:401},{status:401});
+  if(fault==='bad429')return new Response('<html>rate limited</html>',{status:429});
   let result=true;
   if(op==='getMe')result={id:Number(botId),username:'post_airbot',is_bot:true};
   if(op==='getWebhookInfo')result={url,has_custom_certificate:false,pending_update_count:0};
@@ -65,6 +71,39 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  url='https://different.test/';await assert.rejects(launch());assert.ok(!calls.includes('setWebhook'));
  url='';await launch();assert.equal(url,origin+'/subscription/telegram');
  await assert.rejects(launch());assert.equal((await connection.active()).botId,botId);
+ // Actual release recovery against a synthetic Telegram transport failure:
+ // read-only probes may retry once; no write, no new activation epoch.
+ const epoch=(await connection.active()).releaseEpoch;
+ let n=calls.length;healthFaults={getMe:['transport']};
+ assert.equal(await connection.sync(),true);
+ assert.deepEqual(calls.slice(n),['getMe','getMe','getWebhookInfo']);
+ assert.equal((await connection.active()).releaseEpoch,epoch);
+ assert.equal(connection.nextSyncDelay(),180000);
+ n=calls.length;healthFaults={getWebhookInfo:['server']};
+ assert.equal(await connection.sync(),true);assert.deepEqual(calls.slice(n),['getMe','getWebhookInfo','getWebhookInfo']);
+ n=calls.length;healthFaults={getWebhookInfo:['transport','transport']};
+ assert.equal(await connection.sync(),false);assert.deepEqual(calls.slice(n),['getMe','getWebhookInfo','getWebhookInfo']);
+ assert.equal(await connection.active(),null);assert.equal((await connection.current(pool,true)).observation,'unavailable');
+ assert.equal(connection.nextSyncDelay(),30000);
+ assert.equal(await connection.sync(),true);assert.equal(connection.nextSyncDelay(),180000);
+ n=calls.length;healthFaults={getMe:['rate']};
+ assert.equal(await connection.sync(),false);assert.deepEqual(calls.slice(n),['getMe']);assert.equal(connection.nextSyncDelay(),240000);
+ assert.equal(await connection.active(),null);assert.equal(await connection.sync(),true);
+ n=calls.length;healthFaults={getMe:['auth']};
+ assert.equal(await connection.sync(),false);assert.deepEqual(calls.slice(n),['getMe']);assert.equal(connection.nextSyncDelay(),180000);
+ assert.equal(await connection.active(),null);assert.equal(await connection.sync(),true);
+ n=calls.length;healthFaults={getMe:['bad429']};
+ assert.equal(await connection.sync(),false);assert.deepEqual(calls.slice(n),['getMe']);assert.equal(connection.nextSyncDelay(),180000);
+ assert.equal(await connection.sync(),true);
+ n=calls.length;url='https://different.test/';
+ assert.equal(await connection.sync(),false);assert.deepEqual(calls.slice(n),['getMe','getWebhookInfo']);
+ assert.equal((await connection.current(pool,true)).observation,'conflict');assert.equal(await connection.active(),null);
+ url=origin+'/subscription/telegram';assert.equal(await connection.sync(),true);
+ n=calls.length;url='';healthFaults={setWebhook:['transport']};
+ assert.equal(await connection.sync(),false);assert.deepEqual(calls.slice(n),['getMe','getWebhookInfo','setWebhook']);assert.equal(await connection.active(),null);
+ assert.equal(await connection.sync(),true);assert.equal(url,origin+'/subscription/telegram');
+ assert.equal((await connection.active()).releaseEpoch,epoch);
+
  const codes=new Map();
  Object.assign(redis,{set:async(k,v)=>codes.set(k,v),get:async k=>codes.get(k),getDel:async k=>{const v=codes.get(k);codes.delete(k);return v},del:async k=>codes.delete(k)});
  const accountWeb=createAccountWeb({store:createStore(pool),redis,key:masterKey});
@@ -271,4 +310,23 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  await lifecycle.suspend({principal,confirm:true});url='';assert.equal(await connection.sync(),false);assert.equal(url,'');
  assert.equal((await post(message('/start'))).status,503);
  assert.ok(!calls.includes('sendInvoice'));
+});
+
+test('adaptive bot health loop recovers on requested interval and stops cleanly',async()=>{
+ let runs=0,resolveSecond,deadline;const second=new Promise(r=>{resolveSecond=r});
+ const bot=createPublicBot({pool:{query:async()=>({rows:[]})},redis:{},connection:{sync:async()=>{runs++;if(runs===2)resolveSecond();},active:async()=>null,nextSyncDelay:()=>10},webhookSecret:'fixture'});
+ const stop=bot.start();
+ try{
+  await Promise.race([second,new Promise((_,reject)=>deadline=setTimeout(()=>reject(Error('adaptive health loop did not run')),1000))]);
+  assert.equal(runs,2);
+ }finally{clearTimeout(deadline);await stop();}
+ await new Promise(r=>setTimeout(r,30));assert.equal(runs,2);
+});
+test('shutdown waits for a running read check but does not start receipt recovery afterward',async()=>{
+ let enter,release,activeCalls=0,stopped=false;
+ const entered=new Promise(r=>{enter=r}),gate=new Promise(r=>{release=r});
+ const bot=createPublicBot({pool:{query:async()=>({rows:[]})},redis:{},connection:{sync:async()=>{enter();await gate;return true},active:async()=>{activeCalls++;return null},nextSyncDelay:()=>10},webhookSecret:'fixture'});
+ const stop=bot.start();await entered;
+ const done=stop().then(()=>{stopped=true});await Promise.resolve();assert.equal(stopped,false);
+ release();await done;assert.equal(stopped,true);assert.equal(activeCalls,0);
 });

@@ -1,9 +1,18 @@
 import {createHmac} from 'node:crypto';
+import {setTimeout as pause} from 'node:timers/promises';
 import {transaction} from '../core/store.js';
 const allowed=new Set(['getMe','getWebhookInfo','setWebhook','getChat','getChatMember','getChatMemberCount','sendMessage','editMessageText','answerCallbackQuery','answerPreCheckoutQuery','sendInvoice']);
 const operator='00000000-0000-0000-0000-000000000000'; // deployment actor, never an MFA principal
 const lock="SELECT pg_advisory_xact_lock(hashtext('sendpost.saas.customer-bot.configuration'))";
 const fail=()=>{throw Error('customer_bot_unavailable')};
+const healthyCheckMs=180000,recoveryCheckMs=30000;
+// Only these two read-only verification operations are eligible for a bounded
+// transport/5xx retry. Do not retry webhook mutation or any outgoing message.
+const transientHealth=e=>e?.message==='telegram_transport'&&(!Number.isInteger(e.httpStatus)||e.httpStatus>=200&&e.httpStatus<300||e.httpStatus>=500&&e.httpStatus<600)||e?.message==='telegram_rejected'&&Number.isInteger(e.httpStatus)&&e.httpStatus>=500&&e.httpStatus<600;
+async function readHealth(call,method){
+ if(!['getMe','getWebhookInfo'].includes(method))fail();
+ try{return await call(method)}catch(e){if(!transientHealth(e))throw e;await pause(250);return call(method);}
+}
 export function telegramClient(token,fetcher=globalThis.fetch){
  if(!/^[1-9]\d{4,15}:[A-Za-z0-9_-]{30,100}$/.test(token))fail();
  return async function call(method,payload={}){
@@ -15,13 +24,13 @@ export function telegramClient(token,fetcher=globalThis.fetch){
    let bytes=0;const chunks=[];
    for await(const chunk of r.body){if((bytes+=chunk.length)>524288)fail();chunks.push(chunk)}
    data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  }catch{throw Error('telegram_transport')}
+  }catch{throw Object.assign(Error('telegram_transport'),{httpStatus:Number.isInteger(r?.status)?r.status:null})}
   if(!r.ok||data?.ok!==true){
    if(method==='editMessageText'&&data?.error_code===400&&/message is not modified/i.test(data.description))return true;
    const code=Number.isInteger(data?.error_code)?data.error_code:r.status;
    const confirmedRejection=!r.ok&&data?.ok===false&&data.error_code===r.status&&r.status>=400&&r.status<500;
    const retry=data?.parameters?.retry_after;
-   throw Object.assign(Error('telegram_rejected'),{status:code,retryAfter:Math.max(1,Math.min(3600,Number(retry)||1)),confirmedRejection,confirmedRetryAfter:confirmedRejection&&code===429&&Number.isSafeInteger(retry)&&retry>=1&&retry<=86400?retry:null});
+   throw Object.assign(Error('telegram_rejected'),{status:code,httpStatus:r.status,retryAfter:Math.max(1,Math.min(3600,Number(retry)||1)),confirmedRejection,confirmedRetryAfter:confirmedRejection&&code===429&&Number.isSafeInteger(retry)&&retry>=1&&retry<=86400?retry:null});
   }
   return data.result;
  };
@@ -51,7 +60,9 @@ export function createConnection({pool,configuration,legacyBotId,masterKey,webho
   const cfg=await resolve();
   return cfg.botId===binding.bot_id&&cfg.revision===binding.config_revision?{...cfg,releaseEpoch:binding.release_epoch}:null;
  }
+ let syncDelay=healthyCheckMs;
  async function sync({activate=false,expectedRevision,expectedLifecycle,principal=null}={}){
+  syncDelay=healthyCheckMs;
   // No network call on a fresh install, an owner's suspension, or a token rotation.
   if(!activate&&!await current(pool,true))return false;
   const cfg=await resolve();
@@ -67,19 +78,23 @@ export function createConnection({pool,configuration,legacyBotId,masterKey,webho
    const {call}=cfg;
    let info,observation='unavailable';
    try{
-    const me=await call('getMe');
+    const me=await readHealth(call,'getMe');
     if(me?.is_bot!==true||String(me.id)!==cfg.botId||me.username!==cfg.username)fail();
-    info=await call('getWebhookInfo');
+    info=await readHealth(call,'getWebhookInfo');
     if(info?.has_custom_certificate!==false||!['',url].includes(info.url)){observation='conflict';fail()}
     if(activate||info.url===''){
      if(await call('setWebhook',{url,secret_token:webhookSecret,drop_pending_updates:false,max_connections:4,
         allowed_updates:['message','callback_query','pre_checkout_query']})!==true)fail();
-     info=await call('getWebhookInfo');
+     info=await readHealth(call,'getWebhookInfo');
     }
     if(info?.url!==url||info.has_custom_certificate!==false||!Number.isSafeInteger(info.pending_update_count)||info.pending_update_count<0)fail();
     observation='exact';
-   }catch{
+   }catch(e){
     if(activate)fail();
+    // Never serve an unverified binding. A sustained transient failure gets
+    // a faster next verification; authoritative rejection remains fail-closed.
+    if(e?.status===429&&e.confirmedRetryAfter)syncDelay=Math.max(healthyCheckMs,e.confirmedRetryAfter*1000);
+    else if(transientHealth(e))syncDelay=recoveryCheckMs;
     await db.query("UPDATE saas_bot_release SET observation=$1,checked_at=now() WHERE singleton=1",[observation]);return false;
    }
    const pending=info.pending_update_count,lastError=info.last_error_date?new Date(info.last_error_date*1000):null;
@@ -101,5 +116,5 @@ export function createConnection({pool,configuration,legacyBotId,masterKey,webho
    return true;
   });
  }
- return {active,current,sync,origin};
+ return {active,current,sync,origin,nextSyncDelay:()=>syncDelay};
 }

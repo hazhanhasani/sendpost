@@ -138,26 +138,39 @@ export function createPublicBot({pool,redis,accountWeb,connection,webhookSecret,
   await finish('sent');return true;
  }
  let flushing=false;
- async function drain(){
-  if(flushing)return;flushing=true;
-  try{for(let n=0;n<10&&await deliver();n++){};if(starsRuntime)await starsRuntime.deliver()}
+ async function drain(shouldStop=()=>false){
+  if(flushing||shouldStop())return;flushing=true;
+  try{for(let n=0;n<10&&!shouldStop()&&await deliver();n++){};if(starsRuntime&&!shouldStop())await starsRuntime.deliver()}
   finally{flushing=false}
  }
  let checking=false;
- async function maintain(){
-  if(checking)return;checking=true;
+ async function maintain(shouldStop=()=>false){
+  if(checking||shouldStop())return;checking=true;
   try{
    await pool.query(`UPDATE saas_bot_replies SET state=CASE WHEN method='editMessageText' AND attempts<5 THEN 'queued' ELSE 'uncertain' END,
     body=CASE WHEN method='editMessageText' AND attempts<5 THEN body END,updated_at=now()
     WHERE state='sending' AND updated_at<now()-interval '2 minutes'`);
+   if(shouldStop())return;
    await connection.sync();
-   const cfg=await connection.active();if(cfg)await recovery(cfg).tick();
+   if(shouldStop())return;
+   const cfg=await connection.active();if(cfg&&!shouldStop())await recovery(cfg).tick();
   }finally{checking=false}
  }
  function start(){
-  const safe=fn=>()=>fn().catch(()=>console.error('customer_bot_'+fn.name+'_failed'));
-  const out=setInterval(safe(drain),500),health=setInterval(safe(maintain),180000);
-  safe(maintain)();return ()=>{clearInterval(out);clearInterval(health)};
+  let stopped=false,health=null,healthTask=null,outTask=null;
+  const flush=()=>{if(stopped||outTask)return;outTask=drain(()=>stopped).catch(()=>console.error('customer_bot_drain_failed')).finally(()=>{outTask=null;});};
+  // Reschedule only after the previous verification completes. Normal health
+  // polling stays at three minutes; recovery and provider backoff are bounded
+  // by the connection state, and shutdown waits for existing work.
+  const check=()=>{
+   if(stopped||healthTask)return;
+   healthTask=maintain(()=>stopped).catch(()=>console.error('customer_bot_maintain_failed')).finally(()=>{
+    healthTask=null;
+    if(!stopped)health=setTimeout(check,connection.nextSyncDelay?.()??180000);
+   });
+  };
+  const out=setInterval(flush,500);check();
+  return async()=>{stopped=true;clearInterval(out);clearTimeout(health);await Promise.allSettled([healthTask,outTask].filter(Boolean));};
  }
  const receipts={async acceptRefund({update,secret}){
   const cfg=await connection.active();if(!cfg)retry();
