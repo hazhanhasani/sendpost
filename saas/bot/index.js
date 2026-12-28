@@ -1,3 +1,4 @@
+import {manualText,manualDraftPanel,handleManualDraftAction,canManualDrafts,clipUtf16} from './manual-draft-menu.js';
 import {supportText,supportReplyText,canThreadSupport,openSupport,supportPanel,handleSupportAction} from './support-menu.js';
 import {calendarText,calendarPanel,openCalendar,handleCalendarAction} from './calendar-menu.js';
 import {arabic,labelFor} from './arabic.js';
@@ -30,12 +31,12 @@ const extraCopy={
  ckb:{dashboard:'پانێڵەکەم بکەرەوە',catalog:'پلانەکان',contact:'ناردنی تیکەت',write:'پەیامەکەت بنووسە. وشەی نهێنی و زانیاریی کارتی بانکی مەنووسە.',saved:'پەیامەکەت تۆمار کرا. وەڵام لە بەشی پشتگیریی پانێڵەکەت ببینە.',pending:'داواکاریی کەناڵەکەت تۆمار کرا. تا بەشداریکردن و پشکنینەوەی مۆڵەتەکان هیچ بڵاو ناکرێتەوە.',empty:'هێشتا هیچ کەناڵێک تۆمار نەکراوە.',noSales:'هێشتا کڕین و نوێکردنەوە بە ئەستێرە چالاک نییە. هیچ پارەیەک وەرناگیرێت.',startOver:'سەرەکی',noPlans:'هێشتا هیچ پلانێک بۆ کڕین بەردەست نییە.'},
  en:{dashboard:'Open my dashboard',catalog:'Plans',contact:'New ticket',write:'Write your support request in one message. Leave out passwords and card details.',saved:'Ticket saved. See Support in your dashboard for replies.',pending:'Channel request saved. Publishing requires an active subscription and a fresh permission check.',empty:'No channels yet.',noSales:'Stars purchases and renewals are currently unavailable. No charge will be made.',startOver:'Main menu',noPlans:'No plan is available for purchase yet.'}
 };
-const textOf = (s,k)=>supportText(s,k)??calendarText(s,k)??draftText(s,k)??extraCopy[s.locale]?.[k]??copy[s.locale]?.[k]??profileText(s.locale,k)??copy.en[k]??k;
+const textOf = (s,k)=>manualText(s,k)??supportText(s,k)??calendarText(s,k)??draftText(s,k)??extraCopy[s.locale]?.[k]??copy[s.locale]?.[k]??profileText(s.locale,k)??copy.en[k]??k;
 const localized = (s,item)=>labelFor(s.locale,item);
-const bounded = (value,max=120)=>typeof value==='string'?value.trim().replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,max):'';
+const bounded = (value,max=120)=>typeof value==='string'?clipUtf16(value.trim().replace(/[\u0000-\u001f\u007f]/g,' '),max):'';
 const rows = (items,width=2)=>{const a=[];for(let i=0;i<items.length;i+=width)a.push(items.slice(i,i+width));return a};
 const sectionGroups = {subscription:['catalog','buy','renew','wallet','referrals'],content:['manage','profiles','ai','schedule','drafts','sources'],analytics:['reports'],settings:['channelSettings','uiLanguage']};
-const backStages={supportThread:'support',supportReplyInput:'supportThread',supportReplyReview:'supportReplyInput',calendar:'content',calendarReview:'calendar',reviewChannel:'channels',draftInput:'section',draftReview:'draftInput',write:'support',requested:'home',existingChannels:'subscription',register:'locale',topic:'home',channel:'topic',verify:'channel',contentLanguage:'verify',style:'contentLanguage',source:'style',types:'source',plans:'types',payment:'plans',preview:'payment',section:'home',subscription:'home',content:'home',analytics:'home',settings:'home',support:'home',account:'home',channels:'home',changeLocale:'settings',customLanguage:'contentLanguage',profileChannels:'content',profileEdit:'profileChannels',profileField:'profileEdit'};
+const backStages={manualList:'section',manualReview:'manualList',manualInput:'manualReview',manualEditReview:'manualInput',manualDiscardReview:'manualReview',supportThread:'support',supportReplyInput:'supportThread',supportReplyReview:'supportReplyInput',calendar:'content',calendarReview:'calendar',reviewChannel:'channels',draftInput:'section',draftReview:'draftInput',write:'support',requested:'home',existingChannels:'subscription',register:'locale',topic:'home',channel:'topic',verify:'channel',contentLanguage:'verify',style:'contentLanguage',source:'style',types:'source',plans:'types',payment:'plans',preview:'payment',section:'home',subscription:'home',content:'home',analytics:'home',settings:'home',support:'home',account:'home',channels:'home',changeLocale:'settings',customLanguage:'contentLanguage',profileChannels:'content',profileEdit:'profileChannels',profileField:'profileEdit'};
 function screen(s,notice=''){
  let title=s.stage, a=[], extra='';
  const b=(action,label=textOf(s,action))=>({text:bounded(label,80),callback_data:'sp:'+s.revision+':'+action});
@@ -67,13 +68,14 @@ function screen(s,notice=''){
   case 'requested':title='pending';extra=s.draft?.channelTitle??'';break;
   case 'reviewChannel':extra=[s.reviewing.title,s.reviewing.id,s.reviewing.summary].join('\n');a=[[b('connect')]];break;
   case 'draftInput':extra=s.composition.title;break;
+  case 'manualList':case 'manualReview':case 'manualInput':case 'manualEditReview':case 'manualDiscardReview':({title,extra,a}=manualDraftPanel(s,b));break;
   case 'calendar':case 'calendarReview':({title,extra,a}=calendarPanel(s,b));break;
   case 'draftReview':extra=s.composition.title+'\n\n'+s.composition.text;a=[[b('keep')]];break;
   case 'section':title=s.section??'unavailable';extra=s.sectionText??'';
    if(s.section==='manage'&&Array.isArray(s.composeOptions)){
     a=s.composeOptions.map((x,i)=>[b('compose:'+i,'✎ '+textOf(s,'compose')+' · '+x.title)]);
     if(!a.length)extra+='\n'+textOf(s,'noWrite');
-   }break;
+   }if(s.section==='drafts'&&s.manualAvailable)a.push([b('manual-open',textOf(s,'manualOpen'))]);break;
   case 'supportThread':case 'supportReplyInput':case 'supportReplyReview':({title,extra,a}=supportPanel(s,b,textOf(s,'contact')));break;
   case 'support':if(Array.isArray(s.supportOptions)){({title,extra,a}=supportPanel(s,b,textOf(s,'contact')));break;}
   case 'account':case 'channels':extra=s.sectionText??'';if(s.stage==='channels'){a=[...(s.requests??[]).map((x,i)=>[b('review:'+i,textOf(s,'review')+' · '+x.title)]),[b('add')]];extra||=textOf(s,'empty')}if(s.stage==='support'&&s.contactAvailable)a=[[b('contact')]];break;
@@ -81,7 +83,7 @@ function screen(s,notice=''){
  }
  if(s.stage==='plans'&&!a.length&&s.draft?.channelId)a.push([b('startOver')]);
  if(backStages[s.stage])a.push([b('back')]);
- return {text:[textOf(s,title),extra,notice].filter(Boolean).join('\n\n').slice(0,3900),reply_markup:{inline_keyboard:a}};
+ return {text:clipUtf16([textOf(s,title),extra,notice].filter(Boolean).join('\n\n'),3900),reply_markup:{inline_keyboard:a}};
 }
 function validUser(from){return from?.is_bot===false&&Number.isSafeInteger(from.id)&&from.id>0&&from.id<=4503599627370495}
 function privateMessage(message,from){return validUser(from)&&message?.chat?.type==='private'&&message.chat.id===from.id}
@@ -141,12 +143,14 @@ export function createCustomerBot({store,telegram,billing,content,miniApp}){
  async function section(userId,section,s){
    clearEditor(s);if(section==='schedule'&&store.schedulePage&&store.scheduleReview&&store.cancelSchedule)return openCalendar(s,store,userId);s.stage='section';s.section=section;
    if(section==='manage'&&store.composeOptions)s.composeOptions=await store.composeOptions(userId);
-   s.sectionText=typeof store.getSection==='function'?String(await store.getSection({userId,section})||'').slice(0,3000)||textOf(s,'unavailable'):textOf(s,'unavailable');
+   if(section==='drafts')s.manualAvailable=canManualDrafts(store);
+   s.sectionText=typeof store.getSection==='function'?clipUtf16(String(await store.getSection({userId,section})||''),3000)||textOf(s,'unavailable'):textOf(s,'unavailable');
  }
  function assertStage(s,step){return s.stage===step}
  async function handleAction(s,action,message,userId,updateId){
    const supportAction=await handleSupportAction({s,store,userId,action,message});if(supportAction!==null)return supportAction;
    const calendarAction=await handleCalendarAction({s,store,userId,action});if(calendarAction!==null)return calendarAction;
+   const manualAction=await handleManualDraftAction({s,store,id:userId,action,message,section:()=>section(userId,'drafts',s),check:id=>verifiedChannel(telegram,id,userId)});if(manualAction!==null)return manualAction;
    const channels=()=>showChannels(store,s,userId,channelsText);
    const result=await editDraft({s,store,userId,action,message,channels,manage:()=>section(userId,'manage',s),check:id=>verifiedChannel(telegram,id,userId)});
    if(result!==null)return result;
