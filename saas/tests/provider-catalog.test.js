@@ -20,16 +20,19 @@ test('actual PostgreSQL owner credential read-only catalogue, fixed GET and no m
   await db.query("INSERT INTO saas_admins(id,username,role,password_hash,totp_ciphertext,active) VALUES($1,'owner','super_admin','fixture','fixture',true)",[principalId]);
   await db.exec("CREATE ROLE catalog_runtime NOSUPERUSER NOBYPASSRLS; GRANT USAGE ON SCHEMA public TO catalog_runtime; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO catalog_runtime; GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO catalog_runtime; SET ROLE catalog_runtime");
   const auth=createAdminAuth({transaction:fn=>fn({getSession:async()=>({admin_id:principalId,username:'owner',role:'super_admin'})})},{masterKey:key}),principal=await auth.authenticate('a'.repeat(43));
-  let calls=0,rotate=false,service;service=createCommercialCredentialAdmin(pool,{masterKey:key,catalogFetcher:async(url,options)=>{
+  let calls=0,rotate=false,service,now=Date.now();service=createCommercialCredentialAdmin(pool,{masterKey:key,now:()=>now,catalogFetcher:async(url,options)=>{
    calls++;assert.equal(url,'https://freemodel.in/v1/models');assert.equal(options.method,'GET');assert.equal(options.redirect,'error');assert.equal(options.headers.Authorization,'Bearer '+secret);
    if(rotate)await service.configure({principal,providerId:'freemodel',secret:'synthetic-key-456',expectedRevision:1,confirmDedicated:true});
    return Response.json({object:'list',data:[{id:'safe-model',type:'chat',pricing:{input_per_1k:0.00001,output_per_1k:0.00005}}]})
   }});
   await service.configure({principal,providerId:'freemodel',secret,expectedRevision:0,confirmDedicated:true});
+  assert.equal((await service.readCatalog({principal,providerId:'freemodel'})).catalogVerified,false);assert.equal(calls,0);
   await assert.rejects(service.inspectCatalog({principal,providerId:'freemodel',expectedRevision:1,confirm:false}));assert.equal(calls,0);
   const x=await service.inspectCatalog({principal,providerId:'freemodel',expectedRevision:1,confirm:true});assert.equal(x.catalogVerified,true);assert.equal(x.inferenceVerified,false);assert.equal(x.models[0].inputMicrousdPerMillionTokens,10000);assert.ok(!JSON.stringify(x).includes(secret));
+  const cached=await service.readCatalog({principal,providerId:'freemodel'});assert.deepEqual(cached.models,x.models);assert.equal(cached.catalogVerified,true);assert.equal(cached.inferenceVerified,false);assert.equal(calls,1);assert.ok(!JSON.stringify(cached).includes(secret));
+  now+=86400001;const stale=await service.readCatalog({principal,providerId:'freemodel'});assert.equal(stale.catalogVerified,false);assert.deepEqual(stale.models,[]);assert.equal(calls,1);now-=86400001;
   assert.equal((await db.query('SELECT count(*)::int AS n FROM saas_ai_models')).rows[0].n,0);
-  rotate=true;await assert.rejects(service.inspectCatalog({principal,providerId:'freemodel',expectedRevision:1,confirm:true}),/revision_conflict/);assert.equal(calls,2);
+  rotate=true;await assert.rejects(service.inspectCatalog({principal,providerId:'freemodel',expectedRevision:1,confirm:true}),/revision_conflict/);assert.equal(calls,2);const rotated=await service.readCatalog({principal,providerId:'freemodel'});assert.equal(rotated.catalogVerified,false);assert.deepEqual(rotated.models,[]);assert.equal(calls,2);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM saas_audit WHERE action='admin.ai_catalog.inspect'")).rows[0].n,1);
  }finally{await db.close()}
 });

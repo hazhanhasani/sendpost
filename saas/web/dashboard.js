@@ -1099,7 +1099,28 @@ async function openMutation(){
   for(const role of ['writer','editor']){const label=el('label','type-option'),box=el('input');box.type='checkbox';box.value=role;roleInputs.push(box);label.append(box,el('span','',M(role)));group.append(label);}view.form.insertBefore(group,view.response);
   for(const [name,min,max] of [['priority',0,100000],['inputMicrousdPerMillionTokens',0,1e12],['outputMicrousdPerMillionTokens',0,1e12],['timeoutMs',100,120000]])field(name,'number',{required:true,min:String(min),max:String(max),step:'1',inputMode:'numeric'});
   field('enabled','checkbox',{checked:false});
-  id.addEventListener('change',()=>{const r=catalogRows.find(x=>x.id===id.value);for(const n of roleInputs)n.checked=!!r?.roles.includes(n.value);for(const k of ['priority','inputMicrousdPerMillionTokens','outputMicrousdPerMillionTokens','timeoutMs'])values[k].value=r?.[k]??'';values.enabled.checked=r?.enabled===true;});
+  const fillConfigured=()=>{const r=catalogRows.find(x=>x.id===id.value);for(const n of roleInputs)n.checked=!!r?.roles.includes(n.value);for(const k of ['priority','inputMicrousdPerMillionTokens','outputMicrousdPerMillionTokens','timeoutMs'])values[k].value=r?.[k]??'';values.enabled.checked=r?.enabled===true;};
+  id.addEventListener('change',fillConfigured);
+  // Only fresh stored model metadata; this GET never calls the provider.
+  const officialCopy=({en:{label:'Choose from the saved official catalog',missing:'No current catalog with eligible priced chat models. Inspect the official catalog first; manual editing is still available.',note:'Price fields are prefilled from the official observation. Review roles, prices and enabled status before saving.'},fa:{label:'انتخاب از فهرست رسمی ذخیره‌شده',missing:'فهرست تازه‌ای با مدل متنی قیمت‌دار در دسترس نیست. ابتدا فهرست رسمی را بررسی کنید؛ ویرایش دستی همچنان ممکن است.',note:'قیمت‌ها از فهرست رسمی تکمیل می‌شوند. نقش‌ها، قیمت‌ها و وضعیت فعال بودن را پیش از ذخیره بررسی کنید.'},ckb:{label:'هەڵبژاردن لە لیستی فەرمی تۆمارکراو',missing:'لیستی نوێی مۆدێلی دەقی نرخدار بەردەست نییە. لیستی فەرمی بپشکنە؛ ڕێکخستنی دەستی بەردەستە.',note:'نرخەکان لە لیستی فەرمی پڕ دەکرێنەوە. پێش تۆمارکردن ڕۆڵ و نرخ و دۆخ بپشکنە.'}})[lang];
+  let official=[];
+  try{const r=await api(PATH+'admin/provider-catalog');if(r?.catalogVerified===true&&boundedInt(r.revision,1,2147483647)){
+   official=normalizeProviderCatalog(r,r.revision).models.filter(m=>m.type==='chat'&&boundedInt(m.contextWindow,1)&&boundedInt(m.inputMicrousdPerMillionTokens,1,1e12)&&boundedInt(m.outputMicrousdPerMillionTokens,1,1e12));
+  }}catch{}
+  if(!view.dialog.open||session!==identity||current?.id!==section)return;
+  if(official.length){
+   const selectModel=view.addField('officialModelChoice','select',{},[['',M('select')],...official.map(m=>[m.id,m.id])]);selectModel.parentElement.children[0].textContent=officialCopy.label;
+   view.form.insertBefore(selectModel.parentElement,id.parentElement);note(officialCopy.note);
+   selectModel.addEventListener('change',()=>{
+    if(!view.dialog.open||session!==identity||current?.id!==section)return;
+    const m=official.find(x=>x.id===selectModel.value);if(!m)return;
+    id.value=m.id;fillConfigured();const existing=catalogRows.find(r=>r.id===m.id);
+    for(const k of ['inputMicrousdPerMillionTokens','outputMicrousdPerMillionTokens']){
+     const prior=Number(existing?.[k]);values[k].value=String(Math.max(m[k],Number.isSafeInteger(prior)&&prior>=0&&prior<=1e12?prior:0));
+    }
+    if(!existing){values.priority.value='100';values.timeoutMs.value='60000';values.enabled.checked=false;}
+   });
+  }else note(officialCopy.missing);
  }
  if(section==='admin-prompts'){
   note(M('promptNote'));
