@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {PGlite} from '@electric-sql/pglite';
 import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
+import {createServer} from 'node:http';
+import {createHandler} from '../core/http.js';
+import {createSession,readSession} from '../core/auth.js';
+import * as samplingWeb from '../analytics/daily-members.js';
 import {tenantTransaction} from '../core/store.js';
 import {createMemberAnalyticsRepository} from '../analytics/index.js';
 import {createDailyMemberSampling,createDailyMemberWorker} from '../analytics/daily-members.js';
@@ -41,7 +45,7 @@ async function fixture(t){
  const redis={set:async(key,value,options)=>{redisLog.push({key,value,options});return 'OK';}};
  const worker=createDailyMemberWorker({pool,repo,connection,redis,tenantPage:async(after)=>after?[]:['tenant-a','tenant-b']});
  const history=async()=>{await query("SELECT set_config('app.tenant_id','tenant-a',false)");return (await query('SELECT member_count::int AS count FROM saas_channel_member_observations')).rows};
- return {repo,worker,query,db,calls,history,redisLog,setRateLimited:()=>{rateLimited=true;},setCount:n=>count=n,setBefore:fn=>beforeCount=fn,setBotAllowed:allowed=>botAllowed=allowed};
+ return {repo,worker,query,db,pool,connection,redis,calls,history,redisLog,setRateLimited:()=>{rateLimited=true;},setCount:n=>count=n,setBefore:fn=>beforeCount=fn,setBotAllowed:allowed=>botAllowed=allowed};
 }
 test('daily member sampling is opt-in, scoped, one attempt per UTC day, and survives a worker restart',async t=>{
  const f=await fixture(t);
@@ -83,6 +87,42 @@ test('confirmed Telegram 429 establishes a shared automatic sampling cooldown',a
  await f.worker.tick();assert.deepEqual(f.calls,['getChat']);assert.deepEqual(await f.history(),[]);
  assert.equal((await f.repo.settings(owner,channelId)).lastResult,'unavailable');
  assert.ok(f.redisLog.some(x=>x.key==='saas:member-sampling:global'&&x.options.EX===420&&!x.options.NX));
+});
+test('actual authenticated web route reads stored history, enables only after confirmation and permission checks, stops during maintenance',async t=>{
+ const f=await fixture(t);assert.equal(typeof samplingWeb.createMemberSamplingWebService,'function');
+ const service=samplingWeb.createMemberSamplingWebService({pool:f.pool,connection:f.connection,redis:f.redis});
+ await f.query("SELECT set_config('app.tenant_id','tenant-a',false)");
+ await f.query("INSERT INTO saas_channel_member_observations(tenant_id,channel_id,day,observed_at,member_count) VALUES('tenant-a','-100123',(now() AT TIME ZONE 'UTC')::date,now(),88)");
+ const secret='s'.repeat(48),token=createSession('42',secret),csrf=readSession(token,secret).csrf,origin='https://example.test';
+ let maintenance=false,botReady=true;
+ const server=createServer(createHandler({store:{getCustomer:async id=>id==='42'?owner:other},redis:{incr:async()=>1,expire:async()=>1},ready:async()=>{},sessionKey:secret,origin,memberSampling:service,bot:{canReceive:async()=>botReady},operations:{maintenance:async()=>maintenance},privateWeb:{session:async()=>({userId:'42',tenantId:'tenant-a',csrf})},accountWeb:{session:async()=>({userId:'42',tenantId:'tenant-a',csrf})}}));
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+ const base='http://127.0.0.1:'+server.address().port+'/subscription/api/member-sampling',cookie='sp_session='+token;
+ const get=(query,auth=cookie)=>fetch(base+query,{headers:{cookie:auth}});
+ const put=(body,auth=cookie,proof=csrf,query='')=>fetch(base+query,{method:'POST',headers:{cookie:auth,origin,'content-type':'application/json','x-csrf-token':proof},body:JSON.stringify(body)});
+ assert.equal((await get('?channelId=-100123','')).status,401);
+ assert.equal((await get('?channelId=-100123&tenantId=tenant-b')).status,400);
+ assert.equal((await get('?channelId=-100123&channelId=-100124')).status,400);
+ assert.equal((await get('?channelId=-100123','__Host-sp_web=fixture')).status,403);
+ assert.equal((await get('?channelId=-100124')).status,403);
+ const r=await get('?channelId=-100123');assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');const initial=await r.json();assert.equal(initial.enabled,false);assert.equal(initial.history[0].count,88);assert.equal(initial.revision,0);assert.equal(initial.eligible,true);assert.ok(!Object.hasOwn(initial,'actorId'));assert.deepEqual(f.calls,[]);
+ const input={channelId,enabled:true,revision:0,confirm:true};
+ assert.equal((await put(input,cookie,'wrong')).status,400);
+ assert.equal((await put({...input,tenantId:'tenant-b'})).status,400);
+ assert.equal((await put({...input,confirm:false})).status,400);
+ assert.equal((await put(input,cookie,csrf,'?channelId=-100123')).status,400);
+ f.setBotAllowed(false);assert.equal((await put(input)).status,403);assert.equal((await f.repo.settings(owner,channelId)).enabled,false);f.setBotAllowed(true);
+ const enabled=await put(input,'__Host-sp_account=fixture');assert.equal(enabled.status,200);assert.equal((await enabled.json()).enabled,true);
+ assert.equal(f.calls.filter(x=>x==='getChatMemberCount').length,0);
+ const seen=f.calls.length;assert.equal((await put(input)).status,409);assert.equal(f.calls.length,seen);
+ maintenance=true;botReady=false;await f.query("UPDATE saas_channels SET verified=false WHERE tenant_id='tenant-a' AND id='-100123'");
+ const noAccess=await get('');assert.equal(noAccess.status,200);assert.deepEqual((await noAccess.json()).items,[{channelId,verified:false,enabled:true,title:'a'}]);
+ const noHistory=await get('?channelId=-100123');assert.equal(noHistory.status,200);assert.equal((await noHistory.json()).history,null);
+ const stopped=await put({...input,enabled:false,revision:1});assert.equal(stopped.status,200);assert.equal((await stopped.json()).enabled,false);assert.equal(f.calls.length,seen);
+ assert.equal((await put({...input,revision:2})).status,503);assert.equal(f.calls.length,seen);
+ await f.query("UPDATE saas_channels SET verified=true WHERE tenant_id='tenant-a' AND id='-100123'");
+ const available=await get('');assert.equal(available.status,200);assert.deepEqual((await available.json()).items,[{channelId,verified:true,enabled:false,title:'a'}]);
+ const stored=await get('?channelId=-100123');assert.equal(stored.status,200);assert.equal((await stored.json()).history[0].count,88);
 });
 const url=process.env.SAAS_TEST_DATABASE_URL;
 test('real PostgreSQL: concurrent daily claims have one winner, stop fences an in-flight observation',{skip:!url},async()=>{
