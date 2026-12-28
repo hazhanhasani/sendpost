@@ -34,16 +34,39 @@ export function createAnalyticsRepository(pool){return {async report(s){
 }}}
 
 // An explicit, live aggregate observation. No member identities or historical
-// engagement data are stored, and the editorial bot is never used.
-export function createMemberAnalyticsRepository(pool){
- return {async authorized({tenantId,actorId,channelId}){
-  return tenantTransaction(pool,tenantId,async db=>(await db.query(
-   `SELECT 1 FROM saas_channels c JOIN saas_members m ON m.tenant_id=c.tenant_id
+// engagement data are stored; each UTC day retains only its latest real sample.
+const memberScopeSql=`SELECT 1 FROM saas_channels c JOIN saas_members m ON m.tenant_id=c.tenant_id
     JOIN saas_users u ON u.id=m.user_id JOIN saas_tenants t ON t.id=c.tenant_id
     WHERE c.tenant_id=$1 AND c.id=$2 AND c.verified AND m.user_id=$3
-      AND m.role IN ('customer','channel_manager') AND NOT u.disabled AND NOT t.disabled`,
-   [tenantId,channelId,actorId])).rows.length===1);
- }};
+      AND m.role IN ('customer','channel_manager') AND NOT u.disabled AND NOT t.disabled`;
+const validObservation=x=>typeof x?.observedAt==='string'&&Number.isFinite(instant(x.observedAt))&&
+ new Date(x.observedAt).toISOString()===x.observedAt&&Number.isSafeInteger(x.count)&&x.count>=0;
+export function createMemberAnalyticsRepository(pool){
+ const permitted=async(db,s,locked=false)=>(await db.query(memberScopeSql+(locked?' FOR UPDATE OF c FOR SHARE OF m,u':''),[s.tenantId,s.channelId,s.actorId])).rows.length===1;
+ return {
+  async authorized(s){return tenantTransaction(pool,s.tenantId,db=>permitted(db,s));},
+  async record(s,observation){
+   if(!validObservation(observation)||!safeId(s.tenantId)||!safeActor(s.actorId)||!safeChannel(s.channelId))throw Error('invalid_member_observation');
+   return tenantTransaction(pool,s.tenantId,async db=>{
+    // Recheck the membership and channel under row locks at the write boundary.
+    const tenant=await db.query('SELECT 1 FROM saas_tenants WHERE id=$1 AND NOT disabled FOR SHARE',[s.tenantId]);
+    if(!tenant.rows.length||!await permitted(db,s,true))return null;
+    const day=observation.observedAt.slice(0,10),args=[s.tenantId,s.channelId];
+    await db.query(`INSERT INTO saas_channel_member_observations(tenant_id,channel_id,day,observed_at,member_count)
+      VALUES($1,$2,$3::date,$4::timestamptz,$5)
+      ON CONFLICT(tenant_id,channel_id,day) DO UPDATE SET observed_at=EXCLUDED.observed_at,member_count=EXCLUDED.member_count
+      WHERE saas_channel_member_observations.observed_at < EXCLUDED.observed_at`,[...args,day,observation.observedAt,observation.count]);
+    // Bound per-channel storage to 90 UTC days relative to its newest sample.
+    // A delayed older sample cannot undo the latest reading or extend retention.
+    await db.query(`DELETE FROM saas_channel_member_observations WHERE tenant_id=$1 AND channel_id=$2 AND day <
+      (SELECT max(day)-89 FROM saas_channel_member_observations WHERE tenant_id=$1 AND channel_id=$2)`,args);
+    const rows=(await db.query(`SELECT day::text AS day,member_count::text AS count,observed_at
+      FROM saas_channel_member_observations WHERE tenant_id=$1 AND channel_id=$2 AND day BETWEEN $3::date-89 AND $3::date
+      ORDER BY day LIMIT 90`,[...args,day])).rows;
+    return rows.map(r=>({day:r.day,count:safeNum(r.count),observedAt:new Date(r.observed_at).toISOString()}));
+   });
+  }
+ };
 }
 const sameBinding=(row,cfg)=>Boolean(row&&cfg&&row.bot_id===cfg.botId&&row.config_revision===cfg.revision&&row.release_epoch===cfg.releaseEpoch);
 const channelAdmin=(member,id,isBot)=>member?.user?.id===id&&member.user.is_bot===isBot&&['administrator','creator'].includes(member.status);
@@ -71,9 +94,13 @@ export function createMemberAnalyticsService({repository,connection,redis,clock=
    if(!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
    const count=await cfg.call('getChatMemberCount',{chat_id});
    if(!Number.isSafeInteger(count)||count<0)return fail('member_count_unavailable');
+   const observedAt=new Date(clock()).toISOString();
    if(!await repository.authorized(scope))return fail('permission_denied');
    if(!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
-   return {ok:true,scope:'telegram_member_count',channelId:scope.channelId,count,observedAt:new Date(clock()).toISOString()};
+   const history=await repository.record(scope,{count,observedAt});
+   if(history===null)return fail('permission_denied');
+   if(!Array.isArray(history)||history.length>90||!sameBinding(await connection.current(),cfg))return fail('member_count_unavailable');
+   return {ok:true,scope:'telegram_member_count',channelId:scope.channelId,count,observedAt,history};
   }catch(e){return fail(e?.status===429?'rate_limit':e?.status===403||e?.status===400?'permission_denied':'member_count_unavailable')}
  }};
 }

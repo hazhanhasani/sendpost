@@ -21,7 +21,7 @@ import {createAdminControlService,createAdminControlRepository} from '../admin/c
 import {createSubscriptionAdminService,createSubscriptionAdminRepository} from '../billing/subscription-admin.js';
 import {createSourceRefreshSubsystem} from '../sources/refresh.js';
 import {createLaunchReadiness,createReadinessSnapshot} from '../admin/readiness.js';
-import {createAnalyticsService,createAnalyticsRepository} from '../analytics/index.js';
+import {createAnalyticsService,createAnalyticsRepository,createMemberAnalyticsRepository} from '../analytics/index.js';
 import {createFinanceReportingService,createFinanceReportingRepository} from '../billing/finance-reporting.js';
 import {createScheduleSubsystem} from '../scheduling/service.js';
 import {localDate} from '../scheduling/planner.js';
@@ -39,7 +39,7 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
  try{
   await admin.query('CREATE SCHEMA '+schema);await admin.query('CREATE ROLE '+role+' NOSUPERUSER NOBYPASSRLS');
   await admin.query('SET search_path TO '+schema);
-  for(const path of ['../migrations/0001-core.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../admin/migrations/0003-private-web.sql','../admin/migrations/0004-operations.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../ai/credential-migrations/0002-runtime-admission.sql','../support/migrations/0001-support.sql','../media/migrations/0001-media.sql','../media/migrations/0002-media-validation.sql','../sources/refresh-migrations/0001-refresh.sql','../billing/lifecycle-migrations/0001-subscription-proposals.sql','../billing/lifecycle-migrations/0002-manual-subscriptions.sql','../scheduling/migrations/0001-scheduling.sql','../scheduling/migrations/0002-planning-runtime.sql','../queue/media-migrations/0001-media-publication.sql','../notifications/migrations/0001-notification-lifecycle.sql','../media/admission-migrations/0001-admission.sql','../billing/receipt-migrations/0001-receipt-inbox.sql','../billing/receipt-migrations/0002-invoice-intents.sql','../billing/bluepal-migrations/0001-bluepal.sql','../billing/bluepal-migrations/0002-web-plan-amounts.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
+  for(const path of ['../migrations/0001-core.sql','../migrations/0002-member-observations.sql','../billing/001_billing.sql','../admin/migrations/0001-admin.sql','../admin/migrations/0002-enrollment.sql','../admin/migrations/0003-private-web.sql','../admin/migrations/0004-operations.sql','../bot/migrations/0001-bot-config.sql','../bot/migrations/0002-bot-lifecycle.sql','../queue/migrations/0001-queue.sql','../ai/migrations/0001-ai.sql','../billing/refund-migrations/0001-refunds.sql','../prompts/migrations/0001-prompts.sql','../sources/migrations/0001-sources.sql','../ai/draft-migrations/0001-drafts.sql','../profiles/migrations/0001-profiles.sql','../billing/promo-migrations/0001-promotions.sql','../billing/promo-migrations/0002-discounted-orders.sql','../ai/credential-migrations/0001-commercial-provider.sql','../ai/credential-migrations/0002-runtime-admission.sql','../support/migrations/0001-support.sql','../media/migrations/0001-media.sql','../media/migrations/0002-media-validation.sql','../sources/refresh-migrations/0001-refresh.sql','../billing/lifecycle-migrations/0001-subscription-proposals.sql','../billing/lifecycle-migrations/0002-manual-subscriptions.sql','../scheduling/migrations/0001-scheduling.sql','../scheduling/migrations/0002-planning-runtime.sql','../queue/media-migrations/0001-media-publication.sql','../notifications/migrations/0001-notification-lifecycle.sql','../media/admission-migrations/0001-admission.sql','../billing/receipt-migrations/0001-receipt-inbox.sql','../billing/receipt-migrations/0002-invoice-intents.sql','../billing/bluepal-migrations/0001-bluepal.sql','../billing/bluepal-migrations/0002-web-plan-amounts.sql'])await admin.query(await readFile(new URL(path,import.meta.url),'utf8'));
   await admin.query("INSERT INTO saas_tenants(id,name) VALUES ('a','A'),('b','B')");
   await admin.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
   await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA '+schema+' TO '+role);
@@ -167,6 +167,16 @@ test('real PostgreSQL schema, RLS and idempotent concurrent payment', {skip:!url
   const tomorrow=localDate(Date.now()+86400000,configured.body.quotaTimezone);const preview=await api({principal:logged.principal,section:'schedule-preview',method:'GET',query:new URLSearchParams({tenantId:'a',day:tomorrow})});assert.equal(preview.status,200);assert.equal(preview.body.planningEnabled,false);assert.equal(preview.body.slots.length,2);
   assert.equal((await schedule.planner.planDay('a',{day:tomorrow})).code,'planning_disabled');
   const analytics=createAnalyticsService(createAnalyticsRepository(restricted));const delivery=await analytics.report({tenantId:'a',id:'42',role:'customer'},{timezone:'UTC'});assert.equal(delivery.ok,true);assert.equal(delivery.totals.sent,1);assert.equal(delivery.engagementAvailable,false);
+  // Independent connections under restricted real PostgreSQL roles must keep
+  // only the newest sample on the same UTC day, and never leak a foreign channel.
+  const members=createMemberAnalyticsRepository(restricted),memberScope={tenantId:'a',actorId:'42',channelId:'-1001'};
+  await members.record(memberScope,{count:3,observedAt:'2026-12-24T08:00:00.000Z'});
+  await Promise.all([members.record(memberScope,{count:4,observedAt:'2026-12-28T08:00:00.000Z'}),members.record(memberScope,{count:8,observedAt:'2026-12-28T09:00:00.000Z'})]);
+  const history=await members.record(memberScope,{count:5,observedAt:'2026-12-28T08:30:00.000Z'});
+  assert.deepEqual(history,[{day:'2026-12-24',count:3,observedAt:'2026-12-24T08:00:00.000Z'},{day:'2026-12-28',count:8,observedAt:'2026-12-28T09:00:00.000Z'}]);
+  assert.equal(await members.record({...memberScope,channelId:'-1002'},{count:999,observedAt:'2026-12-28T10:00:00.000Z'}),null);
+  assert.equal((await restricted.query('SELECT count(*)::int AS n FROM saas_channel_member_observations')).rows[0].n,0);
+
 
 
 
