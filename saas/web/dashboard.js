@@ -1,3 +1,4 @@
+import {normalizeOtp,otpInputPattern} from './otp-input.js';
 import {faField,faValue,faRole,faReadinessDetail} from './fa-localization.js';
 import {renderAIRuntime} from './ai-runtime-web.js';
 import {normalizeMediaLibrary,normalizeMediaOwner,renderMediaOwner,renderMediaCustomer} from './media-web.js';
@@ -152,8 +153,9 @@ export async function telegramLogin(initData,fetcher=globalThis.fetch,signal) {
  return api(PATH+'auth/telegram',{method:'POST',workspace:'telegram',body:{initData},signal},fetcher);
 }
 export async function adminLogin(input,fetcher=globalThis.fetch){
- if(!input||typeof input!=='object'||Object.keys(input).some(k=>!['username','password','otp'].includes(k))||typeof input.username!=='string'||!input.username.trim()||input.username.length>128||typeof input.password!=='string'||!input.password||input.password.length>1024||typeof input.otp!=='string'||!/^\d{6}$/.test(input.otp))throw Error('invalid_credentials');
- const result=await api(PATH+'auth/admin',{method:'POST',body:{username:input.username.trim(),password:input.password,otp:input.otp}},fetcher);
+ const otp=normalizeOtp(input?.otp);
+ if(!input||typeof input!=='object'||Object.keys(input).some(k=>!['username','password','otp'].includes(k))||typeof input.username!=='string'||!input.username.trim()||input.username.length>128||typeof input.password!=='string'||!input.password||input.password.length>1024||!otp)throw Error('invalid_credentials');
+ const result=await api(PATH+'auth/admin',{method:'POST',body:{username:input.username.trim(),password:input.password,otp}},fetcher);
  if(result?.ok!==true)throw Error('unconfirmed');
  return result;
 }
@@ -1492,14 +1494,14 @@ function renderAdminSignIn(){
  const form=el('form','signin-form public-signin');form.method='post';form.action='/subscription/api/auth/admin';
  const username=inputField(form,'username','text',{required:true,maxLength:128,autocomplete:'username'});
  const password=inputField(form,'password','password',{required:true,maxLength:1024,autocomplete:'current-password'});
- const otp=inputField(form,'otp','text',{required:true,maxLength:6,pattern:'[0-9]{6}',inputMode:'numeric',autocomplete:'one-time-code'});
+ const otp=inputField(form,'otp','text',{required:true,maxLength:6,pattern:otpInputPattern,inputMode:'numeric',dir:'ltr',autocomplete:'one-time-code'});
  const signIn=el('button','primary',M('login'));signIn.type='submit';const response=el('div','action-response');response.setAttribute('role','status');form.append(signIn,response);$('public-form').append(form);
  let pending=false;
  form.addEventListener('submit',async e=>{
   e.preventDefault();if(pending)return;pending=true;signIn.disabled=true;$('public-language').disabled=true;response.textContent=M('saving');
   const input={username:username.value,password:password.value,otp:otp.value};password.value='';otp.value='';
   try{await adminLogin(input);username.value='';if(!session)await connect(false);}
-  catch(err){response.textContent=err.status===401||err.status===403||!/^\d{6}$/.test(input.otp)?M('invalid'):M('error');response.classList.add('error');}
+  catch(err){response.textContent=err.status===401||err.status===403||!normalizeOtp(input.otp)?M('invalid'):M('error');response.classList.add('error');}
   finally{input.password='';input.otp='';pending=false;signIn.disabled=false;$('public-language').disabled=false;}
  });
 }
