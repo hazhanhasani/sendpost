@@ -51,3 +51,13 @@ test('draft edit and discard require exact expected content and reject injected 
  const discard={action:'discard',channelId:'-100123',postId:'draft-1',expectedBody:'Original',confirm:true};
  assert.deepEqual(validateAction('draft-manage',discard),discard);assert.throws(()=>validateAction('draft-manage',{...discard,confirm:false}));
 });
+test('cancel queued publication binds session tenant and actor and requires exact confirmation',async()=>{
+ const {createCustomerActions}=await import('../core/customer-actions.js');
+ const u={tenantId:'tenant-safe',id:'1234'},input={jobId:'a'.repeat(64),postId:'p1',channelId:'-100123',confirm:true};
+ let calls=0;const queue={cancel:async value=>{calls++;assert.deepEqual(value,{...input,tenantId:u.tenantId,actorId:u.id});return {ok:true,jobId:input.jobId,state:'cancelled',duplicate:false}}};
+ const action=createCustomerActions(null,queue);
+ assert.deepEqual(validateAction('schedule-cancel',input),input);
+ for(const patch of [{tenantId:'other'},{jobId:'wrong'},{postId:'bad id'},{confirm:false}])await assert.rejects(action(u,'schedule-cancel',{...input,...patch}));
+ assert.equal(calls,0);
+ assert.equal((await action(u,'schedule-cancel',input)).state,'cancelled');assert.equal(calls,1);
+});

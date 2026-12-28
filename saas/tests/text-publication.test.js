@@ -72,7 +72,7 @@ test('owner-only publication generation and explicit body consent guard actual d
  await query("INSERT INTO billing_payments(charge_id,order_id,tenant_id,payer_id,amount,currency,paid_at) VALUES('fixture-charge','11111111-1111-4111-8111-111111111112','tenant-a','42',1,'XTR',$1)",[start]);
  await query("INSERT INTO billing_subscriptions(id,order_id,tenant_id,plan_id,plan_version_id,limits,starts_at,ends_at) VALUES('11111111-1111-4111-8111-111111111113','11111111-1111-4111-8111-111111111112','tenant-a','plan','v',$1,$2,$3)",[limits,start,end]);
  await query("INSERT INTO saas_channels(tenant_id,id,title,verified,paused,publication_mode,time_zone) VALUES($1,$2,'A',true,false,'approval','UTC')",[tenant,channel]);
- for(const id of ['old','new','stopped','newer'])await query("INSERT INTO saas_posts(tenant_id,channel_id,id,body,state,fingerprint) VALUES($1,$2,$3,$4,'draft',$3)",[tenant,channel,id,'Draft '+id]);
+ for(const id of ['old','new','stopped','newer','cancelled'])await query("INSERT INTO saas_posts(tenant_id,channel_id,id,body,state,fingerprint) VALUES($1,$2,$3,$4,'draft',$3)",[tenant,channel,id,'Draft '+id]);
  await db.exec('SET ROLE sendpost_app');
  let clock=Date.parse('2026-12-27T14:00:00Z');const opts={now:()=>clock};
  const request=id=>({tenantId:tenant,channelId:channel,postId:id,actorId:actor,mode:'manual',scheduledAt:new Date(clock).toISOString(),expiresAt:end});
@@ -100,10 +100,13 @@ test('owner-only publication generation and explicit body consent guard actual d
  assert.equal(await publisher.run(tenant,valid.jobId),true);assert.equal(await publisher.run(tenant,valid.jobId),false);
  assert.equal(fixture.calls.filter(x=>x.method==='sendMessage').length,1);
  const pending=await q.enqueue({...request('stopped'),publicationConsent:true,publicationRevision:1,approvedBody:'Draft stopped'});assert.ok(pending.ok);
+ const cancel=await q.enqueue({...request('cancelled'),publicationConsent:true,publicationRevision:1,approvedBody:'Draft cancelled'});assert.ok(cancel.ok);
  assert.equal((await operations.handle(signedOwner,'operations','POST',{action:'stop_publication',confirm:true})).status,200);
  assert.equal(await publisher.run(tenant,pending.jobId),false);
  assert.equal((await gate.status()).active,false);
+ assert.equal((await q.cancel({tenantId:tenant,actorId:actor,channelId:channel,postId:'cancelled',jobId:cancel.jobId,confirm:true})).state,'cancelled');
  assert.equal((await activate(2)).status,200);
+ assert.equal(await publisher.run(tenant,cancel.jobId),false,'cancelled job does not resume when admission is enabled');
  assert.equal(await publisher.run(tenant,pending.jobId),false,'old admission must never publish after re-enable');
  const next=await q.enqueue({...request('newer'),publicationConsent:true,publicationRevision:3,approvedBody:'Draft newer'});assert.ok(next.ok);
  const claim=await q.claim(tenant,next.jobId);assert.ok(claim?.leaseToken);

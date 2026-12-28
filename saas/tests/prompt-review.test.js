@@ -47,3 +47,20 @@ test('customer scheduling only queues validated future text draft identifiers an
  assert.equal(canMutate('schedule',auth('customer')),true);
  assert.equal(canMutate('schedule',auth('super_admin')),false);
 });
+test('calendar cancellation submits only explicit selected job and confirmation for a customer',async()=>{
+ const {mutationPayload,submitMutation,canMutate}=await import('../web/dashboard.js');
+ const input={jobId:'a'.repeat(64),postId:'post-1',channelId:'-100123',confirm:true};
+ const identity={user:{role:'customer'},csrfToken:'fixture-csrf'};
+ assert.deepEqual(mutationPayload('schedule-cancel',input),input);assert.equal(canMutate('schedule-cancel',{user:{role:'super_admin'},csrfToken:'x'}),false);
+ for(const patch of [{tenantId:'x'},{jobId:'wrong'},{confirm:false}])assert.throws(()=>mutationPayload('schedule-cancel',{...input,...patch}));
+ const fetcher=async(url,opts)=>{assert.equal(url,'/subscription/api/schedule-cancel');assert.equal(opts.headers['X-CSRF-Token'],'fixture-csrf');assert.deepEqual(JSON.parse(opts.body),input);return new Response(JSON.stringify({ok:true,state:'cancelled',jobId:input.jobId,duplicate:false}))};
+ assert.equal((await submitMutation('schedule-cancel',input,identity,fetcher)).state,'cancelled');
+ await assert.rejects(submitMutation('schedule-cancel',input,identity,async()=>new Response('{"ok":true}')));
+});
+test('a stale queue request cannot be displayed as successful after cancellation',async()=>{
+ const {submitMutation}=await import('../web/dashboard.js');
+ const request={postId:'p1',channelId:'-100123',scheduledAt:new Date(Date.now()+3600000).toISOString(),expiresAt:new Date(Date.now()+7200000).toISOString(),publicationConsent:true,publicationRevision:1,approvedBody:'Text'};
+ const identity={user:{role:'customer'},csrfToken:'fixture'};
+ for(const state of ['cancelled','sending','sent','uncertain','failed'])await assert.rejects(submitMutation('schedule',request,identity,async()=>Response.json({ok:true,jobId:'a'.repeat(64),state,duplicate:true})));
+ assert.equal((await submitMutation('schedule',request,identity,async()=>Response.json({ok:true,jobId:'a'.repeat(64),state:'queued',duplicate:true}))).state,'queued');
+});

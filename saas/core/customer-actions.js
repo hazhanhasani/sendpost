@@ -27,6 +27,11 @@ export function validateAction(section,b){
   return {action:b.action,channelId:channel(b.channelId),postId:b.postId,expectedBody:b.expectedBody,...(edit?{body:str(b.body,4000)}:{confirm:true})};
  }
  if(section==='channels'){let zone=str(b.timezone,128);try{new Intl.DateTimeFormat('en',{timeZone:zone})}catch{invalid()};if(typeof b.paused!=='boolean'||!['draft','approval'].includes(b.publicationMode))invalid();return {channelId:channel(b.channelId),paused:b.paused,timezone:zone,quietStart:clock(b.quietStart),quietEnd:clock(b.quietEnd),publicationMode:b.publicationMode}}
+ if(section==='schedule-cancel'){
+  const keys=['jobId','postId','channelId','confirm'];
+  if(Object.keys(b).length!==keys.length||keys.some(k=>!Object.hasOwn(b,k))||typeof b.jobId!=='string'||!/^[a-f0-9]{64}$/.test(b.jobId)||typeof b.postId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(b.postId)||b.confirm!==true)invalid();
+  return {jobId:b.jobId,postId:b.postId,channelId:channel(b.channelId),confirm:true};
+ }
  if(section==='schedule'){
   const allowed=['postId','channelId','scheduledAt','expiresAt','publicationConsent','publicationRevision','approvedBody'];if(Object.keys(b).some(k=>!allowed.includes(k)))invalid();
   const postId=str(b.postId,128);if(!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(postId))invalid();const t=b.scheduledAt,e=b.expiresAt;
@@ -82,6 +87,7 @@ export function createCustomerActions(pool,queue,sourceService,profileService,su
    }catch{return {ok:false,code:'profile_operation_denied'}}
   }
   if(section==='source-consent'||section==='source-revoke'){if(!sourceService)return {ok:false,code:'source_review_unavailable'};try{const result=await sourceService[section==='source-consent'?'approve':'revoke']({...b,tenantId:t,actorId:u.id});return result?{ok:true}:{ok:false,code:'source_operation_denied'}}catch{return {ok:false,code:'source_operation_denied'}}}
+  if(section==='schedule-cancel'){if(!queue?.cancel)return {ok:false,code:'queue_disabled'};return queue.cancel({tenantId:t,actorId:u.id,...b})}
   if(section==='schedule'){if(!queue)return {ok:false,code:'queue_disabled'};return queue.enqueue({tenantId:t,actorId:u.id,mode:'manual',...b})}
   try{return await tenantTransaction(pool,t,async c=>{
    const tenant=await c.query('SELECT id FROM saas_tenants WHERE id=$1 AND NOT disabled FOR UPDATE',[t]);
