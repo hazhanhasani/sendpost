@@ -20,10 +20,15 @@ test('support messages, tenant isolation, admin role, notifications and closure'
   const started=await service.open({...a,subject:'Setup help',text:'Question'});assert.equal(started.ok,true);
   const scope={...a,ticketId:started.ticketId};
   assert.equal((await service.messages({...b,ticketId:started.ticketId})).ok,false);
+  assert.equal((await service.thread({...b,ticketId:started.ticketId})).ok,false);
+  assert.equal((await service.page({...b,offset:0})).items.length,0);
+  assert.equal((await service.page({...a,offset:0})).items[0].id,started.ticketId);
+  assert.equal((await service.page({...a,offset:8})).items.length,0);
   assert.equal((await service.reply({...b,ticketId:started.ticketId,text:'forged cross tenant reply'})).ok,false);
   assert.equal((await service.reply({...scope,text:'Followup'})).ok,true);
   assert.equal((await service.adminReply({principal,tenantId:'a',ticketId:started.ticketId,text:'Resolved',close:true})).state,'closed');
   assert.equal((await service.messages(scope)).items.length,3);
+  const thread=await service.thread(scope);assert.equal(thread.ticket.state,'closed');assert.equal(thread.ticket.subject,'Setup help');assert.equal(thread.items.length,3);
   assert.equal((await service.reply({...scope,text:'closed'})).ok,false);
   const alerts=(await service.notifications(a)).items;assert.equal(alerts.length,1);assert.equal(alerts[0].kind,'support_closed');
   assert.equal((await service.notifications(b)).items.length,0);

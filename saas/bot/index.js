@@ -1,3 +1,4 @@
+import {supportText,supportReplyText,canThreadSupport,openSupport,supportPanel,handleSupportAction} from './support-menu.js';
 import {calendarText,calendarPanel,openCalendar,handleCalendarAction} from './calendar-menu.js';
 import {arabic,labelFor} from './arabic.js';
 import {draftText,editDraft,showChannels,clearEditor} from './draft-menu.js';
@@ -29,12 +30,12 @@ const extraCopy={
  ckb:{dashboard:'پانێڵەکەم بکەرەوە',catalog:'پلانەکان',contact:'ناردنی تیکەت',write:'پەیامەکەت بنووسە. وشەی نهێنی و زانیاریی کارتی بانکی مەنووسە.',saved:'پەیامەکەت تۆمار کرا. وەڵام لە بەشی پشتگیریی پانێڵەکەت ببینە.',pending:'داواکاریی کەناڵەکەت تۆمار کرا. تا بەشداریکردن و پشکنینەوەی مۆڵەتەکان هیچ بڵاو ناکرێتەوە.',empty:'هێشتا هیچ کەناڵێک تۆمار نەکراوە.',noSales:'هێشتا کڕین و نوێکردنەوە بە ئەستێرە چالاک نییە. هیچ پارەیەک وەرناگیرێت.',startOver:'سەرەکی',noPlans:'هێشتا هیچ پلانێک بۆ کڕین بەردەست نییە.'},
  en:{dashboard:'Open my dashboard',catalog:'Plans',contact:'New ticket',write:'Write your support request in one message. Leave out passwords and card details.',saved:'Ticket saved. See Support in your dashboard for replies.',pending:'Channel request saved. Publishing requires an active subscription and a fresh permission check.',empty:'No channels yet.',noSales:'Stars purchases and renewals are currently unavailable. No charge will be made.',startOver:'Main menu',noPlans:'No plan is available for purchase yet.'}
 };
-const textOf = (s,k)=>calendarText(s,k)??draftText(s,k)??extraCopy[s.locale]?.[k]??copy[s.locale]?.[k]??profileText(s.locale,k)??copy.en[k]??k;
+const textOf = (s,k)=>supportText(s,k)??calendarText(s,k)??draftText(s,k)??extraCopy[s.locale]?.[k]??copy[s.locale]?.[k]??profileText(s.locale,k)??copy.en[k]??k;
 const localized = (s,item)=>labelFor(s.locale,item);
 const bounded = (value,max=120)=>typeof value==='string'?value.trim().replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,max):'';
 const rows = (items,width=2)=>{const a=[];for(let i=0;i<items.length;i+=width)a.push(items.slice(i,i+width));return a};
 const sectionGroups = {subscription:['catalog','buy','renew','wallet','referrals'],content:['manage','profiles','ai','schedule','drafts','sources'],analytics:['reports'],settings:['channelSettings','uiLanguage']};
-const backStages={calendar:'content',calendarReview:'calendar',reviewChannel:'channels',draftInput:'section',draftReview:'draftInput',write:'support',requested:'home',existingChannels:'subscription',register:'locale',topic:'home',channel:'topic',verify:'channel',contentLanguage:'verify',style:'contentLanguage',source:'style',types:'source',plans:'types',payment:'plans',preview:'payment',section:'home',subscription:'home',content:'home',analytics:'home',settings:'home',support:'home',account:'home',channels:'home',changeLocale:'settings',customLanguage:'contentLanguage',profileChannels:'content',profileEdit:'profileChannels',profileField:'profileEdit'};
+const backStages={supportThread:'support',supportReplyInput:'supportThread',supportReplyReview:'supportReplyInput',calendar:'content',calendarReview:'calendar',reviewChannel:'channels',draftInput:'section',draftReview:'draftInput',write:'support',requested:'home',existingChannels:'subscription',register:'locale',topic:'home',channel:'topic',verify:'channel',contentLanguage:'verify',style:'contentLanguage',source:'style',types:'source',plans:'types',payment:'plans',preview:'payment',section:'home',subscription:'home',content:'home',analytics:'home',settings:'home',support:'home',account:'home',channels:'home',changeLocale:'settings',customLanguage:'contentLanguage',profileChannels:'content',profileEdit:'profileChannels',profileField:'profileEdit'};
 function screen(s,notice=''){
  let title=s.stage, a=[], extra='';
  const b=(action,label=textOf(s,action))=>({text:bounded(label,80),callback_data:'sp:'+s.revision+':'+action});
@@ -73,7 +74,9 @@ function screen(s,notice=''){
     a=s.composeOptions.map((x,i)=>[b('compose:'+i,'✎ '+textOf(s,'compose')+' · '+x.title)]);
     if(!a.length)extra+='\n'+textOf(s,'noWrite');
    }break;
-  case 'account':case 'channels':case 'support':extra=s.sectionText??'';if(s.stage==='channels'){a=[...(s.requests??[]).map((x,i)=>[b('review:'+i,textOf(s,'review')+' · '+x.title)]),[b('add')]];extra||=textOf(s,'empty')}if(s.stage==='support'&&s.contactAvailable)a=[[b('contact')]];break;
+  case 'supportThread':case 'supportReplyInput':case 'supportReplyReview':({title,extra,a}=supportPanel(s,b,textOf(s,'contact')));break;
+  case 'support':if(Array.isArray(s.supportOptions)){({title,extra,a}=supportPanel(s,b,textOf(s,'contact')));break;}
+  case 'account':case 'channels':extra=s.sectionText??'';if(s.stage==='channels'){a=[...(s.requests??[]).map((x,i)=>[b('review:'+i,textOf(s,'review')+' · '+x.title)]),[b('add')]];extra||=textOf(s,'empty')}if(s.stage==='support'&&s.contactAvailable)a=[[b('contact')]];break;
   default:title='unavailable';
  }
  if(s.stage==='plans'&&!a.length&&s.draft?.channelId)a.push([b('startOver')]);
@@ -124,7 +127,7 @@ export function createCustomerBot({store,telegram,billing,content,miniApp}){
  assertAdapter(telegram,['call']);assertAdapter(billing,['startCheckout','isEntitled','preCheckout','successfulPayment']);assertAdapter(content,['preview']);
  async function show(s,userId,notice='',newMessage=false){
    const data={chat_id:Number(userId),...screen(s,notice)};
-   if(miniApp&&['home','account','channels','content','support','section','analytics','settings','requested','calendar'].includes(s.stage))
+   if(miniApp&&['home','account','channels','content','support','section','analytics','settings','requested','calendar','supportThread'].includes(s.stage))
      data.reply_markup.inline_keyboard.push([{text:textOf(s,'dashboard'),web_app:{url:miniApp}}]);
    if(!newMessage&&Number.isSafeInteger(s.messageId)){
      await telegram.call('editMessageText',{...data,message_id:s.messageId});
@@ -142,6 +145,7 @@ export function createCustomerBot({store,telegram,billing,content,miniApp}){
  }
  function assertStage(s,step){return s.stage===step}
  async function handleAction(s,action,message,userId,updateId){
+   const supportAction=await handleSupportAction({s,store,userId,action,message});if(supportAction!==null)return supportAction;
    const calendarAction=await handleCalendarAction({s,store,userId,action});if(calendarAction!==null)return calendarAction;
    const channels=()=>showChannels(store,s,userId,channelsText);
    const result=await editDraft({s,store,userId,action,message,channels,manage:()=>section(userId,'manage',s),check:id=>verifiedChannel(telegram,id,userId)});
@@ -172,15 +176,15 @@ export function createCustomerBot({store,telegram,billing,content,miniApp}){
    }
    if(s.stage==='support'&&action==='contact'&&store.contact){s.stage='write';return ''}
    if(s.stage==='write'){
-     const body=message?.text?.trim();if(!body||body.length>2000||body.startsWith('/'))return 'badInput';
-     if(!await store.contact(userId,body))return 'error';s.stage='support';s.sectionText=await store.getSection({userId,section:'support'});return 'saved';
+     const body=supportReplyText(message?.text);if(!body)return 'badInput';
+     if(!await store.contact(userId,body))return 'error';if(canThreadSupport(store)){await openSupport(s,store,userId);return 'saved';}s.stage='support';s.sectionText=await store.getSection({userId,section:'support'});return 'saved';
    }
    if(s.stage==='plans'&&action==='startOver'){s.stage='home';return ''}
    if(s.stage==='home'){
      if(['subscription','content','analytics','settings'].includes(action)){s.stage=action;return ''}
      if(action==='account'){s.stage='account';s.sectionText=accountText(await store.getAccount(userId))||textOf(s,'unavailable');return ''}
      if(action==='channels'){await channels();return ''}
-     if(action==='support'){s.stage='support';s.contactAvailable=!!store.contact;s.sectionText=typeof store.getSection==='function'?String(await store.getSection({userId,section:'support'})).slice(0,3000):textOf(s,'unavailable');return ''}
+     if(action==='support'){if(canThreadSupport(store)){clearEditor(s);return openSupport(s,store,userId);}s.stage='support';s.contactAvailable=!!store.contact;s.sectionText=typeof store.getSection==='function'?String(await store.getSection({userId,section:'support'})).slice(0,3000):textOf(s,'unavailable');return ''}
    }
    if(sectionGroups[s.stage]&&action?.startsWith('section:')){
      const k=action.slice(8);if(!sectionGroups[s.stage].includes(k))return 'badInput';

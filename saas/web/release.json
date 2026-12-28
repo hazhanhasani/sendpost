@@ -1,17 +1,17 @@
 {
-  "version": "0.1.16",
+  "version": "0.1.17",
   "changes": {
     "fa": [
-      "ربات مشتریان: تقویم دکمه‌ای پست‌های در صف، پیش‌نمایش متن و لغو پس از تأیید مستقیم در تلگرام.",
-      "لغو با نشست و سوابق ربات هم‌زمان ثبت می‌شود و پست‌های حساب دیگر، ارسال‌شده یا نامشخص قابل لغو نیستند."
+      "پیگیری تیکت‌ها، مشاهده گفتگو و پاسخ به پشتیبانی مستقیماً از داخل ربات مشتریان؛ با منوهای چهارزبانه.",
+      "ارسال پاسخ پس از پیش‌نمایش و تأیید، محافظت از تیکت بسته و جلوگیری از ثبت تکراری یا دسترسی حساب دیگر."
     ],
     "ckb": [
-      "بۆتی کڕیاران: لیستی پۆستی ناو ڕیز، پێشبینیی دەق و هەڵوەشاندنەوە بە پشتڕاستکردنەوە لە تێلیگرام.",
-      "هەڵوەشاندنەوە لەگەڵ دانیشتن و مێژووی بۆت تۆمار دەکرێت؛ پۆستەکانی هەژماری تر یان ناردراو یان نادیار هەڵناوەشێندرێنەوە."
+      "بەدواداچوونی تیکەت و بینینی گفتوگۆ و وەڵامدانەوەی پشتگیری لە بۆتی کڕیاران بە چوار زمان.",
+      "ناردنی وەڵام دوای پێشبینی و پشتڕاستکردنەوە؛ پاراستنی تیکەتی داخراو و ڕێگریکردن لە تۆمارکردنی دووبارە و دەستگەیشتنی هەژماری تر."
     ],
     "en": [
-      "Customer Telegram bot: paginated queued-post calendar, text preview and explicit cancellation confirmation.",
-      "Cancellation commits with the durable bot session and reply; other tenants, sent and uncertain posts remain protected."
+      "Track tickets, read conversations and reply to support directly in the four-language customer Telegram bot.",
+      "Preview and confirm replies; protect closed tickets, prevent duplicate writes and cross-tenant access."
     ]
   }
 }
