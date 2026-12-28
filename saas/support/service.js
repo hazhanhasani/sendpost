@@ -1,3 +1,4 @@
+import {validSupportOffset} from './pagination.js';
 import {canAdmin} from '../admin/auth.js';
 const fail=code=>{throw Error(code)};
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(x);
@@ -12,7 +13,9 @@ export function createSupportService(repo){
   async open(x){return repo.customer({...scope(x),action:'open',subject:body(x.subject,160),text:body(x.text,2000)})},
   async reply(x){return repo.customer({...scope(x),action:'reply',ticketId:ticket(x.ticketId),text:body(x.text,2000)})},
   async tickets(x){return repo.customer({...scope(x),action:'list'})},
+  async page(x){if(!validSupportOffset(x?.offset))fail('invalid_ticket');return repo.customer({...scope(x),action:'page',offset:x.offset})},
   async messages(x){return repo.customer({...scope(x),action:'messages',ticketId:ticket(x.ticketId)})},
+  async thread(x){return repo.customer({...scope(x),action:'thread',ticketId:ticket(x.ticketId)})},
   async notifications(x){return repo.customer({...scope(x),action:'notifications'})},
   async acknowledge(x){return repo.customer({...scope(x),action:'ack',notificationId:ticket(x.notificationId)})},
   async adminTickets(x){return repo.admin({...adminScope(x,'support.read'),action:'list'})},

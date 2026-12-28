@@ -1,3 +1,4 @@
+import {clearSupport} from './support-menu.js';
 import {clearCalendar} from './calendar-menu.js';
 const copy={
  fa:{
@@ -27,7 +28,7 @@ const copy={
 };
 export const draftText=(s,k)=>copy[s.locale]?.[k];
 export function clearEditor(s){
- clearCalendar(s);
+ clearCalendar(s);clearSupport(s);
  delete s.composition;delete s.composeOptions;delete s.requests;delete s.reviewing;
 }
 export async function showChannels(store,s,id,format){

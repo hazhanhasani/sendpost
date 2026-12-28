@@ -1,3 +1,4 @@
+import {normalizeSupportTicket,normalizeSupportThread,supportReplyText,validSupportOffset,validTicketId,supportPageSize,supportMaxOffset} from './support-menu.js';
 import {createQueueRepository} from '../queue/postgres.js';
 import {calendarEntry,calendarPreview,calendarPageSize,calendarMaxOffset,validCalendarChoice,validCalendarOffset,scheduleCancelPageSql,scheduleCancelReviewSql} from '../queue/calendar.js';
 import {arabicRecords} from './arabic.js';
@@ -95,6 +96,22 @@ export function createCustomerMenu(db,{checkoutEnabled=false}={}){
    if(!result.rowCount)return false;
    await db.query("INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,'channel.request',$3)",[u.tenantId,u.id,d.channelId]);
    return true;
+  },
+  async supportPage(id,offset=0){
+   if(!validSupportOffset(offset))throw Error('invalid_support_page');
+   const {actor}=await scope(id),result=await support.page({...actor,offset});
+   if(result?.ok!==true)throw Error('support_unavailable');
+   const rows=result.items.slice(0,supportPageSize).map(normalizeSupportTicket).filter(Boolean);
+   return {items:rows,hasNext:result.items.length>supportPageSize&&offset<supportMaxOffset};
+  },
+  async supportThread(id,ticketId,page=null){
+   if(!validTicketId(ticketId))return null;
+   const {actor}=await scope(id);
+   return normalizeSupportThread(await support.thread({...actor,ticketId}),page);
+  },
+  async replyTicket(id,ticketId,text){
+   const valid=supportReplyText(text);if(!validTicketId(ticketId)||!valid)return {ok:false,code:'invalid_ticket'};
+   const {actor}=await scope(id);return support.reply({...actor,ticketId,text:valid});
   },
   async contact(id,text){
    const {actor}=await scope(id);

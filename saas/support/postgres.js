@@ -1,3 +1,4 @@
+import {supportPageSize} from './pagination.js';
 import {randomUUID} from 'node:crypto';
 import {tenantTransaction} from '../core/store.js';
 const denied=()=>({ok:false,code:'permission_denied'});
@@ -8,13 +9,23 @@ const admin=async(c,x)=>!!await one(c,"SELECT id FROM saas_admins WHERE id=$1::u
 const list=async(c,t)=>({ok:true,items:(await c.query("SELECT id,subject,state,created_at,updated_at,closed_at FROM saas_support_tickets WHERE tenant_id=$1 ORDER BY updated_at DESC,id LIMIT 100",[t])).rows});
 const get=async(c,x,locked=false)=>one(c,"SELECT id,state FROM saas_support_tickets WHERE tenant_id=$1 AND id=$2"+(locked?" FOR UPDATE":""),[x.tenantId,x.ticketId]);
 const messages=async(c,x)=>await get(c,x)?{ok:true,items:(await c.query("SELECT id,author_kind,body,created_at FROM saas_support_messages WHERE tenant_id=$1 AND ticket_id=$2 ORDER BY created_at,id LIMIT 100",[x.tenantId,x.ticketId])).rows}:none();
+// Lock the selected ticket for a consistent thread/status snapshot. In the
+// bot this read runs inside the existing authenticated update transaction.
+const thread=async(c,x)=>{
+ const ticket=await one(c,"SELECT id,subject,state,created_at,updated_at,closed_at FROM saas_support_tickets WHERE tenant_id=$1 AND id=$2 FOR SHARE",[x.tenantId,x.ticketId]);
+ if(!ticket)return none();
+ const items=(await c.query("SELECT id,author_kind,body,created_at FROM saas_support_messages WHERE tenant_id=$1 AND ticket_id=$2 ORDER BY created_at,id LIMIT 100",[x.tenantId,x.ticketId])).rows;
+ return {ok:true,ticket,items};
+};
 const lock=async(c,t)=>c.query("SELECT pg_advisory_xact_lock(hashtext('sendpost.support:' || $1))",[t]);
 const writeMessage=async(c,x,kind,actorId)=>{const count=await one(c,'SELECT count(*)::int AS n FROM saas_support_messages WHERE tenant_id=$1 AND ticket_id=$2',[x.tenantId,x.ticketId]);if(count.n>=100)return null;const messageId=randomUUID();await c.query('INSERT INTO saas_support_messages(tenant_id,ticket_id,id,author_kind,author_id,body,created_at) VALUES($1,$2,$3,$4,$5,$6,now())',[x.tenantId,x.ticketId,messageId,kind,actorId,x.text]);await c.query('UPDATE saas_support_tickets SET updated_at=now() WHERE tenant_id=$1 AND id=$2',[x.tenantId,x.ticketId]);await c.query('INSERT INTO saas_audit(tenant_id,actor_id,action,target_id) VALUES($1,$2,$3,$4)',[x.tenantId,actorId,'support.'+kind+'.reply',x.ticketId]);return messageId};
 export function createSupportRepository(pool){return {
  customer:async x=>tenantTransaction(pool,x.tenantId,async c=>{
   if(!await customer(c,x))return denied();
   if(x.action==='list')return list(c,x.tenantId);
+  if(x.action==='page')return {ok:true,items:(await c.query("SELECT id,subject,state,created_at,updated_at,closed_at FROM saas_support_tickets WHERE tenant_id=$1 ORDER BY updated_at DESC,id LIMIT $3 OFFSET $2",[x.tenantId,x.offset,supportPageSize+1])).rows};
   if(x.action==='messages')return messages(c,x);
+  if(x.action==='thread')return thread(c,x);
   if(x.action==='notifications')return {ok:true,items:(await c.query('SELECT id,kind,target_id,created_at,read_at FROM saas_customer_notifications WHERE tenant_id=$1 AND recipient_id=$2 ORDER BY created_at DESC LIMIT 100',[x.tenantId,x.actorId])).rows};
   if(x.action==='ack'){const r=await c.query('UPDATE saas_customer_notifications SET read_at=COALESCE(read_at,now()) WHERE tenant_id=$1 AND recipient_id=$2 AND id::text=$3 RETURNING id',[x.tenantId,x.actorId,x.notificationId]);return r.rowCount?{ok:true}:none()}
   await lock(c,x.tenantId);

@@ -10,6 +10,7 @@ import {createAccountWeb} from '../core/account-web.js';
 import {createStore} from '../core/store.js';
 import {createQueueRepository} from '../queue/postgres.js';
 import {createCustomerMenu} from '../bot/customer.js';
+import {createSupportRepository} from '../support/postgres.js';
 import {createHandler} from '../core/http.js';
 import {createBotConfiguration,createBotConfigurationRepository} from '../bot/configuration.js';
 import {createBotLifecycle,createBotLifecycleRepository} from '../bot/lifecycle.js';
@@ -96,6 +97,29 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  const ref=posted.at(-1).text.match(/start=(r_[a-f0-9]+)/)[1];
  await click('back');await click('back');await click('support');await click('contact');await send(message('test support issue'));
  assert.equal((await query('SELECT count(*)::int AS n FROM saas_support_tickets')).rows[0].n,1);
+ // A synthetic staff reply is appended through the actual scoped support repository.
+ const ticket=(await query('SELECT id,tenant_id FROM saas_support_tickets')).rows[0],supportRepo=createSupportRepository(pool);
+ const staff=async(text,close=false)=>supportRepo.admin({tenantId:ticket.tenant_id,principalId:owner,role:'super_admin',action:'reply',ticketId:ticket.id,text,close});
+ assert.equal((await staff('fixture staff response')).ok,true);
+ await click('support-refresh');await click('support-ticket:0');assert.match(posted.at(-1).text,/fixture staff response/);
+ await click('support-prev');assert.match(posted.at(-1).text,/test support issue/);await click('support-next');assert.match(posted.at(-1).text,/fixture staff response/);
+ await click('support-reply');await send(message('customer follow-up from Telegram'));
+ assert.match(posted.at(-1).text,/customer follow-up from Telegram/);
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_support_messages')).rows[0].n,2);
+ // A failed outer webhook transaction must roll back a support reply and its audit.
+ await db.exec('BEGIN');try{const menu=createCustomerMenu({query});assert.equal((await menu.replyTicket('700',ticket.id,'rollback fixture')).ok,true);}finally{await db.exec('ROLLBACK');}
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_support_messages')).rows[0].n,2);
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='support.customer.reply' AND target_id=$1",[ticket.id])).rows[0].n,1);
+ const replyButton=posted.at(-1).reply_markup.inline_keyboard.flat().find(x=>x.callback_data?.endsWith(':support-confirm'));
+ assert.ok(replyButton);const replyUpdate={update_id:++sequence,callback_query:{id:'reply'+sequence,from:user(id),message:{message_id:92,chat:chat(id),from:{id:Number(botId),is_bot:true}},data:replyButton.callback_data}};
+ await send(replyUpdate);await send(replyUpdate);assert.match(posted.at(-1).text,/پاسخ شما ثبت شد/);
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_support_messages')).rows[0].n,3);
+ assert.equal((await query("SELECT body FROM saas_support_messages WHERE author_kind='customer' ORDER BY created_at DESC LIMIT 1")).rows[0].body,'customer follow-up from Telegram');
+ await click('support-reply');await send(message('not after ticket closure'));
+ assert.equal((await staff('fixture closing response',true)).state,'closed');await click('support-confirm');
+ assert.equal((await query('SELECT count(*)::int AS n FROM saas_support_messages')).rows[0].n,4);
+ assert.match(posted.at(-1).text,/fixture closing response/);assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.endsWith(':support-reply')));
+ await click('back');
  await click('back');await click('add');await click('topic:ai');await send(message('@example_channel'));await click('verify');await click('lang:ckb');await click('style:formal');await click('nosources');await click('types:text');
  assert.equal((await query('SELECT count(*)::int AS n FROM saas_channel_requests')).rows[0].n,1);
  assert.equal((await query('SELECT count(*)::int AS n FROM saas_channels')).rows[0].n,0);
@@ -166,7 +190,7 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_queue_attempts")).rows[0].n,0);
  assert.ok(posted.every(x=>x.chat_id===700));
  id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
- await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));await click('back');
+ await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('support-ticket:')));await click('back');
  await click('channels');assert.ok(!posted.at(-1).text.includes('Channel'));
  await click('back');await click('content');await click('section:schedule');assert.ok(!posted.at(-1).text.includes('first authorized manual draft'));
  assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('calendar-review:')));
