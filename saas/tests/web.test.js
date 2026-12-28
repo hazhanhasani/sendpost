@@ -119,3 +119,11 @@ test('logout requires CSRF and confirmed server response',async()=>{
  let calls=0;const fetcher=async(url,opts)=>{calls++;assert.equal(url,'/subscription/api/auth/logout');assert.equal(opts.headers['X-CSRF-Token'],'csrf');return new Response('{"ok":true}',{status:200})};
  await assert.rejects(logout({},fetcher));await logout({csrfToken:'csrf'},fetcher);assert.equal(calls,1);
 });
+test('admin code accepts Persian and Kurdish digits without altering password or weakening six-digit validation',async()=>{
+ const {adminLogin}=await import('../web/dashboard.js');
+ const creds={username:'owner',password:'رمز۱۲۳',otp:'012345'};let calls=0;
+ const send=async(url,opts)=>{calls++;assert.equal(url,'/subscription/api/auth/admin');assert.deepEqual(JSON.parse(opts.body),creds);return new Response('{"ok":true}')};
+ for(const otp of ['۰۱۲۳۴۵','٠١٢٣٤٥','0۱٢3۴٥'])await adminLogin({...creds,otp},send);
+ for(const otp of ['۰۱۲۳۴','۰۱۲۳۴۵۶','۰۱۲۳۴۵\n','۰۱۲۳ ۵','０１２３４５','۰۱۲۳۴x'])await assert.rejects(adminLogin({...creds,otp},send));
+ assert.equal(calls,3);
+});

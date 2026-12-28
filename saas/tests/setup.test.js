@@ -33,3 +33,7 @@ test('enrollment uses fixed same-origin POST; no credential in URL; confirmed re
  await assert.rejects(enroll(input,async()=>new Response('{"ok":false}',{status:200})));
  await assert.rejects(enroll(input,async()=>new Response('{}',{status:410})),e=>e.status===410);
 });
+test('enrollment accepts Persian and Kurdish codes as the same six digits',()=>{
+ for(const otp of ['۰۱۲۳۴۵','٠١٢٣٤٥','0۱٢3۴٥'])assert.equal(enrollmentPayload({...input,otp}).otp,'012345');
+ for(const otp of ['۰۱۲۳۴','۰۱۲۳۴۵۶','۰۱۲۳۴۵\n','۰۱۲۳ ۵','０１２３４５'])assert.throws(()=>enrollmentPayload({...input,otp}));
+});

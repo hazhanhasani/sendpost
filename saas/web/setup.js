@@ -1,7 +1,7 @@
+import {normalizeOtp} from './otp-input.js';
 const TOKEN=/^[A-Za-z0-9_-]{43}$/;
 const USERNAME=/^[A-Za-z0-9_.-]{1,64}$/;
 const SEED=/^[A-Z2-7]{32}$/;
-const OTP=/^\d{6}$/;
 const ALPHABET='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 export function base32(bytes){
  if(!(bytes instanceof Uint8Array))throw Error('invalid_bytes');
@@ -33,10 +33,11 @@ export function consumeToken(location,history){
 export function enrollmentPayload(input){
  const keys=['token','username','password','confirmation','seed','otp'];
  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!keys.includes(k))||!keys.every(k=>Object.hasOwn(input,k)&&typeof input[k]==='string'))throw Error('invalid_fields');
- if(!TOKEN.test(input.token)||!USERNAME.test(input.username)||!SEED.test(input.seed)||!OTP.test(input.otp)||input.password!==input.confirmation)throw Error('invalid_fields');
+ const otp=normalizeOtp(input.otp);
+ if(!TOKEN.test(input.token)||!USERNAME.test(input.username)||!SEED.test(input.seed)||!otp||input.password!==input.confirmation)throw Error('invalid_fields');
  const n=new TextEncoder().encode(input.password).length;
  if(n<12||n>1024)throw Error('invalid_password');
- return {token:input.token,username:input.username,password:input.password,seed:input.seed,otp:input.otp};
+ return {token:input.token,username:input.username,password:input.password,seed:input.seed,otp};
 }
 export async function enroll(input,fetcher=globalThis.fetch){
  const body=enrollmentPayload(input);

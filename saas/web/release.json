@@ -1,17 +1,14 @@
 {
-  "version": "0.1.13",
+  "version": "0.1.14",
   "changes": {
     "fa": [
-      "ایجاد، ویرایش و بایگانی پیش‌نویس متنی دستی در پنل مشتری و مینی‌اپ یکپارچه شد.",
-      "از تغییر هم‌زمان، محتوای تکراری، دسترسی بین حساب‌ها و دستکاری پیش‌نویس بررسی‌شده یا صف انتشار جلوگیری می‌شود."
+      "فرم ورود و راه‌اندازی مدیر، کد شش‌رقمی فارسی، کردی و انگلیسی را بدون تغییر امنیت احراز هویت می‌پذیرد."
     ],
     "ckb": [
-      "دروستکردن و دەستکاریکردن و تۆمارکردنی ڕەشنووسی دەقی دەستی لە پانێڵ و مینی ئەپدا یەکخرا.",
-      "گۆڕینی هاوکات و دووبارەبوونەوە و دەستگەیشتنی نادروست ڕێگری لێ دەکرێت."
+      "فۆڕمی چوونەژوورەوە و ڕێکخستنی بەڕێوەبەر کۆدی شەش ژمارەیی کوردی، فارسی و ئینگلیزی وەردەگرێت؛ ئاسایشی پشتڕاستکردنەوە ناگۆڕێت."
     ],
     "en": [
-      "Create, edit and archive unqueued manual text drafts in the customer dashboard and Mini App.",
-      "Protect against concurrent changes, duplicate content, cross-tenant access and tampering with reviewed or queued drafts."
+      "Administrator sign-in and enrollment accept Persian, Kurdish and ASCII six-digit codes without changing authentication security."
     ]
   }
 }
