@@ -8,6 +8,8 @@ import {createConnection,telegramClient} from '../bot/connection.js';
 import {createPublicBot} from '../bot/public.js';
 import {createAccountWeb} from '../core/account-web.js';
 import {createStore} from '../core/store.js';
+import {createQueueRepository} from '../queue/postgres.js';
+import {createCustomerMenu} from '../bot/customer.js';
 import {createHandler} from '../core/http.js';
 import {createBotConfiguration,createBotConfigurationRepository} from '../bot/configuration.js';
 import {createBotLifecycle,createBotLifecycleRepository} from '../bot/lifecycle.js';
@@ -30,7 +32,7 @@ test('public controls bind confirmation to both revisions and allow emergency su
 test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, tenant isolation, restart and Mini App',async t=>{
  const db=new PGlite(),owner=randomUUID(),masterKey=Buffer.alloc(32,42),legacyBotId='998877665';
  t.after(()=>db.close());
- for(const path of ['migrations/0001-core.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','ai/migrations/0001-ai.sql','ai/draft-migrations/0001-drafts.sql','billing/bluepal-migrations/0002-web-plan-amounts.sql','bot/migrations/0001-bot-config.sql','bot/migrations/0002-bot-lifecycle.sql','bot/migrations/0003-public-bot.sql','support/migrations/0001-support.sql'])
+ for(const path of ['migrations/0001-core.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','ai/migrations/0001-ai.sql','ai/draft-migrations/0001-drafts.sql','billing/bluepal-migrations/0002-web-plan-amounts.sql','bot/migrations/0001-bot-config.sql','bot/migrations/0002-bot-lifecycle.sql','bot/migrations/0003-public-bot.sql','support/migrations/0001-support.sql','queue/migrations/0001-queue.sql'])
   await db.exec(await readFile(new URL('../'+path,import.meta.url),'utf8'));
  const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.rows.length||r.affectedRows||0}};
  const pool={query,connect:async()=>({query,release(){}})},redis={eval:async()=>1,incr:async()=>1,expire:async()=>1};
@@ -132,9 +134,43 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  await click('keep');
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_posts")).rows[0].n,1);
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_jobs")).rows[0].n,0);
+ // Queue an entirely synthetic text locally, then revoke the plan. Stopping an
+ // unsent post must work in the real bot even without a current entitlement.
+ await query("UPDATE billing_subscriptions SET revoked_at=NULL WHERE tenant_id=$1",[tenant]);
+ await query("UPDATE saas_channels SET publication_mode='approval',paused=false,quiet_start='00:00',quiet_end='00:00' WHERE tenant_id=$1",[tenant]);
+ const localDraft=(await query("SELECT id,channel_id FROM saas_posts WHERE tenant_id=$1",[tenant])).rows[0];
+ const now=Date.now(),queue=createQueueRepository(pool),scheduled=await queue.enqueue({tenantId:tenant,actorId:'700',channelId:localDraft.channel_id,postId:localDraft.id,mode:'manual',scheduledAt:new Date(now+3600000).toISOString(),expiresAt:new Date(now+7200000).toISOString()});assert.ok(scheduled.ok);
+ await query("UPDATE billing_subscriptions SET revoked_at=now() WHERE tenant_id=$1",[tenant]);
+ // In production the bot's outer transaction owns its journal, state and reply.
+ // Prove cancellation does not commit independently if that transaction rolls back.
+ await db.exec('BEGIN');try{
+  const scopedMenu=createCustomerMenu({query});
+  const stopped=await scopedMenu.cancelSchedule('700',{jobId:scheduled.jobId,postId:localDraft.id,channelId:localDraft.channel_id});assert.equal(stopped.state,'cancelled');
+ }finally{await db.exec('ROLLBACK');}
+ assert.equal((await query("SELECT state FROM saas_jobs WHERE id=$1",[scheduled.jobId])).rows[0].state,'queued');
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.schedule.cancel'")).rows[0].n,0);
+ await click('back');await click('back');await click('back');await click('section:schedule');
+ assert.match(posted.at(-1).text,/در صف/);assert.ok(posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.endsWith(':calendar-review:0')));
+ await click('calendar-review:0');assert.match(posted.at(-1).text,/first authorized manual draft/);
+ const stale=posted.at(-1).reply_markup.inline_keyboard.flat().find(x=>x.callback_data?.endsWith(':calendar-confirm')).callback_data;
+ assert.equal((await query("SELECT state FROM saas_jobs WHERE id=$1",[scheduled.jobId])).rows[0].state,'queued');
+ await click('back');await send({update_id:++sequence,callback_query:{id:'stale'+sequence,from:user(id),message:{message_id:92,chat:chat(id),from:{id:Number(botId),is_bot:true}},data:stale}});
+ assert.equal((await query("SELECT state FROM saas_jobs WHERE id=$1",[scheduled.jobId])).rows[0].state,'queued');
+ await click('calendar-review:0');const confirm=posted.at(-1).reply_markup.inline_keyboard.flat().find(x=>x.callback_data?.endsWith(':calendar-confirm')).callback_data;
+ const confirmation={update_id:++sequence,callback_query:{id:'valid'+sequence,from:user(id),message:{message_id:92,chat:chat(id),from:{id:Number(botId),is_bot:true}},data:confirm}};
+ await send(confirmation);assert.match(posted.at(-1).text,/لغو شد/);await send(confirmation);
+ const job=(await query("SELECT state,last_error_code FROM saas_jobs WHERE id=$1",[scheduled.jobId])).rows[0];
+ assert.deepEqual(job,{state:'cancelled',last_error_code:'customer_cancelled'});
+ const preserved=(await query("SELECT state,body FROM saas_posts WHERE id=$1",[localDraft.id])).rows[0];assert.deepEqual(preserved,{state:'cancelled',body:'first authorized manual draft'});
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_audit WHERE action='customer.schedule.cancel' AND target_id=$1",[scheduled.jobId])).rows[0].n,1);
+ assert.equal((await query("SELECT count(*)::int AS n FROM saas_queue_attempts")).rows[0].n,0);
+ assert.ok(posted.every(x=>x.chat_id===700));
  id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
  await click('support');assert.ok(!posted.at(-1).text.includes('test support issue'));await click('back');
  await click('channels');assert.ok(!posted.at(-1).text.includes('Channel'));
+ await click('back');await click('content');await click('section:schedule');assert.ok(!posted.at(-1).text.includes('first authorized manual draft'));
+ assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes('calendar-review:')));
+ await click('back');await click('back');
  assert.equal((await query('SELECT count(DISTINCT tenant_id)::int AS n FROM saas_members')).rows[0].n,2);
  assert.equal((await query("SELECT referred_by FROM saas_bot_invites WHERE user_id='800'")).rows[0].referred_by,'700');
  failOnce=true;await send(message('/start'));

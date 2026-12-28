@@ -17,13 +17,8 @@ function equal(a,b){if(typeof a!=='string'||typeof b!=='string')return false;con
 async function body(req,max=128*1024){if(!String(req.headers['content-type']||'').startsWith('application/json'))throw Error('invalid_content_type');const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>max)throw Error('body_too_large');chunks.push(c)}return JSON.parse(Buffer.concat(chunks).toString())}
 const adminCookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('__Host-sp_admin='))?.slice(16);
 const cookie=(req)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('sp_session='))?.slice(11);
-export const scheduleListSql=`SELECT j.id,j.post_id,p.channel_id,c.title,CASE WHEN j.state='queued' AND p.kind='text' THEN p.body ELSE NULL END AS body,j.scheduled_at,j.state,q.mode,
-  (q.job_id IS NOT NULL AND p.kind='text' AND j.state='queued' AND p.state='queued' AND j.lease_until IS NULL
-   AND NOT EXISTS(SELECT 1 FROM saas_queue_attempts a WHERE a.tenant_id=j.tenant_id AND a.job_id=j.id AND a.outcome<>'rate_limit')) AS cancellable
-  FROM saas_jobs j JOIN saas_posts p ON p.tenant_id=j.tenant_id AND p.id=j.post_id
-  JOIN saas_channels c ON c.tenant_id=p.tenant_id AND c.id=p.channel_id
-  LEFT JOIN saas_queue_jobs q ON q.tenant_id=j.tenant_id AND q.job_id=j.id
-  WHERE j.tenant_id=$1 ORDER BY (j.state='queued') DESC,CASE WHEN j.state='queued' THEN j.scheduled_at END ASC,j.scheduled_at DESC,j.id LIMIT 100`;
+export {scheduleListSql} from '../queue/calendar.js';
+import {scheduleListSql} from '../queue/calendar.js';
 const sectionQueries={
  'channel-requests':["SELECT r.channel_id,r.title,r.preferences->>'topic' AS topic,r.preferences->>'language' AS language,r.preferences->>'style' AS style,r.checked_at FROM saas_channel_requests r WHERE r.tenant_id=$1 AND NOT EXISTS(SELECT 1 FROM saas_channels c WHERE c.tenant_id=$1 AND c.id=r.channel_id) ORDER BY checked_at DESC LIMIT 20",['channel_id','title','topic','language','style','checked_at']],
  payments:["SELECT id,name,amount,currency,state,created_at FROM billing_orders WHERE tenant_id=$1 AND currency='XTR' ORDER BY created_at DESC LIMIT 100",['id','name','amount','currency','state','created_at']],

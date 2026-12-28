@@ -1,3 +1,4 @@
+import {clearCalendar} from './calendar-menu.js';
 const copy={
  fa:{
   review:'بررسی درخواست',reviewChannel:'پیش‌نمایش مشخصات کانال',connect:'بررسی دسترسی و اتصال در حالت پیش‌نویس',
@@ -26,6 +27,7 @@ const copy={
 };
 export const draftText=(s,k)=>copy[s.locale]?.[k];
 export function clearEditor(s){
+ clearCalendar(s);
  delete s.composition;delete s.composeOptions;delete s.requests;delete s.reviewing;
 }
 export async function showChannels(store,s,id,format){

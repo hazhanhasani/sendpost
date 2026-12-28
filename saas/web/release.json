@@ -1,17 +1,17 @@
 {
-  "version": "0.1.15",
+  "version": "0.1.16",
   "changes": {
     "fa": [
-      "لغو پست‌های متنی در صف انتشار از تقویم مشتری و مینی‌اپ، حتی در حالت نگهداری سرویس.",
-      "اگر ارسال آغاز شده یا نتیجه نامشخص باشد، لغو انجام نمی‌شود؛ متن، سابقه و سهمیه محفوظ می‌مانند."
+      "ربات مشتریان: تقویم دکمه‌ای پست‌های در صف، پیش‌نمایش متن و لغو پس از تأیید مستقیم در تلگرام.",
+      "لغو با نشست و سوابق ربات هم‌زمان ثبت می‌شود و پست‌های حساب دیگر، ارسال‌شده یا نامشخص قابل لغو نیستند."
     ],
     "ckb": [
-      "هەڵوەشاندنەوەی پۆستی دەقی ناو ڕیز لە ڕۆژژمێری کڕیار و مینی ئەپ، تەنانەت لە کاتی ڕاگرتنی خزمەتگوزاری.",
-      "پێش ناردن دۆخی پۆست دەپشکنرێت؛ دەق و مێژوو و سنووری بەکارهێنان دەپارێزرێن."
+      "بۆتی کڕیاران: لیستی پۆستی ناو ڕیز، پێشبینیی دەق و هەڵوەشاندنەوە بە پشتڕاستکردنەوە لە تێلیگرام.",
+      "هەڵوەشاندنەوە لەگەڵ دانیشتن و مێژووی بۆت تۆمار دەکرێت؛ پۆستەکانی هەژماری تر یان ناردراو یان نادیار هەڵناوەشێندرێنەوە."
     ],
     "en": [
-      "Cancel queued text posts from the customer calendar and Mini App, including during maintenance.",
-      "Atomically verify unsent status while retaining post content, delivery history and quota accounting."
+      "Customer Telegram bot: paginated queued-post calendar, text preview and explicit cancellation confirmation.",
+      "Cancellation commits with the durable bot session and reply; other tenants, sent and uncertain posts remain protected."
     ]
   }
 }
