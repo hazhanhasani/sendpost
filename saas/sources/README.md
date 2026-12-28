@@ -19,6 +19,20 @@ Customer authenticated action:
 - `approve({tenantId,channelId,sourceId,actorId,consent:true,rights,evidence,expiresAt,maxAgeHours})` records customer consent and permission evidence for the existing verified source. Rights are `owner_provided`, `permission_granted`, `license_verified` or `public_reference`; the latter is reference metadata only. Expiry is required, at most 90 days; freshness 1–720 hours. The source remains **disabled, permission=consented, reviewState=pending**. Derive actor and scope from authenticated customer session, never caller-claimed IDs.
 - `revoke({tenantId,channelId,sourceId,actorId})` disables the source, revokes its permission revision, and deletes its stored samples in one audit transaction.
 
+Telegram customer workflow: a displayable public website/RSS/API/Telegram
+reference can receive a new or renewed rights attestation from Sources → source
+details. The localized wizard collects rights type and evidence, expiry (7/30/90
+days) and maximum sample age, then explicitly previews the exact reference and
+confirmation. Credential-like evidence and query-bearing references are not
+accepted in this bot workflow. Current Telegram management rights and the
+purchased channel entitlement are checked again. The repository locks the exact
+source and current permission revision; stale previews cannot override a newer
+review or delete its samples. Re-consent warns about deletion before confirmation.
+The update journal, session, outbox, consent and audit share one database
+transaction. No automatic fetching or approval is performed by the bot;
+Telegram references remain direct-input-only. Other source kinds remain
+available through the authorized web workflow.
+
 Central administration (active super_admin, RBAC/CSRF, trusted principal UUID):
 - `listReviewRows({tenantId,principalId})` returns <=100 source metadata rows (including unconsented, pending, reviewed and expiration/revocation metadata), no sample bodies. Root can enumerate tenants separately with existing admin API.
 - `reviewDecision({tenantId,sourceId,principalId,decision:'approve'|'reject',permissionNote})` reviews a current, independently customer-consented source. Approval is not possible without existing consent, active consenting member, enabled tenant, verified channel and matching source configuration. Only approval transitions to `permission='approved'` and `enabled=true`; rejection remains disabled. Admin cannot create or change customer evidence, rights, expiry or consent.

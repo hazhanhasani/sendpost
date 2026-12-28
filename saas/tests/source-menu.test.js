@@ -26,3 +26,20 @@ test('source menu has localized labels, bounded pagination and does not offer st
  for(const v of [-1,1,100,104,NaN])assert.equal(validSourceOffset(v),false);
  assert.equal(validSourceOffset(96),true);
 });
+test('source consent displays exact public reference and forbids credential evidence and public-reference Telegram consent',async()=>{
+ const {sourceConsentEvidence,sourceConsentRights,sourceConsentSnapshot}=await import('../bot/source-menu.js');
+ assert.equal(sourceConsentEvidence('  Publisher approval reference 123 '),'Publisher approval reference 123');
+ for(const unsafe of ['','secret=fixture-secret','api_key=abcde','Bearer abcdefgh','https://user:pass@example.com/','https://example.com/?token=abc','a\u202eb','\ud800'])assert.equal(sourceConsentEvidence(unsafe),null);
+ assert.ok(sourceConsentRights('rss').includes('public_reference'));
+ assert.ok(!sourceConsentRights('telegram').includes('public_reference'));
+ assert.equal(sourceConsentSnapshot({kind:'website',uri:'https://example.org/?q=abc',permission:'pending',enabled:false,revision:0}),null);
+ assert.equal(sourceConsentSnapshot({kind:'telegram',uri:'https://t.me/+PrivateInvite',permission:'pending',enabled:false,revision:0}),null);
+ const snapshot=sourceConsentSnapshot({kind:'rss',uri:'https://example.org/feed',permission:'approved',enabled:true,revision:2});
+ assert.deepEqual(snapshot,{kind:'rss',uri:'https://example.org/feed',permission:'approved',enabled:true,revision:2});
+ for(const locale of ['fa','ckb','en','ar']){
+  const s={locale,stage:'srcDetail',sourceSelected:{sourceId:'src',channelId:'-100123456',title:'Channel',kind:'rss',reference:snapshot.uri,state:'approved',consentSnapshot:snapshot,rights:'license_verified',expiresAt:'2027-01-03T00:00:00.000Z',maxAgeHours:24}};
+  assert.ok(sourcePanel(s,(action,label)=>({action,label})).a.flat().some(x=>x.action==='src-consent-start'));
+  for(const key of ['srcConsentStart','srcRights','srcEvidence','srcDays','srcAge','srcConsentReview','srcConfirmConsent','srcConsentSaved','srcConsentWarning'])assert.ok(sourceText(s,key),key);
+  s.sourceConsent={evidence:'Fixture',rights:'license_verified'};clearSources(s);assert.equal(s.sourceConsent,undefined);
+ }
+});

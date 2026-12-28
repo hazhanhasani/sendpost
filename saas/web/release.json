@@ -1,17 +1,17 @@
 {
-  "version": "0.1.25",
+  "version": "0.1.26",
   "changes": {
     "fa": [
-      "درخواست تولید پیش‌نویس هوشمند مستقیم از ربات مشتریان با انتخاب کانال و تأیید.",
-      "تاریخچه، وضعیت و متن بازبینی‌شدهٔ درخواست‌ها؛ رعایت سهمیه و وضعیت فعال‌سازی، بدون انتشار خودکار."
+      "ثبت و تمدید حق استفاده از منابع در ربات با نوع دسترسی، مدرک، اعتبار و قدمت محتوا.",
+      "پیش‌نمایش و تأیید مستقل؛ جلوگیری از بازنویسی مجوز جدیدتر و رد ورودی‌های شبیه اطلاعات محرمانه."
     ],
     "ckb": [
-      "داواکاریی دروستکردنی ڕەشنووسی زیرەک ڕاستەوخۆ لە ڕۆبۆت بە هەڵبژاردن و پشتڕاستکردنەوەی کەناڵ.",
-      "مێژوو، دۆخ و دەقی پێداچوونەوەکراو؛ سنووری بەشداریکردن و دۆخی چالاککردن دەپارێزرێن، بێ بڵاوکردنەوەی خۆکار."
+      "تۆمارکردن و نوێکردنەوەی مافی سەرچاوە لە ڕۆبۆت بە جۆری ماف، بەڵگە، ماوە و تەمەنی ناوەڕۆک.",
+      "پێشبینی و پەسەندکردنی سەربەخۆ؛ پاراستنی مۆڵەتی نوێتر و زانیاریی نهێنی."
     ],
     "en": [
-      "Request a reviewed AI draft directly in the customer bot with channel selection and confirmation.",
-      "Check request history, status and reviewed text; respect entitlement and AI admission without automatic publication."
+      "Register and renew source rights in the bot with evidence, validity and maximum sample age.",
+      "Explicit preview, independent review, protection against overwriting newer grants and credential-like input."
     ]
   }
 }
