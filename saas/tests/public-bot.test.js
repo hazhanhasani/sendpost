@@ -36,7 +36,7 @@ test('public controls bind confirmation to both revisions and allow emergency su
 test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, tenant isolation, restart and Mini App',async t=>{
  const db=new PGlite(),owner=randomUUID(),masterKey=Buffer.alloc(32,42),legacyBotId='998877665';
  t.after(()=>db.close());
- for(const path of ['migrations/0001-core.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','ai/migrations/0001-ai.sql','ai/draft-migrations/0001-drafts.sql','billing/bluepal-migrations/0002-web-plan-amounts.sql','bot/migrations/0001-bot-config.sql','bot/migrations/0002-bot-lifecycle.sql','bot/migrations/0003-public-bot.sql','support/migrations/0001-support.sql','queue/migrations/0001-queue.sql','sources/migrations/0001-sources.sql','profiles/migrations/0001-profiles.sql','prompts/migrations/0001-prompts.sql','ai/credential-migrations/0001-commercial-provider.sql','ai/credential-migrations/0002-runtime-admission.sql'])
+ for(const path of ['migrations/0001-core.sql','migrations/0002-member-observations.sql','admin/migrations/0001-admin.sql','billing/001_billing.sql','ai/migrations/0001-ai.sql','ai/draft-migrations/0001-drafts.sql','billing/bluepal-migrations/0002-web-plan-amounts.sql','bot/migrations/0001-bot-config.sql','bot/migrations/0002-bot-lifecycle.sql','bot/migrations/0003-public-bot.sql','support/migrations/0001-support.sql','queue/migrations/0001-queue.sql','sources/migrations/0001-sources.sql','profiles/migrations/0001-profiles.sql','prompts/migrations/0001-prompts.sql','ai/credential-migrations/0001-commercial-provider.sql','ai/credential-migrations/0002-runtime-admission.sql'])
   await db.exec(await readFile(new URL('../'+path,import.meta.url),'utf8'));
  const query=async(sql,params=[])=>{const r=await db.query(sql,params);return {...r,rowCount:r.rows.length||r.affectedRows||0}};
  const pool={query,connect:async()=>({query,release(){}})},redis={eval:async()=>1,incr:async()=>1,expire:async()=>1};
@@ -423,6 +423,19 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  await click('back');await click('ai-history');await click('ai-item:0');assert.ok(posted.at(-1).text.includes(reviewed));
  assert.equal((await query("SELECT state FROM saas_posts WHERE id=$1",[produced.postId])).rows[0].state,'draft');
  assert.equal((await query("SELECT count(*)::int AS n FROM saas_jobs WHERE post_id=$1",[produced.postId])).rows[0].n,0);
+ // Recorded aggregate analytics remain readable after subscription expiry,
+ // but must not fabricate engagement or cross tenant boundaries.
+ await query("INSERT INTO saas_channel_member_observations(tenant_id,channel_id,day,observed_at,member_count) VALUES($1,$2,(now() AT TIME ZONE 'UTC')::date-2,((now() AT TIME ZONE 'UTC')::date-2)::timestamp AT TIME ZONE 'UTC',120),($1,$2,(now() AT TIME ZONE 'UTC')::date,now(),123)",[tenant,localDraft.channel_id]);
+ await query("INSERT INTO saas_queue_attempts(tenant_id,job_id,lease_token,quota_day,claimed_at,lease_until,outcome,message_id,settled_at,verified_actor_id) VALUES($1,$2,$3,(now() AT TIME ZONE 'UTC')::date,now()-interval '2 minutes',now()+interval '1 minute','sent','777',now()-interval '1 minute','700')",[tenant,scheduled.jobId,randomUUID()]);
+ await click('back');await click('back');await click('back');await click('analytics');await click('section:reports');
+ await click('report-item:0');assert.match(posted.at(-1).text,/۱۲۳/);assert.match(posted.at(-1).text,/\+۳/);assert.match(posted.at(-1).text,/انتشار موفق: ۱/);assert.match(posted.at(-1).text,/بازدید و واکنش/);
+ await click('report-30');assert.match(posted.at(-1).text,/۳۰ روز/);
+ canPost=false;await click('report-refresh');assert.ok(!posted.at(-1).text.includes('۱۲۳'));canPost=true;
+ await click('report-item:0');assert.match(posted.at(-1).text,/۱۲۳/);
+ canPost=false;await send(message('/start'));assert.ok(!posted.at(-1).text.includes('۱۲۳'));canPost=true;
+ await click('report-item:0');assert.match(posted.at(-1).text,/۱۲۳/);
+ assert.equal(await createCustomerMenu({query}).reportChannel('700','-100999999',7),null);
+ assert.ok(!calls.includes('getChatMemberCount'));
  assert.ok(posted.every(x=>x.chat_id===700));
  id=800;await send(message('/start '+ref));await click('locale:ckb');await click('register');
  assert.equal(await createCustomerMenu({query}).aiDraftReview('800',aiRequest.id),null);
@@ -435,6 +448,7 @@ test('HTTP webhook through PostgreSQL to Telegram, public signup, ownership, ten
  await click('back');await click('back');await click('section:sources');assert.equal(await createCustomerMenu({query}).sourceReview('800',{sourceId:source.id,channelId:localDraft.channel_id}),null);assert.ok(!posted.at(-1).text.includes('news.example.org'));assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes(':src-item:')));
  await click('back');await click('back');await click('settings');await click('section:channelSettings');assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes(':ch-item:')));
  await click('back');await click('back');
+ await click('analytics');await click('section:reports');assert.ok(!posted.at(-1).reply_markup.inline_keyboard.flat().some(x=>x.callback_data?.includes(':report-item:')));assert.equal(await createCustomerMenu({query}).reportChannel('800',localDraft.channel_id,7),null);await click('back');await click('back');
  assert.equal((await query('SELECT count(DISTINCT tenant_id)::int AS n FROM saas_members')).rows[0].n,2);
  assert.equal((await query("SELECT referred_by FROM saas_bot_invites WHERE user_id='800'")).rows[0].referred_by,'700');
  failOnce=true;await send(message('/start'));

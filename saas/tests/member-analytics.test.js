@@ -90,11 +90,12 @@ test('daily samples persist under forced RLS, same-day latest wins, sparse histo
   await snap(s,8,'2026-12-28T09:00:00.000Z');await snap(s,9,'2026-12-28T08:00:00.000Z');
   const h=await snap(s,7,'2026-12-28T12:00:00.000Z');
   assert.deepEqual(h,[{day:'2026-12-24',count:10,observedAt:'2026-12-24T09:00:00.000Z'},{day:'2026-12-28',count:7,observedAt:'2026-12-28T12:00:00.000Z'}]);
+  assert.deepEqual(await repo.history(s),h);assert.equal(await repo.history({...s,channelId:'-100124'}),null);assert.equal(await repo.history({...s,channelId:'-100125'}),null);assert.equal(await repo.history({...s,actorId:'43'}),null);
   assert.equal(await snap({...s,channelId:'-100124'},1,'2026-12-28T12:00:00.000Z'),null);
   assert.equal(await snap({...s,channelId:'-100125'},1,'2026-12-28T12:00:00.000Z'),null);
   await db.exec("SELECT set_config('app.tenant_id','tenant-a',false)");
   assert.deepEqual((await db.query('SELECT count(*)::int AS n FROM saas_channel_member_observations')).rows,[{n:2}]);
   await assert.rejects(db.query("INSERT INTO saas_channel_member_observations(tenant_id,channel_id,day,observed_at,member_count) VALUES('tenant-b','-100124','2026-12-29','2026-12-29T00:00:00Z',42)"));
-  await db.exec("UPDATE saas_users SET disabled=true WHERE id='42'");assert.equal(await snap(s,1,'2026-12-29T12:00:00.000Z'),null);
+  await db.exec("UPDATE saas_users SET disabled=true WHERE id='42'");assert.equal(await snap(s,1,'2026-12-29T12:00:00.000Z'),null);assert.equal(await repo.history(s),null);
  }finally{await db.close()}
 });

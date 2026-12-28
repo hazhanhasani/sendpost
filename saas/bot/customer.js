@@ -1,3 +1,5 @@
+import {createAnalyticsRepository,createAnalyticsService,createMemberAnalyticsRepository} from '../analytics/index.js';
+import {reportId,reportOffset} from './report-menu.js';
 import {createBotDraftRequests} from './ai-draft-requests.js';
 import {createChannelSettings} from '../core/channel-settings.js';
 import {createSourceRepository} from '../sources/postgres.js';
@@ -26,6 +28,7 @@ const safe=s=>clipUtf16(String(s).replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2
 export function createCustomerMenu(db,{checkoutEnabled=false,aiDraftEnabled=false}={}){
  const pool={scoped:db,query:db.query.bind(db)};
  const base=createStore(pool),support=createSupportService(createSupportRepository(pool)),channelSettings=createChannelSettings(pool);
+ const analytics=createAnalyticsService(createAnalyticsRepository(pool)),memberAnalytics=createMemberAnalyticsRepository(pool);
  const aiDrafts=createBotDraftRequests(pool,{enabled:aiDraftEnabled});
  const sourceService=createSourceService(createSourceRepository(pool),{transport:{get:async()=>{throw Error('source_ingestion_disabled')}}});
  const sourceColumns=`s.id AS "sourceId",s.channel_id AS "channelId",s.kind,s.uri,c.title,s.permission,s.enabled,COALESCE(p.revision,0) AS revision,p.rights,p.expires_at AS "expiresAt",p.max_age_hours AS "maxAgeHours",
@@ -70,6 +73,25 @@ export function createCustomerMenu(db,{checkoutEnabled=false,aiDraftEnabled=fals
   },
   async connectRequest(id,choice,verified){
    const {u}=await scope(id);return acceptRequest(db,u,choice,verified);
+  },
+  async reportChannels(id,offset=0){
+   if(!reportOffset(offset))return {items:[],hasNext:false};
+   const {actor}=await scope(id);
+   const rows=(await db.query('SELECT id AS "channelId",title FROM saas_channels WHERE tenant_id=$1 AND verified ORDER BY created_at,id LIMIT 9 OFFSET $2',[actor.tenantId,offset])).rows;
+   const overview=(await db.query("SELECT count(*) FILTER(WHERE state='sent')::text AS sent,count(*) FILTER(WHERE state='draft')::text AS drafts FROM saas_posts WHERE tenant_id=$1",[actor.tenantId])).rows[0];
+   return {items:rows.slice(0,8).filter(r=>reportId(r.channelId)).map(r=>({...r,title:safe(r.title)})),hasNext:rows.length>8&&offset<96,overview};
+  },
+  async reportChannel(id,channelId,days){
+   if(!reportId(channelId)||![7,30].includes(days))return null;
+   const {u,actor}=await scope(id);
+   const scopeId={...actor,channelId};
+   const row=(await db.query('SELECT title FROM saas_channels WHERE tenant_id=$1 AND id=$2 AND verified',[actor.tenantId,channelId])).rows[0];
+   if(!row)return null;
+   const now=Date.now(),delivery=await analytics.report(u,{channelId,timezone:'UTC',from:new Date(now-days*86400000).toISOString(),to:new Date(now).toISOString()});
+   if(!delivery.ok)return null;
+   const history=await memberAnalytics.history(scopeId);
+   if(history===null)return null;
+   return {channelId,title:safe(row.title),delivery,history};
   },
   async aiDraftOptions(id){const {u}=await scope(id);return aiDrafts.options(u);},
   async aiDraftPage(id,offset){const {u}=await scope(id);return aiDrafts.page(u,offset);},

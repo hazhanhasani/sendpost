@@ -45,6 +45,16 @@ export function createMemberAnalyticsRepository(pool){
  const permitted=async(db,s,locked=false)=>(await db.query(memberScopeSql+(locked?' FOR UPDATE OF c FOR SHARE OF m,u':''),[s.tenantId,s.channelId,s.actorId])).rows.length===1;
  return {
   async authorized(s){return tenantTransaction(pool,s.tenantId,db=>permitted(db,s));},
+  async history(s){
+   if(!safeId(s.tenantId)||!safeActor(s.actorId)||!safeChannel(s.channelId))return null;
+   return tenantTransaction(pool,s.tenantId,async db=>{
+    if(!await permitted(db,s))return null;
+    const rows=(await db.query(`SELECT day::text AS day,member_count::text AS count,observed_at
+      FROM saas_channel_member_observations WHERE tenant_id=$1 AND channel_id=$2
+      ORDER BY day DESC LIMIT 14`,[s.tenantId,s.channelId])).rows;
+    return rows.reverse().map(r=>({day:r.day,count:safeNum(r.count),observedAt:new Date(r.observed_at).toISOString()}));
+   });
+  },
   async record(s,observation){
    if(!validObservation(observation)||!safeId(s.tenantId)||!safeActor(s.actorId)||!safeChannel(s.channelId))throw Error('invalid_member_observation');
    return tenantTransaction(pool,s.tenantId,async db=>{

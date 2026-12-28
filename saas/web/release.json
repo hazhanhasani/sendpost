@@ -1,17 +1,17 @@
 {
-  "version": "0.1.26",
+  "version": "0.1.27",
   "changes": {
     "fa": [
-      "ثبت و تمدید حق استفاده از منابع در ربات با نوع دسترسی، مدرک، اعتبار و قدمت محتوا.",
-      "پیش‌نمایش و تأیید مستقل؛ جلوگیری از بازنویسی مجوز جدیدتر و رد ورودی‌های شبیه اطلاعات محرمانه."
+      "گزارش عملکرد هر کانال در ربات با بازهٔ ۷ و ۳۰ روز، ساعات ارسال موفق و نوع پست.",
+      "نمایش شمارش‌های واقعی ثبت‌شده اعضا و تغییر تعداد؛ تفکیک آمار انتشار از بازدید و واکنش."
     ],
     "ckb": [
-      "تۆمارکردن و نوێکردنەوەی مافی سەرچاوە لە ڕۆبۆت بە جۆری ماف، بەڵگە، ماوە و تەمەنی ناوەڕۆک.",
-      "پێشبینی و پەسەندکردنی سەربەخۆ؛ پاراستنی مۆڵەتی نوێتر و زانیاریی نهێنی."
+      "ڕاپۆرتی کارایی هەر کەناڵێک لە ڕۆبۆت بۆ ٧ و ٣٠ ڕۆژ، کاتی ناردنی سەرکەوتوو و جۆری پۆست.",
+      "پیشاندانی ژمارە تۆمارکراوەکانی ئەندامان و گۆڕانی ژمارە؛ جیاکردنەوەی ئاماری ناردن لە بینین و کاردانەوە."
     ],
     "en": [
-      "Register and renew source rights in the bot with evidence, validity and maximum sample age.",
-      "Explicit preview, independent review, protection against overwriting newer grants and credential-like input."
+      "Per-channel 7-day and 30-day delivery reports in the bot, with confirmed send hours and post types.",
+      "Recorded member counts and growth, clearly distinguished from views and reactions."
     ]
   }
 }

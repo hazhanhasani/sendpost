@@ -1,3 +1,4 @@
+import {clearReports} from './report-menu.js';
 import {clearAIDrafts} from './ai-draft-menu.js';
 import {clearChannelSettings} from './channel-settings-menu.js';
 import {clearSources} from './source-menu.js';
@@ -32,7 +33,7 @@ const copy={
 };
 export const draftText=(s,k)=>copy[s.locale]?.[k];
 export function clearEditor(s){
- clearAIDrafts(s);clearCalendar(s);clearSupport(s);clearManualDrafts(s);clearSources(s);clearChannelSettings(s);
+ clearReports(s);clearAIDrafts(s);clearCalendar(s);clearSupport(s);clearManualDrafts(s);clearSources(s);clearChannelSettings(s);
  delete s.composition;delete s.composeOptions;delete s.requests;delete s.reviewing;
 }
 export async function showChannels(store,s,id,format){
