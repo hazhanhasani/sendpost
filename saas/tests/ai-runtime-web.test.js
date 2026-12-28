@@ -22,3 +22,30 @@ test('owner AI runtime view is private; exact USD conversion, both written permi
  const stop=render({...raw,enabled:true,requestedActive:true,revision:1});const get=n=>stop.find(x=>x.name===n);
  await get('deactivate').handlers.click();assert.equal(calls.length,1);get('confirmStop').checked=true;await get('deactivate').handlers.click();assert.deepEqual(calls[1],{action:'deactivate',expectedRevision:1,confirm:true});
 });
+
+test('Persian and Arabic keyboard budgets convert exactly, without accepting grouping or scientific notation',()=>{
+ for(const value of ['۰٫۱۲۵','٠٫١٢٥','۰.۱۲۵','0.125'])assert.equal(usdToMicro(value),125000);
+ for(const value of ['۱٬۰۰۰','۱,۰۰۰','۱٫۲٫۳','۱e۳','۰٫۰۰۰۰۰۰۱','۱۰۰۰۰۰۱'])assert.equal(usdToMicro(value),null);
+});
+
+test('owner AI setup shows actionable prerequisite links and does not issue inference or navigation for stale sessions',()=>{
+ const raw={revision:0,credentialRevision:1,configured:true,catalogReady:false,modelPairReady:false,enabled:false,requestedActive:false,reason:'catalog_unavailable'};
+ const visits=[],calls=[];let valid=true;
+ const render=()=>walk(renderAIRuntime(raw,{identity:owner,env:{document:fixture},fresh:()=>valid,send:b=>calls.push(b),navigate:id=>visits.push(id),reload:()=>{}}));
+ const nodes=render(),find=name=>nodes.find(x=>x.name===name);
+ assert.ok(find('openProviderCredential'));assert.ok(find('openProviderCatalog'));assert.ok(find('openProviderModels'));
+ assert.ok(!find('activate'));
+ find('openProviderCatalog').handlers.click();assert.deepEqual(visits,['admin-provider-catalog']);assert.deepEqual(calls,[]);
+ valid=false;find('openProviderModels').handlers.click();assert.equal(visits.length,1);assert.equal(render().length,1);
+});
+
+test('AI activation explains invalid fields before sending and accepts localized budgets with exact microUSD',async()=>{
+ const raw={revision:3,credentialRevision:4,configured:true,catalogReady:true,modelPairReady:true,enabled:false,requestedActive:false,reason:'inactive'};
+ const calls=[],nodes=walk(renderAIRuntime(raw,{identity:owner,lang:'fa',env:{document:fixture},send:async b=>{calls.push(b);return {revision:4}}}));
+ const find=n=>nodes.find(x=>x.name===n),status=nodes.find(x=>x.role==='status');
+ await find('activate').handlers.click();assert.match(status.textContent,/مرجع/);assert.equal(calls.length,0);
+ find('permissionReference').value='ticket-reference-123';find('permissionExpiresOn').value='2027-01-31';find('dailyUsd').value='۰٫۱';find('monthlyUsd').value='۳';
+ await find('activate').handlers.click();assert.match(status.textContent,/تأیید/);assert.equal(calls.length,0);
+ find('confirmPermission').checked=true;find('confirmSpend').checked=true;
+ await find('activate').handlers.click();assert.equal(calls.length,1);assert.equal(calls[0].dailyMicrousd,100000);assert.equal(calls[0].monthlyMicrousd,3000000);
+});
