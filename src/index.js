@@ -637,9 +637,9 @@ export function createWorker({now=()=>Date.now(),fetcher:transport=(...a)=>fetch
   return Number.isFinite(delay)?Math.max(upstreamCooldownMs,Math.min(86400000,delay)):upstreamCooldownMs;
  }
  const outageNotice=(result,review=false)=>'⚠️ سێرڤەری مۆدێل کێشەی کاتی هەیە (HTTP '+result.status+'). مۆدێلەکە بۆ ماوەیەک لە ڕیزەکە دەردەچێت؛ '+(review?'پێداچوونەوە سەرکەوتوو نەبوو، پۆست و وێنە بڵاونەکرانەوە.':'هیچ پۆستێک بڵاونەکرایەوە.');
- // An isolated transport or upstream failure must not permanently discard established reliability.
+ // An isolated invalid response, transport or upstream failure must not permanently discard established reliability.
  const proven=m=>m.history?.valid>0&&(m.history.last_state==='valid'||
-  ((m.history.last_state==='uncertain'||upstream5xx(m.history.last_state))&&m.history.valid>=3&&m.history.valid/m.history.attempts>=0.8));
+  ((m.history.last_state==='invalid'||m.history.last_state==='uncertain'||upstream5xx(m.history.last_state))&&m.history.valid>=3&&m.history.valid/m.history.attempts>=0.8));
  const fast=m=>proven(m)&&m.history.last_state==='valid'&&m.history.last_latency_ms<=25000;
  const modelTimeoutMs=m=>m.reasoning||proven(m)?60000:30000;
  const routeRank=m=>fast(m)?0:proven(m)?1:!m.history?2:3;

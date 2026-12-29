@@ -1316,3 +1316,18 @@ test('December 28 morning copy and HTML preserve the full title, two lines and e
  assert.ok(html.endsWith('🌿 ئاوێنەی ژیان | <a href="https://t.me/AweneyJiyan">@AweneyJiyan</a>'));
  assert.ok(!mod.morningHTML('<b>unsafe & text</b>').includes('<b>unsafe'));
 });
+
+test('reliable GPT returns after isolated invalid output and avoids an intermittently unavailable writer',async()=>{
+ const at=dailySlots(now).find(t=>slotKind(t)==='text');
+ const f=fixture({now:at,review:true,catalog:[{id:'gpt-6-luna',type:'chat'},{id:'gemini-4-hydrogen',type:'chat'},{id:'claude-haiku-5.5',type:'chat'},{id:'deepseek-v4-flash',type:'chat'}]});
+ const add=f.db.prepare("INSERT INTO model_stats(model_id,attempts,valid,failed,last_attempt,last_latency_ms,last_state,cooldown_until) VALUES(?,?,?,?,?,?,?,?)");
+ add.run('gpt-6-luna',10,9,1,at-86400000,2000,'invalid',at-85800000);
+ add.run('gemini-4-hydrogen',10,8,2,at-3600000,10000,'http_503',at-1800000);
+ add.run('claude-haiku-5.5',10,10,0,at-3600000,8000,'valid',0);
+ f.db.prepare('UPDATE settings SET auto_publish=1').run();
+ await f.worker.scheduled({scheduledTime:at},f.env);
+ const calls=f.calls.filter(c=>c.url.endsWith('/v1/chat/completions'));
+ assert.deepEqual(calls.map(c=>c.payload.model),['claude-haiku-5.5','gpt-6-luna']);
+ assert.match(calls[1].payload.messages[0].content,/independent Sorani editor/i);
+ assert.equal(f.publicCalls().length,1);
+});
